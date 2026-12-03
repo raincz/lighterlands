@@ -48,7 +48,11 @@ Bake works on any source that has the data files: the DOS install, or an Amiga d
 | `tiles/wall/NN.pP.lL.png` | wall faces, **unsheared** to 16×32 (entries 62–63: 16×47), same P/L scheme |
 | `levels/NN.json` | 14 levels: `palette`, width, height, `floor_ids`/`wall_ids` slot tables, `extra`, and per-cell arrays `floor`, `north`, `west` (wall slot or −1) |
 | `sprites/<type>/F_NN.pP.png` | object sprite frames per type, facing F, frame NN, RGBA, per level palette |
-| `sprites.json` | per type and facing: frame `x_off`, `y_off`, `w`, `h` (null = no image) |
+| `sprites/<type>/F_NN.flat.pP.png` | wall-type frames straightened (column shift undoing the 2:1 slant) |
+| `sprites/tstairs/F_NN.{ramp,entry,side}.pP.png` | tall stairs split into a 3D wedge: the ramp (original projection, masked), the doorway and the side triangle (straightened) |
+| `sprites/{fountain,altar}/F_NN.floor.pP.png`, `sprites/altar/F_NN.float.pP.png` | the part of the frame lying on the floor (fountain basin, altar shadow) and the floating fire bowl |
+| `ui/font.png` | the 8×8 UI font, glyphs '!'..'z' in a row, white on transparent (from DOS `MAIN.EXE` or the Amiga main program, also found in a sibling `amiga-prog-*` directory) |
+| `sprites.json` | per type: `facing_map` (direction → image set), per image set and frame `x_off`, `y_off`, `w`, `h` (null = no image), `flat` {edge, h, top_px} for straightened frames, `scripts` for monsters |
 | `objects/NN.json` | 13 object lists: type name/id, inactive, x/y (cells, fractional), frame, rotated, on, flags, id, contents, `outputs` (gate indices), `params` (type-specific), plus `raw` hex |
 | `logic/NN.json` | puzzle gates: inputs (object index, id, reset delay), all/any, revert, target (object index, id), action, delays |
 | `text.json` | 94 in-game messages by id, as lists of lines |
@@ -85,4 +89,4 @@ The original has no separately shaded art: every tile is stored once and shown t
 - occlusion comes from wall edges
 - falloff is a bright core with a softer, dim outer tail, not a hard-edged ball
 
-The remap variants remain in the bake only for reference.
+Because the art only looks right after remapping, the engine uses **variant `l3` (full light)** as the base colour and darkens it with its own light model. `l1`/`l2` remain in the bake for reference.

@@ -5,7 +5,7 @@
 //!   +0x08 u16 file size        +0x0A u16 start of pixel data
 //!   +0x10/14/18/1C u16 pixel bank per facing (0 → single facing)
 //!   +0x22 u16 width code (4 → 32 px, else 16 px)
-//!   +0x24 u16 class flags (bit 15: monster)
+//!   +0x24 2 bytes class flags, same byte order on DOS (bit 15: monster, bit 11: wall-mounted)
 //!   +0x30 u16 frame count (non-directional)
 //!   +0x44 frame table: { u16 offset; s16 x_off; s16 y_off; u16 height } (offset 0xFFFF = none)
 //!         or, for modules with facings, 4 × u16 table offsets (relative to +0x44, first = 8).
@@ -31,8 +31,17 @@ pub struct Frame {
 
 #[derive(Debug, Clone)]
 pub struct Module {
-    /// `facings[d][i]`: frame `i` when facing `d`. Non-directional modules have one facing.
+    /// One image set per distinct pixel bank: `facings[facing_map[dir]][frame]`.
     pub facings: Vec<Vec<Option<Frame>>>,
+    /// Record direction (+0x08 & 7) → index into `facings`.
+    pub facing_map: [usize; 8],
+    /// Footprint half-extents in position units: (x from +0x20, y from +0x1E). Swapped when
+    /// the record's direction has bit 1 set (`$9860`, teleporter/pit overlap tests).
+    pub extent: (u16, u16),
+    /// Class flag bytes +0x24/+0x25 as a big-endian word (the same bytes on DOS and Amiga).
+    /// Bit 15 (byte +0x24 bit 7): monster. Bit 11 (byte +0x24 bit 3): wall-mounted; the
+    /// engine recomputes such objects' "don't draw" state bit every frame.
+    pub class: u16,
 }
 
 struct R<'a> {
@@ -75,8 +84,26 @@ pub fn parse(d: &[u8]) -> Result<Module> {
     let hdr = r.u16(0x0a)? as usize;
     let width = if r.u16(0x22)? == 4 { 32 } else { 16 };
     let row = width / 8 * 4;
-    let banks = [r.u16(0x10)?, r.u16(0x14)?, r.u16(0x18)?, r.u16(0x1c)?].map(|b| b as usize);
-    let stride = banks[1];
+    // Pixel bank per 8-way direction (record +0x08): header word +0x0E + 2·dir (`$D76E`).
+    let mut banks = [0usize; 8];
+    for (f, b) in banks.iter_mut().enumerate() {
+        *b = r.u16(0x0e + 2 * f)? as usize;
+    }
+    // Frames whose offset is beyond the first bank are shared by all directions (monsters).
+    let stride = banks.iter().copied().filter(|&b| b > 0).min().unwrap_or(0);
+    // The frame table runs up to the first handler entry point or the pixel data; the count
+    // word at +0x30 is not authoritative (tsdoor: count 8, 16 entries).
+    let mut table_end = hdr;
+    for h in [0x02usize, 0x06, 0x0c] {
+        let v = r.u16(h)? as usize;
+        if v > 0x44 && v < table_end {
+            table_end = v;
+        }
+    }
+    let use_h = r.u16(0x04)? as i16;
+    if use_h < 0 && (-(use_h as i32)) as usize > 0x44 && ((-(use_h as i32)) as usize) < table_end {
+        table_end = (-(use_h as i32)) as usize;
+    }
     // Per-facing frame tables: +0x44 starts with 4 offsets (the first is always 8). A plain
     // frame table starts with a pixel offset instead. (+0x24 bit 15 marks monsters, but not
     // every monster has facings.)
@@ -125,35 +152,52 @@ pub fn parse(d: &[u8]) -> Result<Module> {
         }))
     };
 
-    let mut facings = Vec::new();
-    if directional {
-        let dirs: Vec<usize> = (0..4)
+    // Monsters also switch frame table per direction pair: +0x44 holds 4 table offsets.
+    let dir_tables: Vec<usize> = if directional {
+        (0..4)
             .map(|i| r.u16(0x44 + 2 * i).map(|v| v as usize))
-            .collect::<Result<_>>()?;
-        // frames per facing: distance to the next larger table offset (or the first facing's span)
-        let span = dirs
-            .iter()
-            .filter(|&&x| x > dirs[0])
-            .min()
-            .map_or(8, |&n| n - dirs[0]);
-        let n = span / 8;
-        for (k, &t) in dirs.iter().enumerate() {
-            let fr = (0..n)
-                .map(|i| frame_at(0x44 + t + 8 * i, banks[k]))
-                .collect::<Result<_>>()?;
-            facings.push(fr);
-        }
+            .collect::<Result<_>>()?
     } else {
-        let n = (r.u16(0x30)? as usize).min(hdr.saturating_sub(0x44) / 8);
-        let ndir = if stride != 0 { 4 } else { 1 };
-        for &bank in &banks[..ndir] {
-            let fr = (0..n)
-                .map(|i| frame_at(0x44 + 8 * i, bank))
-                .collect::<Result<_>>()?;
-            facings.push(fr);
-        }
+        vec![0; 4]
+    };
+    let span = dir_tables
+        .iter()
+        .filter(|&&x| x > dir_tables[0])
+        .min()
+        .map_or(8, |&n| n - dir_tables[0]);
+    // One image set per distinct (bank, frame table); `facing_map[dir]` picks it.
+    let key = |f: usize| (banks[f], dir_tables[f >> 1]);
+    let mut unique: Vec<(usize, usize)> = Vec::new();
+    let mut facing_map = [0usize; 8];
+    for (f, slot) in facing_map.iter_mut().enumerate() {
+        let k = key(f);
+        *slot = unique.iter().position(|&u| u == k).unwrap_or_else(|| {
+            unique.push(k);
+            unique.len() - 1
+        });
     }
-    Ok(Module { facings })
+    let mut facings = Vec::new();
+    for &(bank, table) in &unique {
+        let fr = if directional {
+            (0..span / 8)
+                .map(|i| frame_at(0x44 + table + 8 * i, bank))
+                .collect::<Result<_>>()?
+        } else {
+            let n = table_end.saturating_sub(0x44) / 8;
+            (0..n)
+                .map(|i| frame_at(0x44 + 8 * i, bank))
+                .collect::<Result<_>>()?
+        };
+        facings.push(fr);
+    }
+    let extent = (r.u16(0x20)?, r.u16(0x1e)?);
+    Ok(Module {
+        facings,
+        facing_map,
+        extent,
+        // two flag bytes, copied as-is on DOS (not byte-swapped like the other header words)
+        class: u16::from_be_bytes([d[0x24], d[0x25]]),
+    })
 }
 
 /// Object type names by type id (engine constant; type 0 is the player party).
@@ -178,4 +222,32 @@ pub fn dos_stem(name: &str) -> String {
         "freeze" => "TFREEZE".into(),
         n => n[..n.len().min(8)].to_ascii_uppercase(),
     }
+}
+
+/// Monster animation scripts: module `+0x02` points at a table of up to 7 word offsets
+/// (relative to the table) into a bytecode; see docs/monsters.md. Returns (table offsets, bytes
+/// of the script block starting at the table), or None for modules without scripts.
+pub fn anim_scripts(d: &[u8]) -> Option<(Vec<u16>, Vec<u8>)> {
+    let r = R {
+        d,
+        e: detect_endian(d),
+    };
+    let base = r.u16(0x02).ok()? as usize;
+    if base == 0 || base >= d.len() {
+        return None;
+    }
+    let mut offs = Vec::new();
+    for i in 0..7 {
+        let o = r.u16(base + 2 * i).ok()?;
+        offs.push(o);
+    }
+    // The block runs up to the next handler entry (tick/init) or the pixel data.
+    let mut end = r.u16(0x0a).ok()? as usize;
+    for h in [0x06usize, 0x0c] {
+        let v = r.u16(h).ok()? as usize;
+        if v > base && v < end {
+            end = v;
+        }
+    }
+    Some((offs, d.get(base..end)?.to_vec()))
 }

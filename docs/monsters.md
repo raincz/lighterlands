@@ -25,6 +25,11 @@ Monster types: `monster1`–`monster7` (31–37) and `tmummy`, `trat`, `tfireman
 
 Records with `+0x12 = 0x4040`, HP 30 and `+0x2C = 0x1000` are mostly hidden monsters that gates spawn with "show".
 
+## Movement and appearance
+- Positions are free, in 1/256 cell. A walk step is 16 units (1/16 cell) along one of 8 directions. Screen position is exactly (x+y)/16, (y−x)/32 (`$D740`), so there's no cell snapping.
+- **Footprint:** half-extents x = module `+0x20`, y = module `+0x1E` (swapped when direction bit 1 is set). Examples: humanoids and rats 0x40 (¼ cell); `monster1`, `monster4` and the Lyncher 0x80 (a full cell, so in one-cell corridors they must be centred to move). Movement keeps the whole box clear of wall edges (`$9860` → `$9B98`).
+- **Four facings only:** pixel banks come in direction pairs and the blitter (`$D7CA`..) has no mirroring, only screen-edge clipping variants. Diagonal headings show the neighbouring cardinal image set, as in the original.
+
 ## Combat
 - **To-hit** (`$115BE`): `clamp(50 + 2·attack − (defence − 25), 1, 99)` vs. a d100 roll. Attack is halved when record `+0x07` bit 6 is set.
 - **Melee damage** by class (`base`, `spread`):
@@ -58,3 +63,8 @@ Module `+0x02` holds the offset of a table of up to 7 word offsets (script per a
 - Meaning of `+0x2C` beyond the sighting bias, and of event bit 2.
 - Monster-specific module flags (`+0x24`/`+0x25`/`+0x36`/`+0x37`) in full.
 - The party side of combat: weapon and spell damage, the freeze spell's effect on the AI.
+
+## Facings in the sprite data
+- **8 image sets:** used only by the projectiles and spell effects (`tfireb`, `tmissile`, `twaterb`, `tnonmat`, `tunlock`) and `tplayer`.
+- **4 image sets:** all monsters, crows included. Their 12 frames per set are a flap cycle, an attack and gliding poses; the banking can look like a diagonal turn.
+- **Crow shadow:** crow frames include the bird's ground shadow, far below it. That matters once monsters get real heights.

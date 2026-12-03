@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# NOTE: uses the superseded projection (map x down-right). The original is ((x+y)*16, (y-x)*8);
+# use `ll-client --shot` for previews.
 """Hypothesis renderer: level map + objects. usage: render_objs.py LEVEL OUT.png [crop x0 y0 x1 y1]
 Needs reference/dos and assets/ (stage-1 extract + bake)."""
 import sys, struct, json, os
@@ -49,7 +51,7 @@ for s in range(W+H):
         px, w, h, xo, yo = f
         sx = ox+16+((x-y)*16)//256; sy = oy+((x+y)*8)//256
         blit(f, sx+xo, sy-h+yo)
-pal = stimg.palette(open(f'{dos}/GRA/PALETTES.DAT', 'rb').read()[32*L['extra'][0]:], 16)+[(30, 0, 30)]
+pal = stimg.palette(open(f'{dos}/GRA/PALETTES.DAT', 'rb').read(), off=32*L['extra'][0])+[(30, 0, 30)]
 if len(sys.argv) > 3:
     x0, y0, x1, y1 = map(int, sys.argv[3:7])
     c = bytearray()

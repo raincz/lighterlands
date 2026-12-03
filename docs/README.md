@@ -2,6 +2,8 @@
 
 Reverse-engineering notes for Shadowlands (Teque London / Domark, 1992), and design notes for the reimplementation.
 
+- [design.md](design.md): **principles, architecture direction (game-agnostic engine, per-game importer), goals**
+- [engine.md](engine.md): **how to run the debug viewer**, simulation and renderer design, known gaps
 - [assets.md](assets.md): **summary of every asset: format, status, what's left**
 - [sources.md](sources.md): what original media exists, disk layouts, which dumps to keep, cross-platform identity
 - [compression.md](compression.md): Pack-Ice (`Ice!`) and ByteKiller (`.pak`), verified byte-exact

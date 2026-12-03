@@ -1,0 +1,109 @@
+//! Animation script interpreter (original `$11278`, see docs/monsters.md).
+
+use crate::Rng;
+use crate::data::Scripts;
+
+#[derive(Debug, Clone, Default)]
+pub struct AnimState {
+    pub script: u8,
+    pub pos: u16,
+    pub wait: u8,
+    /// Event bits raised by `86 b` since the last step (bit 0: script end, bit 1: blow lands).
+    pub events: u8,
+}
+
+/// Movement and facing side effects of a script step.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct StepOut {
+    pub frame: Option<u8>,
+    pub dx: i32,
+    pub dy: i32,
+    pub facing: Option<u8>,
+    pub turn: i8,
+}
+
+impl AnimState {
+    pub fn start(&mut self, script: u8) {
+        if self.script != script {
+            self.script = script;
+            self.pos = 0;
+        }
+    }
+
+    /// Run commands until the next frame byte. Guarded against runaway scripts.
+    pub fn step(&mut self, s: &Scripts, rng: &mut Rng) -> StepOut {
+        let mut out = StepOut::default();
+        if self.wait > 0 {
+            self.wait -= 1;
+            return out;
+        }
+        let Some(&base) = s.offsets.get(self.script as usize) else {
+            return out;
+        };
+        if base == 0 {
+            return out;
+        }
+        let at = |p: usize| s.code.get(p).copied();
+        for _ in 0..32 {
+            let p = base as usize + self.pos as usize;
+            let Some(b) = at(p) else { return out };
+            if b < 0x80 {
+                self.pos += 1;
+                out.frame = Some(b);
+                return out;
+            }
+            let arg = at(p + 1).unwrap_or(0) as i8;
+            match b & 0x7f {
+                0 => {
+                    out.dx += arg as i32;
+                    self.pos += 2;
+                }
+                1 => {
+                    out.dy += arg as i32;
+                    self.pos += 2;
+                }
+                2 => self.pos += 2, // z
+                3 => {
+                    out.facing = Some(arg as u8 & 7);
+                    self.pos += 2;
+                }
+                4 => self.pos = (self.pos as i32 + arg as i32 + 2).max(0) as u16,
+                5 => {
+                    self.script = arg as u8;
+                    self.pos = 0;
+                    return out;
+                }
+                6 => {
+                    self.events |= 1 << (arg as u8 & 7);
+                    self.pos += 2;
+                }
+                7 => {
+                    self.wait = arg as u8;
+                    self.pos += 2;
+                    return out;
+                }
+                8 => {
+                    out.turn -= 2;
+                    self.pos += 1;
+                }
+                9 => {
+                    out.turn += 2;
+                    self.pos += 1;
+                }
+                10 => {
+                    // with probability p/256 fall through, else jump
+                    let jump = at(p + 2).unwrap_or(0) as i8;
+                    if (arg as u8) < rng.byte() {
+                        self.pos += 3;
+                    } else {
+                        self.pos = (self.pos as i32 + jump as i32 + 2).max(0) as u16;
+                    }
+                }
+                _ => {
+                    self.pos += 1;
+                }
+            }
+        }
+        out
+    }
+}

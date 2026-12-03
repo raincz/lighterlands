@@ -147,7 +147,8 @@ fn type_modules_parse_and_match_across_platforms() {
             }
         }
     }
-    assert_eq!(frames, 561);
+    // frame tables run to the first handler entry (the +0x30 word is not a count)
+    assert_eq!(frames, 1023);
     let tree = module::parse(&dos2_file(&adf, "ttree.obj")).unwrap();
     assert_eq!(tree.facings.len(), 1);
     assert_eq!(

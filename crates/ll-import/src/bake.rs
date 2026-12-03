@@ -13,13 +13,20 @@
 //!   objects/NN.json         per-level objects: decoded fields + raw 48-byte record
 //!   logic/NN.json           per-level puzzle gates (inputs → target action), by object index
 //!   text.json               in-game messages by id
+//!   ui/font.png             the 8×8 UI font, glyphs '!'..'z' in a row, white on transparent
 //!   bake.json               what was baked, from which source
 
 use anyhow::{Context, Result, bail};
-use ll_formats::{huf::HufArchive, level, logic, module, st, text};
+use ll_formats::{huf::HufArchive, iso, level, logic, module, st, text};
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+/// Types drawn onto walls (wall decals): their frames also get a straightened copy.
+const WALL_TYPES: [&str; 14] = [
+    "ttorch", "tdoor", "tlever", "tbrick", "tlock", "tsign", "tlswitch", "tslot", "tsdoor",
+    "tsdoor1", "tnsdoor", "fountain", "altar", "destroy",
+];
 
 /// Number of real palettes in palettes.dat (the remaining slots are zero).
 const PALETTES: usize = 5;
@@ -177,11 +184,12 @@ pub fn bake(src: &Path, out: &Path) -> Result<()> {
                 } else {
                     px.iter().map(|&c| LIGHT_LUTS[l - 1][c as usize]).collect()
                 };
+                let rgba = to_rgba(&lit, pal);
                 write_png(
                     &dir.join(format!("{i:02}.p{p}.l{l}.png")),
                     w as u32,
                     h as u32,
-                    &to_rgba(&lit, pal),
+                    &rgba,
                 )?;
                 tiles_written += 1;
             }
@@ -242,11 +250,126 @@ pub fn bake(src: &Path, out: &Path) -> Result<()> {
                         &to_rgba(&fr.pixels, &palettes[p]),
                     )?;
                 }
-                fj.push(serde_json::json!({"x_off": fr.x_off, "y_off": fr.y_off, "w": fr.width, "h": fr.height}));
+                let mut info = serde_json::json!({"x_off": fr.x_off, "y_off": fr.y_off, "w": fr.width, "h": fr.height});
+                // Fountains reach out over the floor: the basin in front of the wall becomes a
+                // floor part, the rest stays on the wall (its slant follows the frame: 0–3 on
+                // x-edges, 4–7 on y-edges). See iso::split_floor.
+                let mut wall_px = fr.pixels.clone();
+                let mut forced = None;
+                // The portcullis's bars defeat slant detection; its orientation is known from
+                // the pixel bank (facing 0: x-edge '/', facing 1: y-edge '\\'). The renderer
+                // animates doors from their straightened closed frame.
+                if name == "tnsdoor" {
+                    forced = Some(if f == 0 {
+                        iso::Slant::Up
+                    } else {
+                        iso::Slant::Down
+                    });
+                }
+                if name == "fountain" {
+                    let slant = if i & 4 == 0 {
+                        iso::Slant::Up
+                    } else {
+                        iso::Slant::Down
+                    };
+                    let (wall, floor) = iso::split_floor(
+                        &fr.pixels, fr.width, fr.height, fr.x_off, fr.y_off, slant,
+                    );
+                    for &p in &level_palettes {
+                        write_png(
+                            &dir.join(format!("{f}_{i:02}.floor.p{p}.png")),
+                            fr.width as u32,
+                            fr.height as u32,
+                            &to_rgba(&floor, &palettes[p]),
+                        )?;
+                    }
+                    info["floor_part"] = serde_json::json!(true);
+                    wall_px = wall;
+                    forced = Some(slant);
+                }
+                // The altar is a fire bowl floating in front of its wall, with its shadow on the
+                // floor: an upright part above the floor point under the shadow, and the shadow
+                // as a floor part. See iso::split_float.
+                if name == "altar"
+                    && let Some(sp) =
+                        iso::split_float(&fr.pixels, fr.width, fr.height, fr.x_off, fr.y_off)
+                {
+                    for (tag, img) in [("float", &sp.top), ("floor", &sp.shadow)] {
+                        for &p in &level_palettes {
+                            write_png(
+                                &dir.join(format!("{f}_{i:02}.{tag}.p{p}.png")),
+                                fr.width as u32,
+                                fr.height as u32,
+                                &to_rgba(img, &palettes[p]),
+                            )?;
+                        }
+                    }
+                    info["floor_part"] = serde_json::json!(true);
+                    info["float"] = serde_json::json!({"dx": sp.dx, "dz": sp.dz});
+                    fj.push(info);
+                    continue;
+                }
+                // Things drawn onto a wall: also bake a straightened ("flat") copy.
+                if WALL_TYPES.contains(&name)
+                    && let Some(slant) =
+                        forced.or_else(|| iso::detect_slant(&fr.pixels, fr.width, fr.height))
+                {
+                    let (flat, rows) = iso::straighten(&wall_px, fr.width, fr.height, slant);
+                    for &p in &level_palettes {
+                        write_png(
+                            &dir.join(format!("{f}_{i:02}.flat.p{p}.png")),
+                            fr.width as u32,
+                            rows as u32,
+                            &to_rgba(&flat, &palettes[p]),
+                        )?;
+                    }
+                    info["flat"] = serde_json::json!({
+                        "edge": match slant { iso::Slant::Up => "x", iso::Slant::Down => "z" },
+                        "h": rows,
+                        "top_px": iso::flat_top_px(slant, fr.width, fr.height, fr.x_off, fr.y_off),
+                    });
+                }
+                // Tall stairs: split into a ramp (drawn through the inverse projection onto its
+                // plane), the doorway above it and the triangle under its open side (both
+                // straightened onto their walls); see iso::stairs_wedge.
+                if name == "tstairs"
+                    && let Some(wd) =
+                        iso::stairs_wedge(&fr.pixels, fr.width, fr.height, fr.x_off, fr.y_off)
+                {
+                    let pieces: [(&str, usize, usize, &[u8]); 3] = [
+                        ("ramp", fr.width, fr.height, &wd.ramp),
+                        ("entry", wd.entry.w, wd.entry.h, &wd.entry.pixels),
+                        ("side", wd.side.w, wd.side.h, &wd.side.pixels),
+                    ];
+                    for (tag, pw, ph, pix) in pieces {
+                        for &p in &level_palettes {
+                            write_png(
+                                &dir.join(format!("{f}_{i:02}.{tag}.p{p}.png")),
+                                pw as u32,
+                                ph as u32,
+                                &to_rgba(pix, &palettes[p]),
+                            )?;
+                        }
+                    }
+                    let face = |fc: &iso::Face| serde_json::json!({"w": fc.w, "h": fc.h, "top_px": fc.top_px});
+                    info["wedge"] = serde_json::json!({
+                        "mirror": wd.mirror,
+                        "rise_px": wd.rise_px,
+                        "entry": face(&wd.entry),
+                        "side": face(&wd.side),
+                        "door_cols": [wd.door_cols.0, wd.door_cols.1],
+                        "door_top_px": wd.door_top_px,
+                    });
+                }
+                fj.push(info);
             }
             facings.push(fj);
         }
-        sprite_index.insert(name.into(), serde_json::json!({ "facings": facings }));
+        let mut entry = serde_json::json!({ "facings": facings, "facing_map": m.facing_map, "extent": [m.extent.0, m.extent.1], "class": m.class });
+        if let Some((offs, block)) = module::anim_scripts(&fs::read(&path)?) {
+            entry["scripts"] = serde_json::json!({ "offsets": offs, "code": block });
+        }
+        sprite_index.insert(name.into(), entry);
     }
     fs::write(
         out.join("sprites.json"),
@@ -299,6 +422,10 @@ pub fn bake(src: &Path, out: &Path) -> Result<()> {
                     "frame": o.frame,
                     "rotated": o.rotated,
                     "on": o.state[0] & 0x10 != 0,
+                    "lit": o.state[1] & 0x40 != 0,
+                    // state +0x14 bit 3: not drawn (see docs/objects.md, never-drawn objects)
+                    "no_draw": o.state[0] & 0x08 != 0,
+                    "facing": r[8] & 7,
                     "weight": o.weight,
                     "flags": o.flags,
                     "id": o.id,
@@ -338,6 +465,29 @@ pub fn bake(src: &Path, out: &Path) -> Result<()> {
         )?;
     }
 
+    // The 8×8 UI font: glyphs '!'..'z' (0x21..0x7A; letters are one case), 1 bit per pixel,
+    // 8 bytes each, in the main program: DOS MAIN.EXE at 0x11108, Amiga main at $3018
+    // (file offset 0x2018; the Amiga program is extracted next to the data, in amiga-prog-*).
+    match font_source(src) {
+        Some(glyphs) => {
+            let n = glyphs.len() / 8;
+            let mut rgba = vec![0u8; n * 8 * 8 * 4];
+            for g in 0..n {
+                for y in 0..8 {
+                    let bits = glyphs[g * 8 + y];
+                    for x in 0..8 {
+                        if bits & (0x80 >> x) != 0 {
+                            let i = ((y * n * 8) + g * 8 + x) * 4;
+                            rgba[i..i + 4].copy_from_slice(&[255, 255, 255, 255]);
+                        }
+                    }
+                }
+            }
+            fs::create_dir_all(out.join("ui"))?;
+            write_png(&out.join("ui/font.png"), (n * 8) as u32, 8, &rgba)?;
+        }
+        None => eprintln!("warning: no main program found, so no UI font (ui/font.png)"),
+    }
     let msgs = text::messages(&read(src, "text.dat")?)?;
     let tj: serde_json::Map<String, serde_json::Value> = msgs
         .iter()
@@ -346,7 +496,7 @@ pub fn bake(src: &Path, out: &Path) -> Result<()> {
     fs::write(out.join("text.json"), serde_json::to_string_pretty(&tj)?)?;
 
     let b = BakeJson {
-        format: 1,
+        format: ll_formats::BAKE_FORMAT,
         source: src.display().to_string(),
         palettes: PALETTES,
         tile_images: tiles_written,
@@ -361,4 +511,27 @@ pub fn bake(src: &Path, out: &Path) -> Result<()> {
         out.display()
     );
     Ok(())
+}
+
+/// The UI font's glyph bytes from the source's main program (see the bake's font step).
+fn font_source(src: &Path) -> Option<Vec<u8>> {
+    const GLYPHS: usize = 0x7a - 0x21 + 1;
+    let cut = |d: Vec<u8>, off: usize| d.get(off..off + GLYPHS * 8).map(<[u8]>::to_vec);
+    if let Ok(d) = read(src, "main.exe") {
+        return cut(d, 0x11108);
+    }
+    if let Ok(d) = read(src, "main.bin") {
+        return cut(d, 0x2018);
+    }
+    // Amiga: the program is extracted into a sibling amiga-prog-* directory
+    let parent = src.parent()?;
+    for e in fs::read_dir(parent).ok()?.flatten() {
+        let p = e.path();
+        if p.file_name()?.to_string_lossy().starts_with("amiga-prog-")
+            && let Ok(d) = fs::read(p.join("main.bin"))
+        {
+            return cut(d, 0x2018);
+        }
+    }
+    None
 }

@@ -1,0 +1,364 @@
+// Lighterlands world renderer.
+//
+// World units: 1 = one map cell. X = map x, Z = map y, Y = up.
+
+struct Light { pos_radius: vec4<f32> };
+
+struct Globals {
+    view_proj: mat4x4<f32>,
+    // xz: horizontal unit vector from focus towards the camera; w: floor edge mode (0–2)
+    cam_back: vec4<f32>,
+    // xz: horizontal camera-right unit vector
+    cam_right: vec4<f32>,
+    // x, z: focus point; z: cutaway enabled; w: lighting enabled
+    focus: vec4<f32>,
+    // x: world units per screen pixel horizontally (1/S), y: vertical (1/(S·cos pitch)), z: ambient, w: time
+    params: vec4<f32>,
+    // x: number of lights; y: level width in cells (floor image mapping)
+    light_count: vec4<u32>,
+    lights: array<Light, 128>,
+};
+
+@group(0) @binding(0) var<uniform> g: Globals;
+@group(0) @binding(1) var samp: sampler;
+@group(1) @binding(0) var floor_tex: texture_2d_array<f32>;
+@group(1) @binding(1) var wall_tex: texture_2d_array<f32>;
+@group(1) @binding(2) var atlas: texture_2d<f32>;
+
+fn light_at(p: vec3<f32>) -> vec3<f32> {
+    if (g.focus.w < 0.5) {
+        return vec3<f32>(1.0);
+    }
+    var l = vec3<f32>(g.params.z);
+    let n = g.light_count.x;
+    for (var i = 0u; i < n; i = i + 1u) {
+        let lp = g.lights[i].pos_radius;
+        let d = distance(p, lp.xyz);
+        let r = lp.w;
+        // bright core with a soft edge, plus a long dim tail
+        let core = 1.0 - smoothstep(0.55 * r, r, d);
+        let t = clamp(1.0 - d / (2.2 * r), 0.0, 1.0);
+        let tail = 0.28 * t * t;
+        l = l + vec3<f32>(1.0, 0.86, 0.62) * max(core, tail);
+    }
+    return min(l, vec3<f32>(1.25));
+}
+
+// ---------------------------------------------------------------- world (floors + walls)
+
+struct WorldIn {
+    @location(0) pos: vec3<f32>,
+    @location(1) uv: vec2<f32>,
+    // x: layer, y: kind (0 floor, 1 wall, 2 stairs far side: one-sided wall,
+    // 3 stairs wireframe face), z: texture rows / 48 (walls), face extent along uv.y (3)
+    @location(2) info: vec3<f32>,
+    // floor: x = 1 on a tall-stairs cell, zw = cell centre; wall: doorway window
+    // (along0, along1, h0, h1) with along = x + z (none when h0 > h1); kinds 2/3: zw = the
+    // stairs cell centre
+    @location(3) aux: vec4<f32>,
+};
+
+struct WorldOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) info: vec3<f32>,
+    @location(2) world: vec3<f32>,
+    @location(3) aux: vec4<f32>,
+};
+
+@vertex
+fn vs_world(v: WorldIn) -> WorldOut {
+    var o: WorldOut;
+    o.clip = g.view_proj * vec4<f32>(v.pos, 1.0);
+    o.uv = v.uv;
+    o.info = v.info;
+    o.world = v.pos;
+    o.aux = v.aux;
+    return o;
+}
+
+@fragment
+fn fs_world(v: WorldOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let layer = i32(v.info.x + 0.5);
+    let stairs_cut = cut_away(vec3<f32>(v.aux.z, 0.0, v.aux.w));
+    if (v.info.y > 2.5) {
+        // tall stairs in the cutaway: orange edges of the ramp's three rectangles
+        if (!stairs_cut) {
+            discard;
+        }
+        let e = 0.06;
+        let ext = v.info.z;
+        if (min(min(v.uv.x, 1.0 - v.uv.x), min(v.uv.y, ext - v.uv.y)) > e) {
+            discard;
+        }
+        return vec4<f32>(0.86, 0.42, 0.10, 1.0);
+    }
+    var c: vec4<f32>;
+    if (v.info.y < 0.5) {
+        // floor: the level's floor image in original screen pixels (assets::floor_canvas):
+        // X = 16(x + z), Y = 8(z − x + level width); one layer per floor edge mode. Each
+        // pixel is whole, owned by the tile the original draws there.
+        let p = vec2<f32>(16.0 * (v.world.x + v.world.z), 8.0 * (v.world.z - v.world.x + f32(g.light_count.y)));
+        let ip = vec2<i32>(floor(p));
+        c = textureLoad(floor_tex, ip, i32(g.cam_back.w + 0.5), 0);
+        if (c.a < 0.5 || (v.aux.x > 0.5 && stairs_cut)) {
+            c = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        }
+    } else {
+        if (v.info.y > 1.5 && (!front || stairs_cut)) {
+            discard;
+        }
+        // the stairs' doorway, cut through its wall
+        let along = v.world.x + v.world.z;
+        if (along > v.aux.x && along < v.aux.y && v.world.y > v.aux.z && v.world.y < v.aux.w) {
+            discard;
+        }
+        // wall: uv.x along the edge from the cell's top vertex, uv.y from the top
+        let rows = v.info.z * 48.0;
+        let ip = vec2<i32>(i32(clamp(v.uv.x * 16.0, 0.0, 15.0)), i32(clamp(v.uv.y * rows, 0.0, rows - 1.0)));
+        c = textureLoad(wall_tex, ip, layer, 0);
+        // cutaway: walls between the focus and the camera keep only their outline
+        if (v.info.y < 1.5 && cut_away(v.world)) {
+            // keep a 2-original-pixel orange line where the wall meets the floor
+            if (v.uv.y < 1.0 - 2.0 / rows) {
+                discard;
+            }
+            c = vec4<f32>(0.86, 0.42, 0.10, 1.0);
+        }
+        if (c.a < 0.5) {
+            discard;
+        }
+    }
+    return vec4<f32>(c.rgb * light_at(v.world), 1.0);
+}
+
+// ---------------------------------------------------------------- sprites
+
+struct SpriteIn {
+    @location(0) anchor: vec3<f32>,
+    // pixel rect relative to the anchor: x0, y0 (bottom), x1, y1 (top); y up
+    @location(1) rect: vec4<f32>,
+    @location(2) uvr: vec4<f32>,
+    // x: tint (0 normal, 1 hidden-debug, 2 hovered-debug)
+    // y: billboard: depth bias towards the camera; wall decal / torch: offset off the wall
+    // z: mode — 0 upright imposter, 1 floor decal, 2/3 sheared decal on a wall along X/Z,
+    //    4/5 straightened decal on a wall along X/Z, 6/7 upright imposter whose depth is taken
+    //    from its wall (along X/Z) so it can never cut into it (torches),
+    //    8/9 stairs ramp rising towards −Z / +X (y: rise at the far edge, px),
+    //    10 floor decal like 1, clipped to the cell around its anchor
+    // w: 1 = stays visible in the cutaway (doors draw their own outline frame there),
+    //    2 = unused (was: one painter's depth for the whole sprite)
+    //    3 = stairs ramp, drawn black from behind; 4 = stairs doorway, see-through from behind;
+    //    5 = stairs side: see-through from behind, depth pushed back so the ramp always wins
+    @location(3) extra: vec4<f32>,
+    // doors (straightened closed frame on a wall along X/Z, modes 4/5): x kind (0 none,
+    // 1 slide along the edge, 2 lift into the lintel, 3 swing on the hinge at the rect's
+    // start), y open amount 0–1, z slide direction ±1
+    @location(4) motion: vec4<f32>,
+};
+
+struct SpriteOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) world: vec3<f32>,
+    @location(2) tint: f32,
+    @location(3) mode: f32,
+    @location(4) keep: f32,
+    @location(5) @interpolate(flat) anchor: vec3<f32>,
+    // doors: position in the closed door's rect after the motion (px along, px up), the
+    // rect's along range and top (clip to the doorway), and the motion kind
+    @location(6) door: vec2<f32>,
+    @location(7) @interpolate(flat) door_rect: vec4<f32>,
+    // upright imposters: walls of the anchor's cell to clip at (bits: 1 north, 2 south,
+    // 4 west, 8 east), so a card wider than its object never pokes through a wall
+    @location(8) @interpolate(flat) walls: u32,
+};
+
+// Inverse of the original projection (screen = ((x+y)·16, (y−x)·8) per cell, vertical
+// 1/params.y px per unit); px.y is "up" from the anchor in original pixels.
+fn place(mode: i32, anchor: vec3<f32>, px: vec2<f32>, off: f32) -> vec3<f32> {
+    if (mode == 1 || mode == 10) {
+        // flat on the floor
+        let a = (px.x / 16.0 + px.y / 8.0) * 0.5;
+        let b = (px.x / 16.0 - px.y / 8.0) * 0.5;
+        return anchor + vec3<f32>(a, 0.004, b);
+    } else if (mode == 2) {
+        // sheared, on a wall running along X (drawn '/'): +x goes up-right on screen
+        let a = px.x / 16.0;
+        return anchor + vec3<f32>(a, (px.y - 8.0 * a) * g.params.y, off);
+    } else if (mode == 3) {
+        // sheared, on a wall running along Z (drawn '\\')
+        let b = px.x / 16.0;
+        return anchor + vec3<f32>(off, (px.y + 8.0 * b) * g.params.y, b);
+    } else if (mode == 4 || mode == 6) {
+        // straightened, on a wall along X
+        return anchor + vec3<f32>(px.x / 16.0, px.y * g.params.y, off);
+    } else if (mode == 5 || mode == 7) {
+        // straightened, on a wall along Z
+        return anchor + vec3<f32>(off, px.y * g.params.y, px.x / 16.0);
+    } else if (mode == 8) {
+        // stairs ramp, anchored at the cell centre: from the floor at +½ Z up to `off` px at
+        // −½ Z. Solve px = (16(a+b), 8(a−b) + h) with h = off·(½ − b).
+        let b = (px.x * 0.5 - px.y + off * 0.5) / (16.0 + off);
+        let a = px.x / 16.0 - b;
+        return anchor + vec3<f32>(a, off * (0.5 - b) * g.params.y, b);
+    } else if (mode == 9) {
+        // mirror image of mode 8: up to `off` px at +½ X, h = off·(½ + a)
+        let a = (px.x * 0.5 + px.y - off * 0.5) / (16.0 + off);
+        let b = px.x / 16.0 - a;
+        return anchor + vec3<f32>(a, off * (0.5 + a) * g.params.y, b);
+    }
+    // upright imposter. Parts below the anchor (an object's front base) lie flat on the floor
+    // towards the camera instead of standing below it: the inverse of the original projection
+    // (a floor point d nearer is d·sin30 lower on screen, a height h is h·cos30 higher), so
+    // the default view is unchanged and walls hide them like anything else on the floor.
+    // Sprites crossing the ground line are split into two instances, so each stays planar.
+    let side = anchor + g.cam_right.xyz * (px.x * g.params.x) + g.cam_back.xyz * off;
+    if (px.y < 0.0) {
+        return side + g.cam_back.xyz * (-px.y * g.params.y * 1.7320508) + vec3<f32>(0.0, 0.003, 0.0);
+    }
+    return side + vec3<f32>(0.0, px.y * g.params.y, 0.0);
+}
+
+@vertex
+fn vs_sprite(@builtin(vertex_index) vi: u32, s: SpriteIn) -> SpriteOut {
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0));
+    let c = corners[vi];
+    let px = vec2<f32>(mix(s.rect.x, s.rect.z, c.x), mix(s.rect.y, s.rect.w, c.y));
+    let mode = i32(s.extra.z + 0.5);
+    var o: SpriteOut;
+    var world: vec3<f32>;
+    if (mode == 6 || mode == 7) {
+        // shape of an upright imposter at the anchor; depth of the point where its view ray
+        // meets the plane `extra.y` off the wall on the torch's side. Exact per vertex (the
+        // projection is orthographic): from the torch's side it is always just in front of
+        // the wall, from the other side always behind it.
+        world = place(0, s.anchor, px, 0.0);
+        o.clip = g.view_proj * vec4<f32>(world, 1.0);
+        let n = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), mode == 6);
+        let plane = dot(n, s.anchor) + s.extra.y;
+        let to_cam = g.cam_back.xyz * 0.8660254 + vec3<f32>(0.0, 0.5, 0.0);
+        var den = dot(n, to_cam);
+        if (abs(den) < 0.05) {
+            den = select(-0.05, 0.05, den >= 0.0);
+        }
+        let on_plane = world + to_cam * ((plane - dot(n, world)) / den);
+        o.clip.z = (g.view_proj * vec4<f32>(on_plane, 1.0)).z;
+    } else if (s.motion.x > 0.5) {
+        // doors: move the closed door; the fragment shader clips it to the doorway
+        let t = s.motion.y;
+        var p = px;
+        if (s.motion.x < 1.5) {
+            p.x = p.x + s.motion.z * t * (s.rect.z - s.rect.x);
+        } else if (s.motion.x < 2.5) {
+            p.y = p.y + t * (s.rect.w - s.rect.y);
+        }
+        world = place(mode, s.anchor, p, s.extra.y);
+        if (s.motion.x > 2.5) {
+            // swing 90° about the vertical hinge at the rect's start (the cell corner (x, y)),
+            // into the cell as the original does: from the north edge towards +Z, from the
+            // west edge towards +X
+            let hinge = place(mode, s.anchor, vec2<f32>(s.rect.x, p.y), s.extra.y);
+            let a = length(world - hinge);
+            let th = t * 1.5707964;
+            if (mode == 4) {
+                world = hinge + vec3<f32>(a * cos(th), 0.0, a * sin(th));
+            } else {
+                world = hinge + vec3<f32>(a * sin(th), 0.0, a * cos(th));
+            }
+        }
+        o.clip = g.view_proj * vec4<f32>(world, 1.0);
+        o.door = p;
+        o.door_rect = vec4<f32>(s.rect.x, s.rect.z, s.rect.w, s.motion.x);
+    } else {
+        world = place(mode, s.anchor, px, s.extra.y);
+        o.clip = g.view_proj * vec4<f32>(world, 1.0);
+    }
+    if (s.extra.w > 4.5) {
+        // away from the camera along the view direction (pitch 30°)
+        let to_cam = g.cam_back.xyz * 0.8660254 + vec3<f32>(0.0, 0.5, 0.0);
+        o.clip.z = (g.view_proj * vec4<f32>(world - to_cam * 0.06, 1.0)).z;
+    }
+    o.uv = vec2<f32>(mix(s.uvr.x, s.uvr.z, c.x), mix(s.uvr.w, s.uvr.y, c.y));
+    o.world = vec3<f32>(world.x, max(world.y, 0.4), world.z);
+    o.tint = s.extra.x;
+    o.mode = s.extra.z;
+    o.keep = s.extra.w;
+    o.anchor = s.anchor;
+    o.walls = select(0u, u32(s.motion.w + 0.5), mode == 0 && s.motion.x < 0.5);
+    if (s.motion.x < 0.5) {
+        o.door = vec2<f32>(0.0);
+        o.door_rect = vec4<f32>(0.0);
+    }
+    return o;
+}
+
+fn cut_away(p: vec3<f32>) -> bool {
+    if (g.focus.z < 0.5) {
+        return false;
+    }
+    let d = p.xz - g.focus.xy;
+    let along = dot(d, g.cam_back.xz);
+    let side = abs(dot(d, g.cam_right.xz));
+    return along > 0.35 && along < 9.0 && side < 5.5 - along * 0.25;
+}
+
+@fragment
+fn fs_sprite(v: SpriteOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let c = textureSampleLevel(atlas, samp, v.uv, 0.0);
+    // upright objects: nothing beyond a wall of their own cell, where that wall is drawn (in
+    // the cutaway it is just an outline, and the original shows the whole object)
+    if (v.walls != 0u && !cut_away(v.world)) {
+        let cell = floor(v.anchor.xz);
+        let p = v.world.xz;
+        if (((v.walls & 1u) != 0u && p.y < cell.y) || ((v.walls & 2u) != 0u && p.y > cell.y + 1.0)
+            || ((v.walls & 4u) != 0u && p.x < cell.x) || ((v.walls & 8u) != 0u && p.x > cell.x + 1.0)) {
+            discard;
+        }
+    }
+    // doors: a sliding door shows only inside its doorway (the part inside the wall would
+    // fight with it), a lifted portcullis only below the lintel
+    let dk = v.door_rect.w;
+    if (dk > 0.5 && dk < 1.5 && (v.door.x < v.door_rect.x || v.door.x > v.door_rect.y)) {
+        discard;
+    }
+    if (dk > 1.5 && dk < 2.5 && v.door.y > v.door_rect.z) {
+        discard;
+    }
+    // the stairs ramp (opaque, filled past its edges) and cell-centred floor decals (mode
+    // 10) are clipped to their cell
+    if (v.mode > 7.5) {
+        let d = abs(v.world.xz - v.anchor.xz);
+        if (max(d.x, d.y) > 0.5) {
+            discard;
+        }
+    }
+    // stairs pieces are painted on the side the original shows. Every such face is
+    // counter-clockwise at the default view, so `front` tells which side we see. From behind,
+    // the doorway (keep 4) and side (keep 5) are see-through; the ramp (keep 3) is solid.
+    if (v.keep > 2.5 && !front) {
+        if (v.keep > 3.5) {
+            discard;
+        }
+        if (c.a < 0.5) {
+            discard;
+        }
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    if (c.a < 0.5) {
+        discard;
+    }
+    // objects on a wall that is cut away disappear with it (doors switch to their outline)
+    if (v.mode > 1.5 && v.mode < 7.5 && v.keep < 0.5 && cut_away(v.world)) {
+        discard;
+    }
+    var rgb = c.rgb * light_at(v.world);
+    if (v.tint > 1.5) {
+        rgb = mix(rgb, vec3<f32>(1.0, 0.85, 0.2), 0.5);
+    } else if (v.tint > 0.5) {
+        rgb = mix(rgb, vec3<f32>(0.3, 0.6, 1.0), 0.55);
+    }
+    return vec4<f32>(rgb, 1.0);
+}

@@ -15,7 +15,7 @@ The status of every piece of original data, in one place. Details are in the lin
 | Floor tiles | `floorsc.huf` | Huffman, chunky 4bpp, 32×16 diamonds | **baked** RGBA, per palette and light variant |
 | Wall tiles | `wallsc.huf` | Huffman, 16×40 sheared faces | **baked** unsheared to 16×32 |
 | Palettes | `palettes.dat` | 5 × 16 ST colours, chosen per level | applied at bake (no palettes past import) |
-| Light levels | engine tables `$3AF0`.. | 3 index-remap LUTs | baked as `l1`–`l3` for reference; replaced by real lighting |
+| Light levels | engine tables `$3AF0`.. | 3 index-remap LUTs: `l3` full light (the natural colours), `l2` dim, `l1` dark | baked; the engine uses `l3` as base colour plus real lighting |
 
 ## Objects
 | Asset | Files | Status |
@@ -33,9 +33,9 @@ The status of every piece of original data, in one place. Details are in the lin
 | Title | Amiga disk 1 blocks 44–106 / `TITLE.CRU` | 128 B header (ST palette @+4) + 320×200 ST-interleaved | decoded; bake TODO |
 | Character generation screen | `CHARGEN.PAK` (DOS) | 320×200 ST-interleaved | decoded; bake TODO |
 | Inventory screen | `INVENT3.PAK` (DOS) | 320×200 ST-interleaved | decoded; bake TODO |
-| Party portraits | `faces.dat` / `PFACES.CRU` | 4 × 48×60 ST-interleaved | decoded; the greenish tint looks authentic (palettes 0 and 4 agree); bake TODO |
+| Party portraits | `faces.dat` / `PFACES.CRU` | 4 × 48×60 ST-interleaved | decoded; palette 0 gives natural colours (the earlier "green tint" was a palette-offset bug in a Python helper); bake TODO |
 | UI art (icons, panels, ornaments, masks) | Amiga main (`$24A44`–`$27000`, `$33954`–`$39154`); DOS `PORTS.DAT`, `FACES.CRU` | mixed widths, drawn by many routines (`$6578` 16 px, `$6906` 32 px, others) | located, **not catalogued**. The UI will likely be redesigned; individual pieces get extracted on demand by tracing their draw calls. |
-| Font | Amiga main `~$3018` (8×8 bitmap) | — | located only |
+| Font | Amiga main `$3018` (file 0x2018), DOS `MAIN.EXE` 0x11108: identical bytes | 8×8, 1 bpp, glyphs '!'..'z' (0x21–0x7A, 8 bytes each); letters are one case (0x41–0x5A and 0x61–0x7A share the glyphs); made for half-width (640-mode) pixels | **baked** (`ui/font.png`) |
 | Ending | `end.dat` | XOR-delta animation, 66 frames, header 0x80 B/frame (ST palette @+4, name, x/y/w/h @+0x36), column-major RLE (`n>0` repeat, `n<0` literal) XORed into 4 planes | decoded (`tools/endanim.py`); Rust port and bake TODO |
 | `names.dat` | — | 512 B buffer saved from memory (slack) | nothing to import |
 

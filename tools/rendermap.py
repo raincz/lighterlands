@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# NOTE: uses the superseded projection (map x down-right). The original is ((x+y)*16, (y-x)*8);
+# use `ll-client --shot` for previews.
 """Hypothesis renderer: isometric preview of a level from DOS data. usage: rendermap.py DOSDIR LEVEL OUT.png [pal]"""
 import sys, struct, os
 sys.path.insert(0, os.path.dirname(__file__))
@@ -45,7 +47,7 @@ def main(dos, n, out, paln=0):
                 blit(walls[L['walls'][b & 15]], sx, sy-32, mirror=True)
             if a & 0x20:   # north edge: top vertex to right vertex
                 blit(walls[L['walls'][b >> 4]], sx+16, sy-32)
-    pal = stimg.palette(open(f'{dos}/GRA/PALETTES.DAT', 'rb').read()[32*paln:], 16) + [(30, 0, 30)]
+    pal = stimg.palette(open(f'{dos}/GRA/PALETTES.DAT', 'rb').read(), off=32*paln) + [(30, 0, 30)]
     stimg.write_png(out, SW, SH, canvas, pal, 1)
     print(L)
 

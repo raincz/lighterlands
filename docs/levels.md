@@ -36,8 +36,11 @@ On load (`$3D58`), the game splits plane A into a flags array (`$34B4C`, bits 4�
 Each wall exists exactly once, on the edge it belongs to. A wall between two cells is a single face, so a 3D renderer can build thin, two-sided slabs with no guesswork. The outer boundary is closed by walls on row `height-1` and column 63.
 
 ### Projection (original)
-- Cell (x, y) → screen (`(x−y)·16`, `(x+y)·8`): 2:1 isometric, floor diamonds 32×16.
-- Draw in order of increasing x+y. Floor first, then the west wall (mirrored face at `sx, sy−32`), then the north wall (face at `sx+16, sy−32`).
+- Cell (x, y) → screen (`(x+y)·16`, `(y−x)·8`): 2:1 isometric, floor diamonds 32×16. Map x runs **up-right** and map y **down-right**, so corner (x, y) is the diamond's left vertex.
+  - Established from the pre-sheared wall-object sprites, which slant `/` on edges along x and `\` on edges along y.
+  - It matches the known layout of level 13 (the final room is at the upper right).
+  - An earlier version of these notes had x down-right. That rotated every map 90° clockwise, and walls alone can't reveal it.
+- Edges along x (wall flag 0x20) are drawn `/` with the mirrored face. Edges along y (flag 0x10) are drawn `\` with the stored face.
 
 ## Tile graphics: `floorsc.huf`, `wallsc.huf` (byte-identical DOS/Amiga)
 
@@ -53,7 +56,10 @@ Output is **chunky 4 bpp**: two pixels per byte, high nibble first, colour 0 = t
 - Floors: 256 bytes → 32×16 diamond. The diamond holds 256 pixels, as many as a 16×16 square.
 - Walls: 320 bytes → 16×40. This is a single face sheared 1 px down per 2 px right, which unshears losslessly to **16×32**. Entries 62–63 are 432 bytes (16×54, taller pieces). Only the `\` (north) orientation is stored; the `/` (west) face is the horizontal mirror.
 - Only 16 floors and 16 walls are resident per level. Each resident tile is kept **only** in 3 recoloured copies, made with the 16-entry index-remap tables at `$3AF0`, `$3B00`, `$3B10` (routine `$3D3A`). The same tables are in DOS `MAIN.EXE`. The untouched source colours never reach the screen.
-  - Table 1 darkens uniformly. Table 3 leaves mostly black with only the brightest features. These are probably the light levels behind the "faux shadows"; which copy is drawn when is TBD (renderer code).
+  - **The tile art is stored in an index space that only looks right after remapping.** The source colours (`l0`) look wrong: level 1's grass comes out brown and its paths blue.
+  - **Table 3 = full light** (natural colours: green grass, brown path), **table 2 = dim**, **table 1 = dark**. Darker steps also shift hue.
+  - These are the light levels of the original's "faux shadows". Verified visually in the client (`--variant`).
+  - Earlier notes that called table 3 "mostly black" were based on a Python helper that read palettes at the wrong offset.
   - Walls are stored as face + mirrored face (the west orientation) per copy, slot size 0x780.
   - The baker emits all three (`.l1`–`.l3`) plus the source colours (`.l0`).
 

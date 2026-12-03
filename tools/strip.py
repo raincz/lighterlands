@@ -17,5 +17,5 @@ canvas = bytearray([16] * (CW * ncol * colh))
 for r in range(rows):
     c, y = divmod(r, colh)
     canvas[y*CW*ncol + c*CW: y*CW*ncol + c*CW + W] = px[r*W:(r+1)*W]
-pal = stimg.palette(open(os.path.join(os.path.dirname(__file__), '../reference/dos/GRA/PALETTES.DAT'), 'rb').read(), 16) + [(60, 0, 60)]
+pal = stimg.palette(open(os.path.join(os.path.dirname(__file__), '../reference/dos/GRA/PALETTES.DAT'), 'rb').read()) + [(60, 0, 60)]
 stimg.write_png(out, CW*ncol, colh, canvas, pal, 3)

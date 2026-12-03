@@ -36,5 +36,5 @@ for k, r in enumerate(rows):
         for y in range(h):
             for x in range(w):
                 if px[y*w+x]: canvas[(k*H+H-h+y-2)*CW + i*(W+4)+x] = px[y*w+x]
-pal = stimg.palette(open(os.path.join(os.path.dirname(__file__), '../reference/dos/GRA/PALETTES.DAT'), 'rb').read(), 16) + [(60, 0, 60)]
+pal = stimg.palette(open(os.path.join(os.path.dirname(__file__), '../reference/dos/GRA/PALETTES.DAT'), 'rb').read()) + [(60, 0, 60)]
 stimg.write_png(out, CW, H*4, canvas, pal, 3)

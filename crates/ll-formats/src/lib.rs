@@ -8,6 +8,7 @@ pub mod amiga;
 pub mod bytekiller;
 pub mod huf;
 pub mod ice;
+pub mod iso;
 pub mod level;
 pub mod logic;
 pub mod module;
@@ -28,6 +29,12 @@ pub enum Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// Version of the baked asset format (`bake.json` → `format`). Bump whenever consumers need
+/// a re-bake. History: 2 = facing_map, flat wall-decal frames, full frame tables; 3 = footprint extents; 4 = stairs box faces;
+/// 5 = stairs as a wedge (ramp, doorway, side); 6 = fountain/altar floor and float parts;
+/// 7 = UI font; 8 = module class flags, objects' saved no-draw bit.
+pub const BAKE_FORMAT: u32 = 8;
 
 pub(crate) fn be32(d: &[u8], off: usize) -> Result<u32> {
     d.get(off..off + 4)

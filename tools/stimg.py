@@ -7,7 +7,8 @@ def st_color(w, bits=3):
         return tuple(((w >> s) & 7) * 255 // 7 for s in (8, 4, 0))
     return tuple(((w >> s) & 15) * 17 for s in (8, 4, 0))
 
-def palette(buf, off=0, n=16, bits=3):
+def palette(buf, *, off=0, n=16, bits=3):
+    """Keyword-only on purpose: palette(buf[32:], 16) once silently meant off=16."""
     return [st_color(struct.unpack('>H', buf[off+2*i:off+2*i+2])[0], bits) for i in range(n)]
 
 def interleaved(buf, w, h, planes=4, off=0):

@@ -1,0 +1,631 @@
+//! World state and the main tick.
+
+use crate::anim::AnimState;
+use crate::data::{GameData, ObjectFile, Scripts};
+use crate::logic::{Event, Gate};
+use crate::monster::MonsterAi;
+use crate::{CELL, Rng, kind};
+use std::sync::Arc;
+
+/// One map cell.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Tile {
+    /// Local floor slot (→ `Level::floor_ids`).
+    pub floor: u8,
+    /// Wall face on the north / west edge: local wall slot.
+    pub north: Option<u8>,
+    pub west: Option<u8>,
+    /// Movement blocked across the north / west edge (walls, closed doors).
+    pub block_north: bool,
+    pub block_west: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Object {
+    pub kind: u16,
+    pub type_name: String,
+    pub id: u16,
+    /// Hidden objects (negative type in the data) are not drawn and do nothing until shown.
+    pub hidden: bool,
+    pub x: i32,
+    pub y: i32,
+    pub frame: u16,
+    /// 0..7, monsters only meaningful (0 = north, clockwise in 45° steps).
+    pub facing: u8,
+    /// Switch/door/lever state ("on" = open for doors).
+    pub on: bool,
+    pub lit: bool,
+    pub weight: u8,
+    pub outputs: Vec<usize>,
+    pub params: serde_json::Value,
+    pub anim: AnimState,
+    pub monster: Option<MonsterAi>,
+    /// Door edge this object controls: (cell x, cell y, is_west_edge).
+    pub door_edge: Option<(i32, i32, bool)>,
+    pub change_requested: bool,
+    /// Frame animation in progress (doors, levers, bricks): +1 / −1 frame per tick, 0 idle.
+    pub door_step: i8,
+    /// Swinging doors (tdoor): the closed frame (0: standing in the west edge, 2: in the
+    /// north edge). The door swings on the hinge at its cell's corner (x, y) to the other one.
+    pub door_closed: u16,
+    /// Not drawn: state +0x14 bit 3, which the draw-list builder ($DE76) skips. Set at load
+    /// from the saved bit (except for wall-mounted types, whose bit the engine recomputes every
+    /// frame) and for types whose init sets it (destroy, texit); cleared by the "show" action,
+    /// except for exits ($2C84). Examples: teleporters until a gate shows them, and the
+    /// invisible pressure plates (level 1's developer shortcut).
+    pub invisible: bool,
+    /// Footprint half-extents (x, y) when facing north/south; swapped for east/west.
+    pub extent: (i32, i32),
+}
+
+impl Object {
+    fn from_file(o: &ObjectFile) -> Self {
+        let x = (o.x * CELL as f32).round() as i32;
+        let y = (o.y * CELL as f32).round() as i32;
+        let door_edge = kind::is_door(o.kind).then(|| {
+            let (fx, fy) = (x.rem_euclid(CELL), y.rem_euclid(CELL));
+            // Doors sit on a cell edge: an integral x means the west edge, else the north edge.
+            if !(32..=CELL - 32).contains(&fx) {
+                ((x + 32).div_euclid(CELL), y.div_euclid(CELL), true)
+            } else {
+                let _ = fy;
+                (x.div_euclid(CELL), (y + 32).div_euclid(CELL), false)
+            }
+        });
+        let monster = kind::is_monster(o.kind).then(|| MonsterAi::from_params(&o.params, o.facing));
+        Object {
+            kind: o.kind,
+            type_name: o.type_name.clone(),
+            id: o.id,
+            hidden: o.inactive,
+            x,
+            y,
+            frame: o.frame,
+            facing: o.facing,
+            on: o.on,
+            lit: o.lit,
+            weight: o.weight,
+            outputs: o.outputs.clone(),
+            params: o.params.clone(),
+            anim: AnimState::default(),
+            monster,
+            door_edge,
+            change_requested: false,
+            door_step: 0,
+            door_closed: o.frame & 3,
+            invisible: o.no_draw,
+            extent: (0, 0),
+        }
+    }
+
+    pub fn cell(&self) -> (i32, i32) {
+        (self.x.div_euclid(CELL), self.y.div_euclid(CELL))
+    }
+
+    /// Destination of stairs/exits/teleporters/pits: (level index, x, y) in position units.
+    pub fn destination(&self) -> Option<(usize, i32, i32)> {
+        let p = &self.params;
+        let l = p.get("dest_level")?.as_u64()? as usize;
+        let x = (p.get("dest_x")?.as_f64()? * CELL as f64) as i32;
+        let y = (p.get("dest_y")?.as_f64()? * CELL as f64) as i32;
+        Some((l.checked_sub(1)?, x, y))
+    }
+}
+
+pub struct Level {
+    pub index: usize,
+    pub width: i32,
+    pub height: i32,
+    pub palette: u16,
+    pub floor_ids: [u8; 16],
+    pub wall_ids: [u8; 16],
+    pub tiles: Vec<Tile>,
+    pub objects: Vec<Object>,
+    pub gates: Vec<Gate>,
+    pub events: Vec<Event>,
+    /// Bumped whenever a wall is removed (destroyable walls), so renderers rebuild.
+    pub walls_version: u32,
+}
+
+impl Level {
+    pub fn tile(&self, x: i32, y: i32) -> Option<&Tile> {
+        (x >= 0 && y >= 0 && x < self.width && y < self.height)
+            .then(|| &self.tiles[(y * self.width + x) as usize])
+    }
+    fn tile_mut(&mut self, x: i32, y: i32) -> Option<&mut Tile> {
+        (x >= 0 && y >= 0 && x < self.width && y < self.height)
+            .then(|| &mut self.tiles[(y * self.width + x) as usize])
+    }
+
+    /// Can something move in a straight line from (x0,y0) to (x1,y1) (one step, < 1 cell)?
+    pub fn passable(&self, x0: i32, y0: i32, x1: i32, y1: i32) -> bool {
+        let (c0x, c0y) = (x0.div_euclid(CELL), y0.div_euclid(CELL));
+        let (c1x, c1y) = (x1.div_euclid(CELL), y1.div_euclid(CELL));
+        if self.tile(c1x, c1y).is_none() {
+            return false;
+        }
+        let xcross = |cx0: i32, cx1: i32, row: i32| -> bool {
+            if cx1 > cx0 {
+                !self.tile(cx1, row).is_none_or(|t| t.block_west)
+            } else {
+                !self.tile(cx0, row).is_none_or(|t| t.block_west)
+            }
+        };
+        let ycross = |cy0: i32, cy1: i32, col: i32| -> bool {
+            if cy1 > cy0 {
+                !self.tile(col, cy1).is_none_or(|t| t.block_north)
+            } else {
+                !self.tile(col, cy0).is_none_or(|t| t.block_north)
+            }
+        };
+        match (c0x != c1x, c0y != c1y) {
+            (false, false) => true,
+            (true, false) => xcross(c0x, c1x, c0y),
+            (false, true) => ycross(c0y, c1y, c0x),
+            // diagonal across a corner: both orderings must be possible
+            (true, true) => {
+                (xcross(c0x, c1x, c0y) && ycross(c0y, c1y, c1x))
+                    && (ycross(c0y, c1y, c0x) && xcross(c0x, c1x, c1y))
+            }
+        }
+    }
+
+    /// Is a footprint box (centre x, y; half-extents ex, ey) inside the map and free of blocked
+    /// edges? Walls are thin: only edges strictly inside the box count.
+    pub fn box_free(&self, x: i32, y: i32, ex: i32, ey: i32) -> bool {
+        let (x0, x1) = (
+            (x - ex).div_euclid(CELL),
+            (x + ex - 1).max(x - ex).div_euclid(CELL),
+        );
+        let (y0, y1) = (
+            (y - ey).div_euclid(CELL),
+            (y + ey - 1).max(y - ey).div_euclid(CELL),
+        );
+        if x0 < 0 || y0 < 0 || x1 >= self.width || y1 >= self.height {
+            return false;
+        }
+        for cy in y0..=y1 {
+            for cx in x0..=x1 {
+                let t = self.tile(cx, cy).unwrap();
+                if (cx > x0 && t.block_west) || (cy > y0 && t.block_north) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    fn set_door(&mut self, i: usize, open: bool) {
+        self.objects[i].on = open;
+        self.set_door_edge(i, open);
+    }
+
+    /// Unblock (open) or block a door's edge without changing its on/off state.
+    fn set_door_edge(&mut self, i: usize, open: bool) {
+        if let Some((cx, cy, west)) = self.objects[i].door_edge
+            && let Some(t) = self.tile_mut(cx, cy)
+        {
+            if west {
+                t.block_west = !open || t.west.is_some();
+            } else {
+                t.block_north = !open || t.north.is_some();
+            }
+        }
+    }
+}
+
+pub struct World {
+    pub data: Arc<GameData>,
+    pub level: Level,
+    pub tick: u64,
+    pub rng: Rng,
+}
+
+impl World {
+    pub fn new(data: Arc<GameData>, level: usize) -> Self {
+        let lvl = Self::build_level(&data, level);
+        World {
+            data,
+            level: lvl,
+            tick: 0,
+            rng: Rng(0x2b41_1d87),
+        }
+    }
+
+    fn build_level(data: &GameData, index: usize) -> Level {
+        let lf = &data.levels[index];
+        let (w, h) = (lf.width as i32, lf.height as i32);
+        let slot = |v: i8| (v >= 0).then_some(v as u8);
+        let tiles = (0..(w * h) as usize)
+            .map(|i| Tile {
+                floor: lf.floor[i],
+                north: slot(lf.north[i]),
+                west: slot(lf.west[i]),
+                block_north: lf.north[i] >= 0,
+                block_west: lf.west[i] >= 0,
+            })
+            .collect();
+        let objects: Vec<Object> = data.objects[index]
+            .iter()
+            .map(|f| {
+                let mut o = Object::from_file(f);
+                // Retail data bug fix: level 1 (64×34) stores two "<--" signs at y 34.5 and
+                // 51.5, past the map, so the original never shows them. Their x is exactly
+                // the east boundary wall; wrapped by 32 rows they hang on it at 2.5 and 19.5.
+                // Only these two records in the game are out of bounds.
+                while o.y >= h * CELL && o.y >= 32 * CELL {
+                    o.y -= 32 * CELL;
+                }
+                if let Some(Some(st)) = data.sprites.get(&o.type_name) {
+                    if let Some([ex, ey]) = st.extent {
+                        o.extent = (ex as i32, ey as i32);
+                    }
+                    // wall-mounted types (class bit 11) have their draw bit recomputed every
+                    // frame, so their saved value means nothing
+                    if st.class & 0x0800 != 0 {
+                        o.invisible = false;
+                    }
+                }
+                if kind::never_drawn(o.kind) {
+                    o.invisible = true;
+                }
+                o
+            })
+            .collect();
+        let gates = data.logic[index].iter().cloned().map(Gate::new).collect();
+        let mut level = Level {
+            index,
+            width: w,
+            height: h,
+            palette: lf.palette,
+            floor_ids: lf.floor_ids,
+            wall_ids: lf.wall_ids,
+            tiles,
+            objects,
+            gates,
+            events: Vec::new(),
+            walls_version: 0,
+        };
+        for i in 0..level.objects.len() {
+            if level.objects[i].door_edge.is_some() {
+                let o = &mut level.objects[i];
+                // frame bit 2 is the outline (cutaway) version, a view concern, not state
+                o.frame = door_frame(o.kind, o.frame, o.on);
+                slide_door(o);
+                if !level.objects[i].hidden {
+                    let open = level.objects[i].on;
+                    level.set_door(i, open);
+                }
+            }
+        }
+        level
+    }
+
+    /// Switch to another level (debug traversal / transports).
+    pub fn enter_level(&mut self, index: usize) {
+        self.level = Self::build_level(&self.data, index);
+    }
+
+    pub fn scripts(&self, type_name: &str) -> Option<&Scripts> {
+        self.data.sprites.get(type_name)?.as_ref()?.scripts.as_ref()
+    }
+
+    /// Debug: toggle the input object (lever, switch…) closest to a point, within one cell.
+    /// The message object `i` shows when read (signs, scrolls…): its lines of text.
+    pub fn message(&self, i: usize) -> Option<&[String]> {
+        let o = self.level.objects.get(i)?;
+        self.data.text.get(&o.id).map(Vec::as_slice)
+    }
+
+    /// Operate object `i` (debug: no party, no reach check) if it is a lever, switch, lock,
+    /// slot, brick, door or destroyable wall. Returns whether it was.
+    pub fn debug_use(&mut self, i: usize) -> bool {
+        let Some(o) = self.level.objects.get_mut(i) else {
+            return false;
+        };
+        if o.hidden || !(kind::is_input(o.kind) || kind::is_door(o.kind) || o.kind == kind::DESTROY)
+        {
+            return false;
+        }
+        o.change_requested = true;
+        true
+    }
+
+    pub fn debug_use_near(&mut self, x: i32, y: i32) -> Option<usize> {
+        let best = self
+            .level
+            .objects
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| !o.hidden && (kind::is_input(o.kind) || kind::is_door(o.kind)))
+            .map(|(i, o)| (i, (o.x - x).pow(2) + (o.y - y).pow(2)))
+            .filter(|&(_, d)| d < CELL * CELL)
+            .min_by_key(|&(_, d)| d)?
+            .0;
+        self.level.objects[best].change_requested = true;
+        Some(best)
+    }
+
+    /// A destroyable wall (secret passage) removes its wall when triggered, once (destroy
+    /// module: init sets the sub-cell position, tick latches state +0x15 bit 1 and hands the
+    /// map cell to the engine). Frames 0–3 sit on an x-edge and remove the north wall of
+    /// their cell; frames 4–7 sit at x.875 and remove the west wall of the next cell.
+    fn destroy_wall(&mut self, i: usize) {
+        let o = &mut self.level.objects[i];
+        if o.on {
+            return;
+        }
+        o.on = true;
+        let (cx, cy, west) = if o.frame & 4 == 0 {
+            (
+                o.x.div_euclid(CELL),
+                (o.y + CELL / 2).div_euclid(CELL),
+                false,
+            )
+        } else {
+            (
+                (o.x + CELL / 2).div_euclid(CELL),
+                o.y.div_euclid(CELL),
+                true,
+            )
+        };
+        if let Some(t) = self.level.tile_mut(cx, cy) {
+            if west {
+                t.west = None;
+                t.block_west = false;
+            } else {
+                t.north = None;
+                t.block_north = false;
+            }
+            self.level.walls_version += 1;
+        }
+    }
+
+    /// One tick of a door animation (the module tick routines of tsdoor/tsdoor1 and tnsdoor).
+    /// The edge is passable whenever the frame is not 0; the on/off state flips when the
+    /// animation stops.
+    fn step_door(&mut self, i: usize) {
+        let o = &mut self.level.objects[i];
+        if matches!(o.kind, kind::LEVER | kind::BRICK) {
+            // tlever / tbrick tick: one frame per tick, stop on an even frame; on at frame 2
+            o.frame = (o.frame & !3) | ((o.frame + 1) & 3);
+            if o.frame & 1 == 0 {
+                o.door_step = 0;
+            }
+            o.on = o.frame & 3 == 2;
+            return;
+        }
+        if o.kind == kind::DOOR {
+            self.step_swing_door(i);
+            return;
+        }
+        let open = if matches!(o.kind, kind::SDOOR | kind::SDOOR1) {
+            o.frame = (o.frame & !3) | ((o.frame + 1) & 3);
+            slide_door(o);
+            if o.frame & 1 == 0 {
+                o.door_step = 0;
+                o.on = o.frame & 3 == 2;
+            }
+            o.frame & 3 != 0
+        } else {
+            o.frame = (o.frame & !3) | ((o.frame as i16 + o.door_step as i16) as u16 & 3);
+            if matches!(o.frame & 3, 0 | 3) {
+                o.door_step = 0;
+                o.on = o.frame & 3 == 3;
+            }
+            o.frame & 3 != 0
+        };
+        self.level.set_door_edge(i, open);
+    }
+
+    /// One tick of a swinging door (tdoor tick, +0xB8). It steps one frame per tick and stops
+    /// on an even frame: frame 0 stands in the west edge of its cell, frame 2 in the north edge,
+    /// 1 and 3 are halfway, swinging on the hinge at the cell's corner (x, y). Its position
+    /// follows (table at +0xB0), and each edge blocks only while the door stands in it: the
+    /// west edge at frame 0, the north edge at frame 2 (a wall there blocks regardless).
+    fn step_swing_door(&mut self, i: usize) {
+        let o = &mut self.level.objects[i];
+        o.frame = (o.frame & !3) | ((o.frame + 1) & 3);
+        let f = o.frame & 3;
+        let (cx, cy) = match o.door_edge {
+            Some((cx, cy, _)) => (cx, cy),
+            None => return,
+        };
+        let (lx, ly) = if f == 2 { (0x80, 0x00) } else { (0x00, 0x80) };
+        o.x = cx * CELL + lx;
+        o.y = cy * CELL + ly;
+        if f & 1 == 0 {
+            o.door_step = 0;
+            o.on = f != o.door_closed;
+        }
+        if let Some(t) = self.level.tile_mut(cx, cy) {
+            t.block_west = f == 0 || t.west.is_some();
+            t.block_north = f == 2 || t.north.is_some();
+        }
+    }
+
+    /// Advance one tick.
+    pub fn step(&mut self) {
+        self.tick += 1;
+        self.update_objects();
+        self.run_logic();
+    }
+
+    fn update_objects(&mut self) {
+        let scripts: Vec<Option<Scripts>> = self
+            .level
+            .objects
+            .iter()
+            .map(|o| self.scripts(&o.type_name).cloned())
+            .collect();
+        for i in 0..self.level.objects.len() {
+            if self.level.objects[i].hidden {
+                continue;
+            }
+            // switches / levers / doors: apply requested state changes
+            if self.level.objects[i].change_requested {
+                self.level.objects[i].change_requested = false;
+                let o = &self.level.objects[i];
+                if o.kind == kind::DESTROY {
+                    self.destroy_wall(i);
+                } else if matches!(o.kind, kind::SDOOR | kind::SDOOR1 | kind::DOOR) {
+                    // sliding doors: one step per tick through 0 → 1 → 2 (open) → 3 → 0
+                    self.level.objects[i].door_step = 1;
+                } else if o.kind == kind::NSDOOR {
+                    // portcullis: up from closed, back down from anywhere else
+                    let o = &mut self.level.objects[i];
+                    o.door_step = if o.frame & 3 == 0 { 1 } else { -1 };
+                } else if matches!(o.kind, kind::LEVER | kind::BRICK) {
+                    // levers and bricks animate 0 → 1 → 2 (on) and 2 → 3 → 0 (off)
+                    self.level.objects[i].door_step = 1;
+                } else if kind::is_input(o.kind) {
+                    let o = &mut self.level.objects[i];
+                    o.on = !o.on;
+                    if o.kind == kind::FSWITCH {
+                        // the floor switch shows frame 1 while pressed (tfswitch tick)
+                        o.frame = (o.frame & !1) | o.on as u16;
+                    }
+                }
+            }
+            if self.level.objects[i].door_step != 0 {
+                self.step_door(i);
+            }
+            if self.level.objects[i].monster.is_some() {
+                crate::monster::tick(&mut self.level, i, scripts[i].as_ref(), &mut self.rng);
+            } else if self.level.objects[i].kind == kind::TORCH {
+                // lit torches cycle their 4 flame frames every tick (ttorch tick, $0272)
+                let o = &mut self.level.objects[i];
+                if o.lit && o.frame < 12 {
+                    o.frame = (o.frame & !3) | ((o.frame + 1) & 3);
+                }
+            } else if self.level.objects[i].kind == kind::TELE {
+                // teleporters cycle their 4 frames every tick (ttele tick, +0x88)
+                let o = &mut self.level.objects[i];
+                o.frame = (o.frame & !3) | ((o.frame + 1) & 3);
+            } else if matches!(self.level.objects[i].kind, kind::FOUNTAIN | kind::ALTAR) {
+                // fountains (water) and altars (fire bowl): 3 frames, every other tick; frame 3
+                // of each set is the dry fountain / unlit bowl. The altar's rate is a guess.
+                let o = &mut self.level.objects[i];
+                if self.tick.is_multiple_of(2) && o.frame & 3 != 3 {
+                    o.frame = (o.frame & 4) | (((o.frame & 3) + 1) % 3);
+                }
+            }
+        }
+    }
+
+    fn run_logic(&mut self) {
+        let lvl = &mut self.level;
+        // 1. inputs: every gate starts empty, inputs that are on set their bit
+        for g in &mut lvl.gates {
+            g.inputs = 0;
+        }
+        for (oi, o) in lvl.objects.iter().enumerate() {
+            if o.hidden || !o.on || !kind::is_input(o.kind) {
+                continue;
+            }
+            for &gi in &o.outputs {
+                if let Some(g) = lvl.gates.get_mut(gi)
+                    && let Some(bit) = g.def.inputs.iter().position(|inp| inp.object == Some(oi))
+                {
+                    g.inputs |= 1 << bit;
+                }
+            }
+        }
+        // 2. evaluate
+        let mut new_events = Vec::new();
+        for (gi, g) in lvl.gates.iter_mut().enumerate() {
+            g.evaluate(gi, self.tick, &mut new_events);
+        }
+        lvl.events.extend(new_events);
+        // 3. due events
+        let now = self.tick;
+        let (due, rest): (Vec<Event>, Vec<Event>) =
+            lvl.events.drain(..).partition(|e| e.due <= now);
+        lvl.events = rest;
+        for e in due {
+            apply_action(lvl, e.target, e.action);
+            if e.action & crate::logic::REARM != 0
+                && let Some(g) = e.gate.and_then(|gi| lvl.gates.get_mut(gi))
+            {
+                g.latched = false;
+            }
+        }
+    }
+}
+
+/// Door frame for a state. Frames come in sets of 8: 0–3 the door, 4–7 its orange outline
+/// (shown by the renderer when the door is cut away). Sliding doors rest at 0 (closed) and 2
+/// (open), the portcullis at 0 and 3; `tdoor` swings between 0 (west edge) and 2 (north edge).
+/// Bit 3 selects tsdoor's second orientation set.
+pub fn door_frame(kind: u16, frame: u16, open: bool) -> u16 {
+    let base = frame & !4;
+    match kind {
+        // swinging doors: closed at 0 (west edge) or 2 (north edge); open is the other one
+        kind::DOOR => {
+            if open {
+                base ^ 2
+            } else {
+                base
+            }
+        }
+        // sliding doors rest at 2 when open: slid into the wall, no image
+        kind::SDOOR | kind::SDOOR1 => (base & !3) | if open { 2 } else { 0 },
+        _ => (base & !3) | if open { 3 } else { 0 },
+    }
+}
+
+/// Sliding doors move along their edge as they open: the tick routine sets the low bytes of
+/// the position (sub-cell x, y) from a table per direction (record +0x08) and frame & 3.
+/// tsdoor (in a y-edge) slides along y, tsdoor1 (in an x-edge) along x; direction 1 slides
+/// the other way, so tsdoor1's two wings part. Frame 2 (open) has no image.
+fn slide_door(o: &mut Object) {
+    const TSDOOR: [[(u8, u8); 4]; 2] = [
+        [(0x00, 0x80), (0x00, 0x40), (0x00, 0x00), (0x00, 0x40)],
+        [(0x00, 0x80), (0x00, 0xc0), (0x00, 0xff), (0x00, 0xc0)],
+    ];
+    const TSDOOR1: [[(u8, u8); 4]; 2] = [
+        [(0x80, 0xf0), (0x40, 0xf0), (0x00, 0xf0), (0x40, 0xf0)],
+        [(0x80, 0xf0), (0xc0, 0xf0), (0xff, 0xf0), (0xc0, 0xf0)],
+    ];
+    let table = match o.kind {
+        kind::SDOOR => &TSDOOR,
+        kind::SDOOR1 => &TSDOOR1,
+        _ => return,
+    };
+    let (lx, ly) = table[(o.facing & 1) as usize][(o.frame & 3) as usize];
+    o.x = (o.x & !0xff) | lx as i32;
+    o.y = (o.y & !0xff) | ly as i32;
+}
+
+fn apply_action(lvl: &mut Level, target: usize, action: u16) {
+    let Some(o) = lvl.objects.get_mut(target) else {
+        return;
+    };
+    match action & 0xf {
+        0 | 1 => o.change_requested = true,
+        2 => o.hidden = true,
+        3 => {
+            // "show" also clears the don't-draw bit, except for exits ($2C84)
+            if o.kind != kind::EXIT {
+                o.invisible = false;
+            }
+            if o.hidden {
+                o.hidden = false;
+                if o.door_edge.is_some() {
+                    let open = o.on;
+                    lvl.set_door(target, open);
+                }
+            }
+        }
+        4 | 6 => {
+            if !o.on {
+                o.change_requested = true;
+            }
+        }
+        _ => {
+            if o.on {
+                o.change_requested = true;
+            }
+        }
+    }
+}
