@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 use ll_sim::data::GameData;
-use ll_sim::{CELL, World, kind};
+use ll_sim::{Archetype, CELL, Mount, World};
 use std::path::{Path, PathBuf};
 use wgpu::util::DeviceExt;
 
@@ -777,7 +777,7 @@ impl Renderer {
             if n >= MAX_LIGHTS {
                 break;
             }
-            if o.kind == kind::TORCH && o.lit && !o.hidden {
+            if o.arch == Archetype::Torch && o.lit && !o.hidden {
                 let light = o
                     .params
                     .get("light")
@@ -890,7 +890,7 @@ fn build_world_mesh(world: &World, wall_rows: &[u32; 16]) -> (Vec<WorldVertex>, 
     let mut holes = std::collections::HashMap::new(); // (x, y, is_west) → window
     let mut stairs_cells = std::collections::HashSet::new();
     for o in &lvl.objects {
-        if o.kind != kind::STAIRS {
+        if o.arch != Archetype::Stairs {
             continue;
         }
         let Some(Some(st)) = world.data.sprites.get(&o.type_name) else {
@@ -1107,17 +1107,203 @@ fn build_world_mesh(world: &World, wall_rows: &[u32; 16]) -> (Vec<WorldVertex>, 
 /// Where a door is heading, as an open amount 0–1, from the simulation's frame and animation.
 fn door_target(o: &ll_sim::Object) -> f32 {
     let f = o.frame & 3;
-    match o.kind {
+    match o.arch {
         // swinging: relative to its closed frame, 1 opening, 2 open, 3 closing
-        kind::DOOR => [0.0, 1.0, 1.0, 0.0][(o.frame.wrapping_sub(o.door_closed) & 3) as usize],
+        Archetype::DoorSwing => {
+            [0.0, 1.0, 1.0, 0.0][(o.frame.wrapping_sub(o.door_closed) & 3) as usize]
+        }
         // sliding: 0 closed, 1 opening, 2 open, 3 closing
-        kind::SDOOR | kind::SDOOR1 => [0.0, 1.0, 1.0, 0.0][f as usize],
+        a if a.is_sliding_door() => [0.0, 1.0, 1.0, 0.0][f as usize],
         _ => match o.door_step {
             0 => f as f32 / 3.0,
             s if s > 0 => 1.0,
             _ => 0.0,
         },
     }
+}
+
+/// One railing piece laid out for drawing (see `rail_layout`).
+struct RailPiece {
+    /// Its runs in world (x, z), ordered start → end along the travel direction of their
+    /// chain, with the instance's knee bits (0: no knee).
+    runs: Vec<([f32; 2], [f32; 2], u32)>,
+    /// Its post's place and the post instance's knee bits.
+    post: Option<([f32; 2], u32)>,
+}
+
+/// A railing piece's runs and post in world (x, z): (object, runs as (x0, z0, x1, z1), post).
+type RailRaw = (usize, Vec<[f32; 4]>, Option<[f32; 2]>);
+/// A run on a line: (from, to along the line, piece, run).
+type LineRun = (f32, f32, usize, usize);
+
+/// Knee member indices (bits): 0 the post (outward: down), 1 +x, 2 −x, 3 +z, 4 −z.
+fn knee_member(axis_x: bool, positive: bool) -> u32 {
+    match (axis_x, positive) {
+        (true, true) => 1,
+        (true, false) => 2,
+        (false, true) => 3,
+        (false, false) => 4,
+    }
+}
+
+/// Railings as connected pipes. Collinear runs of neighbouring pieces form chains; each chain
+/// is oriented (its colours' sides) from the knee at one end, so they match there exactly; at
+/// the knee at the other end they meet the post mirrored, and the mitre seam blends them.
+///
+/// At a post, the pipes meeting there (the post itself, and every run ending at or passing
+/// through it) are mitred: the shader gives each fragment to the pipe whose direction is
+/// nearest on screen. Knee bits per instance: 0–4 members present, 5–9 member's colours
+/// oriented along its outward direction (else against it), 10–14 members this instance draws.
+fn rail_layout(world: &World, cam: &Camera) -> std::collections::HashMap<usize, RailPiece> {
+    use std::collections::HashMap;
+    const EPS: f32 = 0.02;
+    // pieces: (object, runs in world, post in world)
+    let mut pieces: Vec<RailRaw> = Vec::new();
+    for (oi, o) in world.level.objects.iter().enumerate() {
+        if o.mount != Mount::Rail || (o.hidden && !cam.show_hidden) {
+            continue;
+        }
+        let Some(Some(st)) = world.data.sprites.get(&o.type_name) else {
+            continue;
+        };
+        let f = cam.facing_index(o.facing, st, false);
+        let Some(frames) = st.facings.get(f) else {
+            continue;
+        };
+        let fi = (o.frame as usize).min(frames.len().saturating_sub(1));
+        let Some(Some(rp)) = frames
+            .get(fi)
+            .map(|fr| fr.as_ref().and_then(|fr| fr.rail.as_ref()))
+        else {
+            continue;
+        };
+        let (ox, oz) = (o.x as f32 / CELL as f32, o.y as f32 / CELL as f32);
+        let runs = rp
+            .runs
+            .iter()
+            .map(|r| [ox + r[0], oz + r[1], ox + r[2], oz + r[3]])
+            .collect();
+        let post = rp.posts.first().map(|p| [ox + p.at[0], oz + p.at[1]]);
+        pieces.push((oi, runs, post));
+    }
+    // chains: collinear runs whose intervals touch
+    let mut lines: HashMap<(bool, i32), Vec<LineRun>> = HashMap::new();
+    for (pi, (_, runs, _)) in pieces.iter().enumerate() {
+        for (ri, r) in runs.iter().enumerate() {
+            let axis_x = (r[1] - r[3]).abs() < EPS;
+            let (line, a, b) = if axis_x {
+                (r[1], r[0], r[2])
+            } else {
+                (r[0], r[1], r[3])
+            };
+            lines
+                .entry((axis_x, (line * 50.0).round() as i32))
+                .or_default()
+                .push((a.min(b), a.max(b), pi, ri));
+        }
+    }
+    let is_knee = |axis_x: bool, line: f32, at: f32| {
+        pieces.iter().any(|(_, _, post)| {
+            post.is_some_and(|p| {
+                let (pl, pa) = if axis_x { (p[1], p[0]) } else { (p[0], p[1]) };
+                (pl - line).abs() < EPS && (pa - at).abs() < EPS
+            })
+        })
+    };
+    // travel direction (+1 / −1 along the axis) per (piece, run)
+    let mut travel: HashMap<(usize, usize), f32> = HashMap::new();
+    for ((axis_x, key), mut runs) in lines {
+        let line = key as f32 / 50.0;
+        runs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut chain: Vec<LineRun> = Vec::new();
+        let mut flush = |chain: &mut Vec<LineRun>| {
+            if chain.is_empty() {
+                return;
+            }
+            let lo = chain.iter().map(|c| c.0).fold(f32::MAX, f32::min);
+            let hi = chain.iter().map(|c| c.1).fold(f32::MIN, f32::max);
+            let dir = if is_knee(axis_x, line, lo) || !is_knee(axis_x, line, hi) {
+                1.0
+            } else {
+                -1.0
+            };
+            for c in chain.drain(..) {
+                travel.insert((c.2, c.3), dir);
+            }
+        };
+        for r in runs {
+            let reach = chain.iter().map(|c| c.1).fold(f32::MIN, f32::max);
+            if !chain.is_empty() && r.0 > reach + 0.25 {
+                flush(&mut chain);
+            }
+            chain.push(r);
+        }
+        flush(&mut chain);
+    }
+    let mut out = HashMap::new();
+    for (pi, (oi, runs, post)) in pieces.iter().enumerate() {
+        // the knee: members, their colours' orientation, and which run draws which member
+        let mut present = 0u32;
+        let mut along = 0u32;
+        let mut owner: Vec<u32> = vec![0; runs.len()];
+        if let Some(p) = post {
+            present |= 1; // the post; its colours run up, against its outward direction
+            for (ri, r) in runs.iter().enumerate() {
+                let axis_x = (r[1] - r[3]).abs() < EPS;
+                let (pl, pa) = if axis_x { (p[1], p[0]) } else { (p[0], p[1]) };
+                let (line, a, b) = if axis_x {
+                    (r[1], r[0], r[2])
+                } else {
+                    (r[0], r[1], r[3])
+                };
+                if (pl - line).abs() > EPS {
+                    continue;
+                }
+                let t = travel.get(&(pi, ri)).copied().unwrap_or(1.0);
+                for positive in [true, false] {
+                    // a direction from the post along the run that the run covers
+                    let far = if positive { a.max(b) } else { a.min(b) };
+                    let covers = if positive {
+                        far > pa + EPS
+                    } else {
+                        far < pa - EPS
+                    };
+                    let at_knee = (a.min(b) - pa).abs() < EPS
+                        || (a.max(b) - pa).abs() < EPS
+                        || (a.min(b) < pa && pa < a.max(b));
+                    if covers && at_knee {
+                        let m = knee_member(axis_x, positive);
+                        present |= 1 << m;
+                        if (t > 0.0) == positive {
+                            along |= 1 << (5 + m);
+                        }
+                        owner[ri] |= 1 << (10 + m);
+                    }
+                }
+            }
+        }
+        let bits = |own: u32| if own == 0 { 0 } else { present | along | own };
+        let piece = RailPiece {
+            runs: runs
+                .iter()
+                .enumerate()
+                .map(|(ri, r)| {
+                    let axis_x = (r[1] - r[3]).abs() < EPS;
+                    let t = travel.get(&(pi, ri)).copied().unwrap_or(1.0);
+                    let forward = if axis_x { r[2] >= r[0] } else { r[3] >= r[1] };
+                    let (s0, s1) = if forward == (t > 0.0) {
+                        ([r[0], r[1]], [r[2], r[3]])
+                    } else {
+                        ([r[2], r[3]], [r[0], r[1]])
+                    };
+                    (s0, s1, bits(owner[ri]))
+                })
+                .collect(),
+            post: post.map(|p| (p, bits(1 << 10))),
+        };
+        out.insert(*oi, piece);
+    }
+    out
 }
 
 fn build_sprites(
@@ -1127,6 +1313,7 @@ fn build_sprites(
     door_open: &std::collections::HashMap<usize, f32>,
 ) -> Vec<SpriteInstance> {
     let mut out = Vec::new();
+    let rails = rail_layout(world, cam);
     for (oi, o) in world.level.objects.iter().enumerate() {
         // tint: 0 normal, 1 hidden (debug), 2 hovered (debug)
         let tint = if cam.highlight == Some(oi) {
@@ -1142,7 +1329,7 @@ fn build_sprites(
             continue;
         }
         // with "show hidden", also tint wall bricks: secret switches drawn to blend into the wall
-        let secret = invisible || (o.kind == kind::BRICK && cam.show_hidden);
+        let secret = invisible || (o.arch == Archetype::Brick && cam.show_hidden);
         let tint = if secret && tint < 1.5 { 1.0 } else { tint };
         let Some(Some(st)) = world.data.sprites.get(&o.type_name) else {
             continue;
@@ -1152,7 +1339,7 @@ fn build_sprites(
             continue;
         };
         let mut frame = o.frame as usize;
-        if kind::is_door(o.kind)
+        if o.arch.is_door()
             && cam.cutaway
             && in_cutaway(cam, o.x as f32 / CELL as f32, o.y as f32 / CELL as f32)
         {
@@ -1163,7 +1350,7 @@ fn build_sprites(
         // Doors: the straightened closed frame, moved in 3D by the shader (slide along the
         // edge, lift into the lintel, swing on a hinge) instead of the original's frames.
         if let (Some((cx, cy, west)), Some(&t)) = (o.door_edge, door_open.get(&oi)) {
-            let closed = if o.kind == kind::DOOR {
+            let closed = if o.arch == Archetype::DoorSwing {
                 (fi & !3) | o.door_closed as usize
             } else {
                 fi & !3
@@ -1183,7 +1370,7 @@ fn build_sprites(
                 } else {
                     ([cx + 0.5, 0.0, cy], 4.0)
                 };
-                let dz = if o.kind == kind::SDOOR1 {
+                let dz = if o.arch == Archetype::DoorSlidePair {
                     1.0 / 16.0
                 } else {
                     0.0
@@ -1195,9 +1382,9 @@ fn build_sprites(
                     flat.top_px - sy + sx / 2.0
                 };
                 let x0 = info.x_off as f32 - sx;
-                let motion_kind = match o.kind {
-                    kind::DOOR => 3.0,
-                    kind::NSDOOR => 2.0,
+                let motion_kind = match o.arch {
+                    Archetype::DoorSwing => 3.0,
+                    Archetype::DoorLift => 2.0,
                     _ => 1.0,
                 };
                 // sliding direction: record direction 0 slides towards the edge's start
@@ -1286,6 +1473,228 @@ fn build_sprites(
             x0 + info.w as f32,
             -(info.y_off as f32) + info.h as f32,
         ];
+        // Furniture boxes (see `ll_sim::data::BoxPart`): the top face as a rectangle over the
+        // footprint (mode 15), the two sides the original shows straightened onto their planes (modes 4
+        // and 5), the two it never shows as copies on the opposite planes (seen from outside
+        // they are mirrored, as a symmetric piece of furniture looks), and what stands on the
+        // top as a flat picture at its base, facing the original view (mode 14): it never
+        // turns with the camera, so it can't come apart. The drawn shadow is gone.
+        if let Some(bx) = &info.boxed
+            && o.mount == Mount::Box
+        {
+            let key = |v| img.frames.get(&(o.type_name.clone(), f, fi, v));
+            if let (Some(rt), Some(rz), Some(rx)) = (
+                key(Variant::BoxTop),
+                key(Variant::BoxSideZ),
+                key(Variant::BoxSideX),
+            ) {
+                let (cx, cz) = (bx.centre[0], bx.centre[1]);
+                let (ex, ez) = (bx.half[0], bx.half[1]);
+                let ht = bx.height_px;
+                // keep the box inside the object's cell where it has a wall: a box fitted to the
+                // drawn pixels can reach a little past it (a cabinet against a wall), so the whole
+                // box moves in by the overshoot
+                let (cellx, cellz) = (ox.floor(), oz.floor());
+                let lvl = &world.level;
+                let wall = |x: i32, z: i32, west: bool| {
+                    lvl.tile(x, z).is_some_and(|t| {
+                        if west {
+                            t.west.is_some()
+                        } else {
+                            t.north.is_some()
+                        }
+                    })
+                };
+                let (ci, cj) = (cellx as i32, cellz as i32);
+                const INSET: f32 = 0.02;
+                let push = |lo: f32, hi: f32, cell: f32, wall_lo: bool, wall_hi: bool| {
+                    if wall_hi && hi > cell + 1.0 - INSET {
+                        cell + 1.0 - INSET - hi
+                    } else if wall_lo && lo < cell + INSET {
+                        cell + INSET - lo
+                    } else {
+                        0.0
+                    }
+                };
+                let dx = push(
+                    ox + cx - ex,
+                    ox + cx + ex,
+                    cellx,
+                    wall(ci, cj, true),
+                    wall(ci + 1, cj, true),
+                );
+                let dz = push(
+                    oz + cz - ez,
+                    oz + cz + ez,
+                    cellz,
+                    wall(ci, cj, false),
+                    wall(ci, cj + 1, false),
+                );
+                let (ox, oz) = (ox + dx, oz + dz);
+                // the top: a rectangle over the footprint at the top's height (mode 15)
+                out.push(SpriteInstance {
+                    motion: [0.0; 4],
+                    anchor: [ox + cx - ex, 0.0, oz + cz - ez],
+                    rect: [0.0, 0.0, 2.0 * ex, 2.0 * ez],
+                    uvr: uv(rt),
+                    extra: [tint, ht, 15.0, 0.0],
+                });
+                let wcols = info.w as f32;
+                let side_rect = [0.0, ht - bx.rows as f32, wcols, ht];
+                let xs = x0 / 16.0;
+                // each side twice: its slab on the top's edge, its legs `inset` in under the
+                // top's overhang; the shown side, and its copy on the opposite plane (whose legs
+                // leave out the corner the other shown side has: one leg per corner)
+                let (slab_z, slab_x) = (key(Variant::BoxSlabZ), key(Variant::BoxSlabX));
+                let (copy_z, copy_x) = (
+                    key(Variant::BoxSideZCopy).or(Some(rz)),
+                    key(Variant::BoxSideXCopy).or(Some(rx)),
+                );
+                for ([ix, iz], (z_shown, z_copy), (x_shown, x_copy)) in [
+                    ([0.0, 0.0], (slab_z, slab_z), (slab_x, slab_x)),
+                    (bx.inset, (Some(rz), copy_z), (Some(rx), copy_x)),
+                ] {
+                    let (sx_, sz_) = (ex - ix, ez - iz);
+                    // along map z: the shown face on the plane x = cx − sx_ (screen column X
+                    // is z = X/16 − that plane's x), its copy at cx + sx_ over the same z
+                    let z0 = xs - (cx - sx_);
+                    for (px, img_) in [(cx - sx_, z_shown), (cx + sx_, z_copy)] {
+                        if let Some(r) = img_ {
+                            out.push(SpriteInstance {
+                                motion: [0.0; 4],
+                                anchor: [ox + px, 0.0, oz + z0],
+                                rect: side_rect,
+                                uvr: uv(r),
+                                extra: [tint, 0.0, 5.0, 1.0],
+                            });
+                        }
+                    }
+                    // along map x: the shown face on z = cz + sz_ (x = X/16 − that plane's
+                    // z), its copy at cz − sz_ over the same x
+                    let x0 = xs - (cz + sz_);
+                    for (pz, img_) in [(cz + sz_, x_shown), (cz - sz_, x_copy)] {
+                        if let Some(r) = img_ {
+                            out.push(SpriteInstance {
+                                motion: [0.0; 4],
+                                anchor: [ox + x0, 0.0, oz + pz],
+                                rect: side_rect,
+                                uvr: uv(r),
+                                extra: [tint, 0.0, 4.0, 1.0],
+                            });
+                        }
+                    }
+                }
+                if let (Some([bx_, bz_]), Some(ra)) = (bx.above, key(Variant::BoxAbove)) {
+                    // re-anchored at its base: the base's screen offset from the object is
+                    // (16(x + z), 8(x − z)) up
+                    let (sx, sy) = (16.0 * (bx_ + bz_), 8.0 * (bx_ - bz_));
+                    let r0 = Camera::new().right();
+                    out.push(SpriteInstance {
+                        motion: [0.0, 0.0, r0.x, r0.z],
+                        anchor: [ox + bx_, 0.0, oz + bz_],
+                        rect: [
+                            full_rect[0] - sx,
+                            full_rect[1] - sy,
+                            full_rect[2] - sx,
+                            full_rect[3] - sy,
+                        ],
+                        uvr: uv(ra),
+                        extra: [tint, 0.0, 14.0, 0.0],
+                    });
+                }
+                continue;
+            }
+        }
+        // Railings: the rail as pipes along its runs (mode 12, a camera-facing ribbon with the
+        // pipe's cross-section, so it looks round from any side), their shadows as black strips
+        // on the floor (mode 13), and each post as an upright card standing on its own foot,
+        // so the pieces stay joined at any angle.
+        if let Some(rp) = &info.rail
+            && o.mount == Mount::Rail
+        {
+            let key = |v, f, fi| img.frames.get(&(o.type_name.clone(), f, fi, v));
+            if let (Some(rpst), Some(rprof)) =
+                (key(Variant::Post, f, fi), key(Variant::Profile, 0, 0))
+            {
+                // the profile column, sampled at its centre across
+                let [pu0, pv0, pu1, pv1] = uv(rprof);
+                let pu = (pu0 + pu1) * 0.5;
+                // the shadow's place on the floor: the drawn shadow is the rail moved by
+                // (sx, sy) on screen, i.e. its floor point moved by (sx, sy − height)
+                let [sx, sy] = rp.shadow;
+                let dn = sy - rp.height_px;
+                let (lx, lz) = ((sx / 16.0 - dn / 8.0) * 0.5, (sx / 16.0 + dn / 8.0) * 0.5);
+                let Some(piece) = rails.get(&oi) else {
+                    continue;
+                };
+                let rail_h = rp.height_px;
+                let knee = piece.post.map_or([0.0; 2], |(p, _)| p);
+                for &(a, b, bits) in &piece.runs {
+                    let (d0, d1) = (b[0] - a[0], b[1] - a[1]);
+                    out.push(SpriteInstance {
+                        motion: [0.0, 0.0, knee[0], knee[1]],
+                        anchor: [a[0], 0.0, a[1]],
+                        rect: [d0, d1, rail_h, rp.tube_px],
+                        uvr: [pu, pv0, pu, pv1],
+                        extra: [tint, bits as f32, 12.0, 0.0],
+                    });
+                    // the drawn shadow is about two rows deep: 1/8 cell across a run
+                    out.push(SpriteInstance {
+                        motion: [0.0; 4],
+                        anchor: [a[0] + lx, 0.0, a[1] + lz],
+                        rect: [d0, d1, 0.0, 0.125],
+                        uvr: [pu, pv0, pu, pv1],
+                        extra: [tint, 0.0, 13.0, 0.0],
+                    });
+                }
+                let [u0, v0, u1, v1] = uv(rpst);
+                let (w, h) = (info.w as f32, info.h as f32);
+                // frame pixel (column, row) edges → px relative to the object, y up
+                let px_x = |c: f32| x0 + c;
+                let post_bits = piece.post.map_or(0, |(_, b)| b);
+                for p in &rp.posts {
+                    // the post: a pipe like the rail, from just above its base plate up to the
+                    // rail, mitred with it at the knee; the base plate stays the original image
+                    let anchor = [ox + p.at[0], 0.0, oz + p.at[1]];
+                    out.push(SpriteInstance {
+                        motion: [rail_h - 1.0, 0.0, anchor[0], anchor[2]],
+                        anchor,
+                        rect: [0.0, 0.0, 1.0, rp.tube_px],
+                        uvr: [pu, pv0, pu, pv1],
+                        extra: [tint, post_bits as f32, 12.0, 0.0],
+                    });
+                    let fx = px_x(p.foot[0]);
+                    let ground = p.foot[1] + 0.5;
+                    let (l, r) = (px_x(p.x0 as f32) - fx, px_x(p.x1 as f32) - fx);
+                    let bot = ground - p.y1 as f32;
+                    let u = |c: u32| u0 + (u1 - u0) * c as f32 / w;
+                    let v = |r: f32| v0 + (v1 - v0) * r / h;
+                    // the plate: 3 px up, and the part below the foot lies on the floor
+                    const PLATE: f32 = 3.0;
+                    for (rb, rt, vb, vt) in [
+                        (bot, 0.0f32.max(bot), v(p.y1 as f32), v(ground)),
+                        (
+                            0.0f32.max(bot),
+                            PLATE,
+                            v(ground.min(p.y1 as f32)),
+                            v(ground - PLATE),
+                        ),
+                    ] {
+                        if rt <= rb {
+                            continue;
+                        }
+                        out.push(SpriteInstance {
+                            motion: [0.0; 4],
+                            anchor,
+                            rect: [l, rb, r, rt],
+                            uvr: [u(p.x0), vt, u(p.x1), vb],
+                            extra: [tint, 0.03, 0.0, 0.0],
+                        });
+                    }
+                }
+                continue;
+            }
+        }
         if info.floor_part
             && let Some(r) = img
                 .frames
@@ -1439,7 +1848,7 @@ fn placement(o: &ll_sim::Object, h: u32) -> (u32, [f32; 3], f32) {
     let near = |a: f32, b: f32| (a - b).abs() < 0.07;
     // Torches are upright objects: an imposter at the wall line, with its depth taken from a
     // plane just off the wall on the room side (modes 6/7), so it never cuts into the wall.
-    if o.kind == kind::TORCH {
+    if o.mount == Mount::WallUpright {
         if near(fy, 0.0) {
             return (6, [x, 0.0, y.round()], 0.03);
         }
@@ -1447,25 +1856,12 @@ fn placement(o: &ll_sim::Object, h: u32) -> (u32, [f32; 3], f32) {
             return (7, [x.ceil(), 0.0, y], -0.03);
         }
     }
-    let on_wall = kind::is_door(o.kind)
-        || matches!(
-            o.kind,
-            kind::TORCH
-                | kind::LEVER
-                | kind::BRICK
-                | kind::LOCK
-                | 14 // sign
-                | kind::LSWITCH
-                | kind::SLOT
-                | kind::FOUNTAIN
-                | 41 // altar
-                | kind::DESTROY
-        );
-    if kind::is_door(o.kind) {
+    let edge = o.mount == Mount::Edge;
+    if edge {
         // Doors stand in their edge; sliding doors move along it as they open (their
         // position's sub-cell part follows the animation), so only the edge matters.
         if near(fy, 0.9375) {
-            // tsdoor1: the x-edge at y + 1, kept 1/16 inside the cell to the north
+            // a double sliding door's wing: the x-edge at y + 1, kept 1/16 inside the cell
             return (2, [x, 0.0, y.ceil()], 0.0);
         }
         if near(fx, 0.0) || near(fx, 1.0) {
@@ -1475,10 +1871,10 @@ fn placement(o: &ll_sim::Object, h: u32) -> (u32, [f32; 3], f32) {
             return (2, [x, 0.0, y.round()], 0.0);
         }
     }
-    if on_wall {
+    if matches!(o.mount, Mount::Wall | Mount::WallUpright | Mount::Edge) {
         if near(fy, 0.0) && near(fx, 0.5) {
             // mid-way along the edge along X at this y (frames 0–3)
-            let off = if kind::is_door(o.kind) { 0.0 } else { 0.02 };
+            let off = if edge { 0.0 } else { 0.02 };
             return (2, [x, 0.0, y.round()], off);
         }
         if near(fx, 0.875) && near(fy, 0.5) {
@@ -1490,8 +1886,8 @@ fn placement(o: &ll_sim::Object, h: u32) -> (u32, [f32; 3], f32) {
             return (3, [x.round(), 0.0, y], 0.0);
         }
     }
-    let flat = matches!(o.kind, kind::PIT | kind::EXIT | kind::FSWITCH)
-        || (o.kind == kind::STAIRS && h <= 16);
+    // low (descending) stairs lie on the floor; tall ones are a wedge, drawn elsewhere
+    let flat = o.mount == Mount::Floor || (o.arch == Archetype::Stairs && h <= 16);
     if flat {
         // cell-centred floor decals, clipped to their cell (mode 10): the image's edge pixels
         // straddle the cell boundary and would otherwise peek out in front of a wall there
@@ -1560,5 +1956,5 @@ fn in_cutaway(cam: &Camera, x: f32, y: f32) -> bool {
 
 /// Sprite flag (`extra.w`): 1 = doors stay in the cutaway (they show their outline frame).
 fn keep_flag(o: &ll_sim::Object) -> f32 {
-    if kind::is_door(o.kind) { 1.0 } else { 0.0 }
+    if o.arch.is_door() { 1.0 } else { 0.0 }
 }

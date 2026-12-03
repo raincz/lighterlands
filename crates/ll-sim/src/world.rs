@@ -4,7 +4,7 @@ use crate::anim::AnimState;
 use crate::data::{GameData, ObjectFile, Scripts};
 use crate::logic::{Event, Gate};
 use crate::monster::MonsterAi;
-use crate::{CELL, Rng, kind};
+use crate::{Archetype, CELL, Mount, Rng};
 use std::sync::Arc;
 
 /// One map cell.
@@ -22,7 +22,10 @@ pub struct Tile {
 
 #[derive(Debug, Clone)]
 pub struct Object {
-    pub kind: u16,
+    pub arch: Archetype,
+    pub mount: Mount,
+    /// Retail type id and name: provenance for debugging only.
+    pub retail_kind: u16,
     pub type_name: String,
     pub id: u16,
     /// Hidden objects (negative type in the data) are not drawn and do nothing until shown.
@@ -62,7 +65,7 @@ impl Object {
     fn from_file(o: &ObjectFile) -> Self {
         let x = (o.x * CELL as f32).round() as i32;
         let y = (o.y * CELL as f32).round() as i32;
-        let door_edge = kind::is_door(o.kind).then(|| {
+        let door_edge = o.archetype.is_door().then(|| {
             let (fx, fy) = (x.rem_euclid(CELL), y.rem_euclid(CELL));
             // Doors sit on a cell edge: an integral x means the west edge, else the north edge.
             if !(32..=CELL - 32).contains(&fx) {
@@ -72,9 +75,14 @@ impl Object {
                 (x.div_euclid(CELL), (y + 32).div_euclid(CELL), false)
             }
         });
-        let monster = kind::is_monster(o.kind).then(|| MonsterAi::from_params(&o.params, o.facing));
+        let monster = o
+            .archetype
+            .is_monster()
+            .then(|| MonsterAi::from_params(&o.params, o.facing));
         Object {
-            kind: o.kind,
+            arch: o.archetype,
+            mount: o.mount,
+            retail_kind: o.kind,
             type_name: o.type_name.clone(),
             id: o.id,
             hidden: o.inactive,
@@ -266,7 +274,7 @@ impl World {
                         o.invisible = false;
                     }
                 }
-                if kind::never_drawn(o.kind) {
+                if o.arch.never_drawn() {
                     o.invisible = true;
                 }
                 o
@@ -290,7 +298,7 @@ impl World {
             if level.objects[i].door_edge.is_some() {
                 let o = &mut level.objects[i];
                 // frame bit 2 is the outline (cutaway) version, a view concern, not state
-                o.frame = door_frame(o.kind, o.frame, o.on);
+                o.frame = door_frame(o.arch, o.frame, o.on);
                 slide_door(o);
                 if !level.objects[i].hidden {
                     let open = level.objects[i].on;
@@ -323,7 +331,7 @@ impl World {
         let Some(o) = self.level.objects.get_mut(i) else {
             return false;
         };
-        if o.hidden || !(kind::is_input(o.kind) || kind::is_door(o.kind) || o.kind == kind::DESTROY)
+        if o.hidden || !(o.arch.is_input() || o.arch.is_door() || o.arch == Archetype::Destroyable)
         {
             return false;
         }
@@ -337,7 +345,7 @@ impl World {
             .objects
             .iter()
             .enumerate()
-            .filter(|(_, o)| !o.hidden && (kind::is_input(o.kind) || kind::is_door(o.kind)))
+            .filter(|(_, o)| !o.hidden && (o.arch.is_input() || o.arch.is_door()))
             .map(|(i, o)| (i, (o.x - x).pow(2) + (o.y - y).pow(2)))
             .filter(|&(_, d)| d < CELL * CELL)
             .min_by_key(|&(_, d)| d)?
@@ -386,7 +394,7 @@ impl World {
     /// animation stops.
     fn step_door(&mut self, i: usize) {
         let o = &mut self.level.objects[i];
-        if matches!(o.kind, kind::LEVER | kind::BRICK) {
+        if matches!(o.arch, Archetype::Lever | Archetype::Brick) {
             // tlever / tbrick tick: one frame per tick, stop on an even frame; on at frame 2
             o.frame = (o.frame & !3) | ((o.frame + 1) & 3);
             if o.frame & 1 == 0 {
@@ -395,11 +403,11 @@ impl World {
             o.on = o.frame & 3 == 2;
             return;
         }
-        if o.kind == kind::DOOR {
+        if o.arch == Archetype::DoorSwing {
             self.step_swing_door(i);
             return;
         }
-        let open = if matches!(o.kind, kind::SDOOR | kind::SDOOR1) {
+        let open = if matches!(o.arch, Archetype::DoorSlide | Archetype::DoorSlidePair) {
             o.frame = (o.frame & !3) | ((o.frame + 1) & 3);
             slide_door(o);
             if o.frame & 1 == 0 {
@@ -466,22 +474,25 @@ impl World {
             if self.level.objects[i].change_requested {
                 self.level.objects[i].change_requested = false;
                 let o = &self.level.objects[i];
-                if o.kind == kind::DESTROY {
+                if o.arch == Archetype::Destroyable {
                     self.destroy_wall(i);
-                } else if matches!(o.kind, kind::SDOOR | kind::SDOOR1 | kind::DOOR) {
+                } else if matches!(
+                    o.arch,
+                    Archetype::DoorSlide | Archetype::DoorSlidePair | Archetype::DoorSwing
+                ) {
                     // sliding doors: one step per tick through 0 → 1 → 2 (open) → 3 → 0
                     self.level.objects[i].door_step = 1;
-                } else if o.kind == kind::NSDOOR {
+                } else if o.arch == Archetype::DoorLift {
                     // portcullis: up from closed, back down from anywhere else
                     let o = &mut self.level.objects[i];
                     o.door_step = if o.frame & 3 == 0 { 1 } else { -1 };
-                } else if matches!(o.kind, kind::LEVER | kind::BRICK) {
+                } else if matches!(o.arch, Archetype::Lever | Archetype::Brick) {
                     // levers and bricks animate 0 → 1 → 2 (on) and 2 → 3 → 0 (off)
                     self.level.objects[i].door_step = 1;
-                } else if kind::is_input(o.kind) {
+                } else if o.arch.is_input() {
                     let o = &mut self.level.objects[i];
                     o.on = !o.on;
-                    if o.kind == kind::FSWITCH {
+                    if o.arch == Archetype::FloorSwitch {
                         // the floor switch shows frame 1 while pressed (tfswitch tick)
                         o.frame = (o.frame & !1) | o.on as u16;
                     }
@@ -492,17 +503,20 @@ impl World {
             }
             if self.level.objects[i].monster.is_some() {
                 crate::monster::tick(&mut self.level, i, scripts[i].as_ref(), &mut self.rng);
-            } else if self.level.objects[i].kind == kind::TORCH {
+            } else if self.level.objects[i].arch == Archetype::Torch {
                 // lit torches cycle their 4 flame frames every tick (ttorch tick, $0272)
                 let o = &mut self.level.objects[i];
                 if o.lit && o.frame < 12 {
                     o.frame = (o.frame & !3) | ((o.frame + 1) & 3);
                 }
-            } else if self.level.objects[i].kind == kind::TELE {
+            } else if self.level.objects[i].arch == Archetype::Teleporter {
                 // teleporters cycle their 4 frames every tick (ttele tick, +0x88)
                 let o = &mut self.level.objects[i];
                 o.frame = (o.frame & !3) | ((o.frame + 1) & 3);
-            } else if matches!(self.level.objects[i].kind, kind::FOUNTAIN | kind::ALTAR) {
+            } else if matches!(
+                self.level.objects[i].arch,
+                Archetype::Fountain | Archetype::Altar
+            ) {
                 // fountains (water) and altars (fire bowl): 3 frames, every other tick; frame 3
                 // of each set is the dry fountain / unlit bowl. The altar's rate is a guess.
                 let o = &mut self.level.objects[i];
@@ -520,7 +534,7 @@ impl World {
             g.inputs = 0;
         }
         for (oi, o) in lvl.objects.iter().enumerate() {
-            if o.hidden || !o.on || !kind::is_input(o.kind) {
+            if o.hidden || !o.on || !o.arch.is_input() {
                 continue;
             }
             for &gi in &o.outputs {
@@ -557,11 +571,11 @@ impl World {
 /// (shown by the renderer when the door is cut away). Sliding doors rest at 0 (closed) and 2
 /// (open), the portcullis at 0 and 3; `tdoor` swings between 0 (west edge) and 2 (north edge).
 /// Bit 3 selects tsdoor's second orientation set.
-pub fn door_frame(kind: u16, frame: u16, open: bool) -> u16 {
+pub fn door_frame(arch: Archetype, frame: u16, open: bool) -> u16 {
     let base = frame & !4;
-    match kind {
+    match arch {
         // swinging doors: closed at 0 (west edge) or 2 (north edge); open is the other one
-        kind::DOOR => {
+        Archetype::DoorSwing => {
             if open {
                 base ^ 2
             } else {
@@ -569,7 +583,7 @@ pub fn door_frame(kind: u16, frame: u16, open: bool) -> u16 {
             }
         }
         // sliding doors rest at 2 when open: slid into the wall, no image
-        kind::SDOOR | kind::SDOOR1 => (base & !3) | if open { 2 } else { 0 },
+        Archetype::DoorSlide | Archetype::DoorSlidePair => (base & !3) | if open { 2 } else { 0 },
         _ => (base & !3) | if open { 3 } else { 0 },
     }
 }
@@ -587,9 +601,9 @@ fn slide_door(o: &mut Object) {
         [(0x80, 0xf0), (0x40, 0xf0), (0x00, 0xf0), (0x40, 0xf0)],
         [(0x80, 0xf0), (0xc0, 0xf0), (0xff, 0xf0), (0xc0, 0xf0)],
     ];
-    let table = match o.kind {
-        kind::SDOOR => &TSDOOR,
-        kind::SDOOR1 => &TSDOOR1,
+    let table = match o.arch {
+        Archetype::DoorSlide => &TSDOOR,
+        Archetype::DoorSlidePair => &TSDOOR1,
         _ => return,
     };
     let (lx, ly) = table[(o.facing & 1) as usize][(o.frame & 3) as usize];
@@ -606,7 +620,7 @@ fn apply_action(lvl: &mut Level, target: usize, action: u16) {
         2 => o.hidden = true,
         3 => {
             // "show" also clears the don't-draw bit, except for exits ($2C84)
-            if o.kind != kind::EXIT {
+            if o.arch != Archetype::Exit {
                 o.invisible = false;
             }
             if o.hidden {

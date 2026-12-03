@@ -96,18 +96,5 @@ All three images are disk 1. Each contains the same main program at the same off
 - What is SKR disk 1 blocks 1000–1462? (VF has data there but doesn't load it from the boot loader.)
 - Compression formats: `.pak`, `.huf` (Huffman?), `.cru`.
 
-## Shadoworlds (sequel, first look)
-GOG ships the DOS CD version inside DOSBox: `setup_shadoworlds_0.9.1_(47187).exe`.
-- **Unpacking:**
-  - `innoextract` unpacks the installer; the game is `CD/SHADOW.img`.
-  - That image is a raw Mode 1 CD (2,352-byte sectors; keep bytes 16..2064 of each for a plain ISO 9660).
-  - Its root holds `SW.EXE` and four archives, `G.BLK`, `I.BLK`, `M.BLK` and `T.BLK`. The `WORLDS*` directories hold identical copies, nested (a mastering quirk).
-- **`.BLK` archive:** a table of little-endian u32 offsets, the first of which is the table's own length; entries run to the next offset.
-- **Same engine:**
-  - **`T.BLK`** holds the object type modules: 82 of 83 entries parse with `ll_formats::module::parse` unchanged.
-    - Its first 62 slots follow Shadowlands' type table: 55 have identical module class flags. 20 new types follow. Slot 0 (the player, 576 frames) is a module here; in Shadowlands it sits in the main program.
-    - The sprites are recognisably the same set, reskinned for sci-fi: doors, stairs, a console for the table, the "EXIT" and orange-triangle editor markers, teleporters, sliding doors, robots and mutants.
-  - **`G.BLK`** and **`I.BLK`** entries are Pack-Ice: all 28 unpack with `ll_formats::ice::decode`.
-    - The unpacked sizes match Shadowlands' formats: 8,192 bytes (a 64×64 map, 2 planes), 4,096 / 6,656 / 2,304 (maps of 32, 52 and 18 rows), 16,384 and 20,480 (the sizes of `FLOORSC.HUF` and `WALLSC.HUF`), and 32,128 (a 128-byte header plus a 320×200 screen, the title format).
-  - **`M.BLK`** is not packed (probably music and sound).
-  - **`SW.EXE`** (DOS) holds the party texts (HACKER, SOLDIER, SCOUT, MERC and their bios).
+## Shadoworlds (sequel)
+Same engine; its media, packaging and differences are in [shadoworlds.md](shadoworlds.md).

@@ -19,7 +19,7 @@ floors = {i: img(fh, i, 32) for i in set(L['floors'])}; walls = {i: img(wh, i, 1
 d0 = open('assets/amiga-prog-4c42ea3d/main.bin', 'rb').read()
 names = [d0[0x2f7a+12*i:0x2f7a+12*i+12].decode().strip('\0 ') for i in range(61)]
 mods = {}
-recs = [bytes.fromhex(h) for h in json.load(open(f'assets/baked/dos-781cdbb1/objects/{n:02}.json'))['records']] if n <= 13 else []
+recs = [bytes.fromhex(h) for h in json.load(open(f'assets/baked/shadowlands/dos-781cdbb1/objects/{n:02}.json'))['records']] if n <= 13 else []
 SW, SH = (W+H)*16+64, (W+H)*8+128; ox, oy = H*16+16, 96
 cv = bytearray([16]*(SW*SH))
 def blit(t, sx, sy, mirror=False):

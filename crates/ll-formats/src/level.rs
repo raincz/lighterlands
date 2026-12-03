@@ -42,6 +42,9 @@ pub struct Cell {
     pub west: Option<u8>,
 }
 
+/// Cells between the starts of two map rows in the stored map.
+pub const MAP_STRIDE: usize = 64;
+
 pub struct Map {
     pub width: usize,
     pub height: usize,
@@ -50,14 +53,23 @@ pub struct Map {
 
 impl Map {
     /// Parse a decompressed map for a level of the given dimensions.
+    ///
+    /// Rows are stored `MAP_STRIDE` (64) cells apart whatever the level's width: a narrower level
+    /// pads its rows (Shadoworlds levels 3, 5, 9 and 11; every Shadowlands level is 64 wide).
     pub fn parse(data: &[u8], width: usize, height: usize) -> Result<Self> {
-        let n = width * height;
-        if data.len() < 2 * n {
+        let stride = if data.len() >= 2 * MAP_STRIDE * height {
+            MAP_STRIDE
+        } else {
+            width
+        };
+        let plane = stride * height;
+        if width > stride || data.len() < 2 * plane {
             return Err(Error::Truncated("map smaller than 2 × width × height"));
         }
-        let cells = (0..n)
+        let cells = (0..width * height)
             .map(|i| {
-                let (a, b) = (data[i], data[n + i]);
+                let j = (i / width) * stride + i % width;
+                let (a, b) = (data[j], data[plane + j]);
                 Cell {
                     floor: a & 15,
                     west: (a & 0x10 != 0).then_some(b & 15),
@@ -90,6 +102,11 @@ pub fn object_lists(data: &[u8]) -> Result<Vec<Vec<[u8; OBJECT_RECORD]>>> {
         let off = be16(data, 4 * i)? as usize + OBJ_DATA_BASE;
         let len = be16(data, 4 * i + 2)? as usize;
         let count = be16(data, off)? as usize;
+        if count == 0 {
+            // an empty level: the count alone, no stream (Shadoworlds level 13)
+            out.push(Vec::new());
+            continue;
+        }
         let raw = bytekiller::decode_stream(data, off + 2, off + len)?;
         if raw.len() != count * OBJECT_RECORD {
             return Err(Error::Corrupt("object chunk size does not match its count"));
@@ -210,7 +227,65 @@ pub const MELEE_DAMAGE: [(u16, u16); 16] = [
 
 const LINK_FIELDS: [usize; 6] = [0x12, 0x18, 0x1c, 0x20, 0x22, 0x24];
 
+/// How a type's own code reads the type-specific part of its record. The engine's record
+/// format is shared; which fields mean what depends on the type, so each game supplies a
+/// layout per type id (`shadowlands_layout` for Shadowlands).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RecordLayout {
+    /// Holds other objects (chests, books): link fields are indices into the list.
+    pub contents: bool,
+    /// Feeds gates (calls the gate-signal routine `$2B0E`): link fields are gate offsets.
+    pub outputs: bool,
+    pub params: ParamKind,
+}
+
+/// Which `Params` variant a type's record carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ParamKind {
+    #[default]
+    None,
+    Destination,
+    WeightRange,
+    KeyCode,
+    Coins,
+    Torch,
+    Item,
+    Altar,
+    Monster,
+}
+
+/// Record layouts of Shadowlands' types, by type id (`module::TYPE_NAMES`).
+pub fn shadowlands_layout(kind: u16) -> RecordLayout {
+    use ParamKind::*;
+    let params = match kind {
+        5 | 13 | 20 | 23 => Destination,
+        19 => WeightRange,
+        4 | 9 => KeyCode,
+        21 => Coins,
+        1 => Torch,
+        11 | 15 | 16 | 22 | 27 | 29 | 30 | 40 | 49 | 50 | 51 | 53 | 54 | 55 => Item,
+        41 => Altar,
+        31..=37 | 56..=61 => Monster,
+        _ => None,
+    };
+    RecordLayout {
+        contents: kind == 2 || kind == 15,
+        // only the input types call the gate-signal routine; others reuse these fields
+        outputs: matches!(kind, 6 | 8 | 9 | 18 | 19 | 21),
+        params,
+    }
+}
+
+/// A Shadowlands object record.
 pub fn object_record(r: &[u8; OBJECT_RECORD]) -> ObjectRecord {
+    object_record_as(r, shadowlands_layout)
+}
+
+/// An object record, read with the layout `layout` gives for its type id.
+pub fn object_record_as(
+    r: &[u8; OBJECT_RECORD],
+    layout: impl Fn(u16) -> RecordLayout,
+) -> ObjectRecord {
     let w = |o: usize| u16::from_be_bytes([r[o], r[o + 1]]);
     let raw = w(0) as i16;
     let (kind, inactive) = if raw < 0 {
@@ -218,7 +293,8 @@ pub fn object_record(r: &[u8; OBJECT_RECORD]) -> ObjectRecord {
     } else {
         (raw as u16, false)
     };
-    let contents = if kind == 2 || kind == 15 {
+    let lay = layout(kind);
+    let contents = if lay.contents {
         LINK_FIELDS
             .iter()
             .map(|&o| w(o) as i16)
@@ -228,8 +304,7 @@ pub fn object_record(r: &[u8; OBJECT_RECORD]) -> ObjectRecord {
     } else {
         vec![]
     };
-    // Only the input types call the gate-signal routine ($2B0E); others reuse these fields.
-    let outputs = if matches!(kind, 6 | 8 | 9 | 18 | 19 | 21) {
+    let outputs = if lay.outputs {
         [0x22, 0x24, 0x1e, 0x12]
             .iter()
             .map(|&o| w(o) as i16)
@@ -239,29 +314,29 @@ pub fn object_record(r: &[u8; OBJECT_RECORD]) -> ObjectRecord {
     } else {
         vec![]
     };
-    let params = match kind {
-        5 | 13 | 20 | 23 => Params::Destination {
+    let params = match lay.params {
+        ParamKind::Destination => Params::Destination {
             level: w(0x12),
             x: w(0x16),
             y: w(0x18),
         },
-        19 => Params::WeightRange {
+        ParamKind::WeightRange => Params::WeightRange {
             min: w(0x16),
             max: w(0x18),
         },
-        4 | 9 => Params::KeyCode(r[0x20]),
-        21 => Params::Coins([r[0x1a], r[0x21], r[0x20]]),
-        1 => Params::Torch {
+        ParamKind::KeyCode => Params::KeyCode(r[0x20]),
+        ParamKind::Coins => Params::Coins([r[0x1a], r[0x21], r[0x20]]),
+        ParamKind::Torch => Params::Torch {
             fuel: r[0x1e],
             max_fuel: r[0x1f],
             light: r[0x23],
         },
-        11 | 15 | 16 | 22 | 27 | 29 | 30 | 40 | 49 | 50 | 51 | 53 | 54 | 55 => Params::Item {
+        ParamKind::Item => Params::Item {
             charges: r[0x1e],
             max: r[0x1f],
         },
-        41 => Params::Altar { uses: w(0x12) },
-        31..=37 | 56..=61 => Params::Monster(MonsterParams {
+        ParamKind::Altar => Params::Altar { uses: w(0x12) },
+        ParamKind::Monster => Params::Monster(MonsterParams {
             hp: w(0x20),
             attack: r[0x24],
             defence: r[0x22],
@@ -273,7 +348,7 @@ pub fn object_record(r: &[u8; OBJECT_RECORD]) -> ObjectRecord {
             carries: (w(0x16) != 0xffff).then_some(w(0x16)),
             state: r[0x29],
         }),
-        _ => Params::None,
+        ParamKind::None => Params::None,
     };
     ObjectRecord {
         kind,

@@ -1,0 +1,6 @@
+# Shortcuts: `cargo sl` / `cargo sw` open the debug viewer on that game's bake
+# (extra flags follow, e.g. `cargo sw --level 3`); `cargo import …` runs the importer.
+[alias]
+sl = "run --release -p ll-client -- --game shadowlands"
+sw = "run --release -p ll-client -- --game shadoworlds"
+import = "run --release -p ll-import --"

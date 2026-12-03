@@ -125,10 +125,15 @@ The bulk of each module is sprite pixel data, identical on Amiga and DOS. The he
               dir 1 for their second orientation's images. Offsets beyond the smallest
               non-zero bank are shared by all directions (monster death/attack frames).
 +0x22  u16 width code: 4 → 32 px, otherwise 16 px
-+0x24  u16 class flags (bit 15 = monster)
++0x24  u16 class flags: bit 15 = monster (with bit 14: furniture instead), bit 11 = wall-mounted,
+       bit 8 = carryable item, bit 2 = emits light (set on exactly the glowing types in both
+       games: torch, altar, teleporter, fire monster, fireball, lightning; Shadoworlds' wall
+       lamp, light strip, recharge point, energy blasts)
 +0x30  u16 not a frame count (often 1). The frame table runs from +0x44 up to the first handler
        entry point (+0x02/+0x04/+0x06/+0x0C) or the pixel data (tsdoor: 16 frames)
-+0x44  frame table, 8 bytes per frame: u16 offset (0xFFFF = no image), s16 x_off, s16 y_off, u16 height
++0x44  frame table, 8 bytes per frame: u16 offset (0xFFFF = no image), s16 x_off, s16 y_off, s16 height
+       (a negative height −h marks a 32-pixel-wide frame of h rows in a 16-wide module; only
+       Shadoworlds uses it, e.g. its gun-wielding soldier, type 37)
        Modules with facings start instead with 4 × u16 table offsets (relative to +0x44, first = 8).
        Equal offsets mean shared tables (e.g. tanubis 8,8,64,64).
 ```

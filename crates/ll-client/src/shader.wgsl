@@ -145,7 +145,12 @@ struct SpriteIn {
     //    4/5 straightened decal on a wall along X/Z, 6/7 upright imposter whose depth is taken
     //    from its wall (along X/Z) so it can never cut into it (torches),
     //    8/9 stairs ramp rising towards −Z / +X (y: rise at the far edge, px),
-    //    10 floor decal like 1, clipped to the cell around its anchor
+    //    10 floor decal like 1, clipped to the cell around its anchor,
+    //    15 a horizontal rectangle y px above the floor, rect in cells along x and z (a box's top),
+    //    12 a pipe: a ribbon facing the camera along a run (railings; see vs_sprite),
+    //    13 a black strip on the floor along a run (a pipe's shadow),
+    //    14 an upright card fixed to the original view (motion.zw: its right vector):
+    //       a flat picture standing in the world, e.g. a monitor on a desk
     // w: 1 = stays visible in the cutaway (doors draw their own outline frame there),
     //    2 = unused (was: one painter's depth for the whole sprite)
     //    3 = stairs ramp, drawn black from behind; 4 = stairs doorway, see-through from behind;
@@ -172,6 +177,11 @@ struct SpriteOut {
     // upright imposters: walls of the anchor's cell to clip at (bits: 1 north, 2 south,
     // 4 west, 8 east), so a card wider than its object never pokes through a wall
     @location(8) @interpolate(flat) walls: u32,
+    // pipes (mode 12): world position, the knee (x, y, z, knee bits; see rail_layout in
+    // render.rs) and the profile (v at the upper side, v at the lower side, half width, u)
+    @location(9) wpos: vec3<f32>,
+    @location(10) @interpolate(flat) knee: vec4<f32>,
+    @location(11) @interpolate(flat) prof: vec4<f32>,
 };
 
 // Inverse of the original projection (screen = ((x+y)·16, (y−x)·8) per cell, vertical
@@ -182,6 +192,9 @@ fn place(mode: i32, anchor: vec3<f32>, px: vec2<f32>, off: f32) -> vec3<f32> {
         let a = (px.x / 16.0 + px.y / 8.0) * 0.5;
         let b = (px.x / 16.0 - px.y / 8.0) * 0.5;
         return anchor + vec3<f32>(a, 0.004, b);
+    } else if (mode == 15) {
+        // a horizontal rectangle `off` px above the floor: px is (x, z) in cells from the anchor
+        return anchor + vec3<f32>(px.x, off * g.params.y, px.y);
     } else if (mode == 2) {
         // sheared, on a wall running along X (drawn '/'): +x goes up-right on screen
         let a = px.x / 16.0;
@@ -230,7 +243,43 @@ fn vs_sprite(@builtin(vertex_index) vi: u32, s: SpriteIn) -> SpriteOut {
     let mode = i32(s.extra.z + 0.5);
     var o: SpriteOut;
     var world: vec3<f32>;
-    if (mode == 6 || mode == 7) {
+    if (mode == 14) {
+        world = s.anchor + vec3<f32>(s.motion.z, 0.0, s.motion.w) * (px.x * g.params.x)
+            + vec3<f32>(0.0, px.y * g.params.y, 0.0);
+        o.clip = g.view_proj * vec4<f32>(world, 1.0);
+    } else if (mode == 12 || mode == 13) {
+        // a run from the anchor by (rect.x, motion.x px up, rect.y), starting rect.z px above
+        // the floor; rect.w: width (12: on screen, px; 13: on the floor, cells). Both ends
+        // reach half a width further and are rounded (in fs_sprite), so pieces overlap. 12
+        // faces the camera with its profile's first texel on the right of its direction on
+        // screen: a round pipe from any direction. At a knee (extra.y: knee bits; motion.zw:
+        // the knee's x, z) fs_sprite mitres it with the other pipes meeting there. 13 lies flat
+        // on the floor.
+        let d = vec3<f32>(s.rect.x, s.motion.x * g.params.y, s.rect.y);
+        let len = max(length(d), 0.0001);
+        let ax = d / len;
+        var side: vec3<f32>;
+        var hw: f32;
+        let to_cam = g.cam_back.xyz * 0.8660254 + vec3<f32>(0.0, 0.5, 0.0);
+        if (mode == 12) {
+            side = cross(ax, to_cam);
+            side = side / max(length(side), 0.0001);
+            hw = s.rect.w * 0.5 * g.params.x;
+        } else {
+            side = vec3<f32>(-ax.z, 0.0, ax.x);
+            hw = s.rect.w * 0.5;
+        }
+        let along = mix(-hw, len + hw, c.x);
+        let across = mix(-hw, hw, c.y);
+        world = s.anchor + vec3<f32>(0.0, s.rect.z * g.params.y + 0.004, 0.0) + ax * along + side * across;
+        o.clip = g.view_proj * vec4<f32>(world, 1.0);
+        o.door = vec2<f32>(along, across);
+        o.door_rect = vec4<f32>(len, hw, 0.0, 0.0);
+        o.wpos = world;
+        let knee_h = (s.rect.z + s.motion.x) * g.params.y + 0.004;
+        o.knee = vec4<f32>(s.motion.z, knee_h, s.motion.w, s.extra.y);
+        o.prof = vec4<f32>(s.uvr.y, s.uvr.w, hw, s.uvr.x);
+    } else if (mode == 6 || mode == 7) {
         // shape of an upright imposter at the anchor; depth of the point where its view ray
         // meets the plane `extra.y` off the wall on the torch's side. Exact per vertex (the
         // projection is orthographic): from the torch's side it is always just in front of
@@ -288,7 +337,7 @@ fn vs_sprite(@builtin(vertex_index) vi: u32, s: SpriteIn) -> SpriteOut {
     o.keep = s.extra.w;
     o.anchor = s.anchor;
     o.walls = select(0u, u32(s.motion.w + 0.5), mode == 0 && s.motion.x < 0.5);
-    if (s.motion.x < 0.5) {
+    if (s.motion.x < 0.5 && mode != 12 && mode != 13) {
         o.door = vec2<f32>(0.0);
         o.door_rect = vec4<f32>(0.0);
     }
@@ -305,9 +354,106 @@ fn cut_away(p: vec3<f32>) -> bool {
     return along > 0.35 && along < 9.0 && side < 5.5 - along * 0.25;
 }
 
+// Screen direction (right, up) of a world direction, unit length (0 if seen end-on).
+fn screen_dir(d: vec3<f32>, right: vec3<f32>, up: vec3<f32>) -> vec2<f32> {
+    let q = vec2<f32>(dot(d, right), dot(d, up));
+    let l = length(q);
+    if (l < 0.001) {
+        return vec2<f32>(0.0);
+    }
+    return q / l;
+}
+
+// A pipe at a knee: the pipes meeting there (the post and the runs) are mitred. Each fragment
+// belongs to the pipe whose direction from the knee is nearest on screen; the others discard
+// it. Within half an original pixel of a mitre line both pipes draw the same average of their
+// colours, so the seam is soft whichever is in front. Each pipe's colours lie across it with
+// the profile's first texel on the right of its direction (knee bit 5+m: along its outward
+// direction from the knee, else against it).
+fn knee_colour(v: SpriteOut, own: vec3<f32>) -> vec3<f32> {
+    let bits = u32(v.knee.w + 0.5);
+    let to_cam = g.cam_back.xyz * 0.8660254 + vec3<f32>(0.0, 0.5, 0.0);
+    let right = g.cam_right.xyz;
+    let up = normalize(cross(to_cam, right));
+    let rel = v.wpos - v.knee.xyz;
+    let q = vec2<f32>(dot(rel, right), dot(rel, up));
+    let ql = length(q);
+    if (ql < 0.00001) {
+        return own;
+    }
+    let qn = q / ql;
+    var dirs = array<vec3<f32>, 5>(
+        vec3<f32>(0.0, -1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(-1.0, 0.0, 0.0),
+        vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0, 0.0, -1.0));
+    var best_own = -2.0;
+    var own_d = vec2<f32>(0.0);
+    var best_other = -2.0;
+    var other_m = 0u;
+    var other_d = vec2<f32>(0.0);
+    for (var m = 0u; m < 5u; m = m + 1u) {
+        if (((bits >> m) & 1u) == 0u) {
+            continue;
+        }
+        let d = screen_dir(dirs[m], right, up);
+        if (length(d) < 0.5) {
+            continue;
+        }
+        let sc = dot(qn, d);
+        if (((bits >> (10u + m)) & 1u) != 0u) {
+            if (sc > best_own) {
+                best_own = sc;
+                own_d = d;
+            }
+        } else if (sc > best_other) {
+            best_other = sc;
+            other_m = m;
+            other_d = d;
+        }
+    }
+    if (best_other < -1.5 || best_own < -1.5) {
+        return own;
+    }
+    let n = own_d - other_d;
+    if (length(n) < 0.001) {
+        return own;
+    }
+    // distance from the mitre line, positive on this pipe's side, in original pixels
+    let dist = dot(q, normalize(n)) / g.params.x;
+    if (dist < -0.5) {
+        discard;
+    }
+    if (dist > 0.5) {
+        return own;
+    }
+    // the other pipe's colour here: its direction of travel, and across it on screen
+    var travel = dirs[other_m];
+    if (((bits >> (5u + other_m)) & 1u) == 0u) {
+        travel = -travel;
+    }
+    // as vs_sprite lays a pipe's colours across it
+    let side = normalize(cross(travel, to_cam));
+    let t = clamp(dot(rel, side) / v.prof.z * 0.5 + 0.5, 0.0, 1.0);
+    let other = textureSampleLevel(atlas, samp, vec2<f32>(v.prof.w, mix(v.prof.y, v.prof.x, t)), 0.0).rgb;
+    return mix(own, other, 0.5 - dist);
+}
+
 @fragment
 fn fs_sprite(v: SpriteOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    let c = textureSampleLevel(atlas, samp, v.uv, 0.0);
+    var c = textureSampleLevel(atlas, samp, v.uv, 0.0);
+    // pipes and their shadows: rounded ends (door: along, across; door_rect: length, half width)
+    if (v.mode > 11.5 && v.mode < 13.5) {
+        let a = v.door.x;
+        let e = select(select(0.0, a - v.door_rect.x, a > v.door_rect.x), a, a < 0.0);
+        if (e * e + v.door.y * v.door.y > v.door_rect.y * v.door_rect.y) {
+            discard;
+        }
+    }
+    if (v.mode > 12.5 && v.mode < 13.5) {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    if (v.mode > 11.5 && v.mode < 12.5 && v.knee.w > 0.5) {
+        c = vec4<f32>(knee_colour(v, c.rgb), 1.0);
+    }
     // upright objects: nothing beyond a wall of their own cell, where that wall is drawn (in
     // the cutaway it is just an outline, and the original shows the whole object)
     if (v.walls != 0u && !cut_away(v.world)) {
@@ -329,7 +475,7 @@ fn fs_sprite(v: SpriteOut, @builtin(front_facing) front: bool) -> @location(0) v
     }
     // the stairs ramp (opaque, filled past its edges) and cell-centred floor decals (mode
     // 10) are clipped to their cell
-    if (v.mode > 7.5) {
+    if (v.mode > 7.5 && v.mode < 10.5) {
         let d = abs(v.world.xz - v.anchor.xz);
         if (max(d.x, d.y) > 0.5) {
             discard;

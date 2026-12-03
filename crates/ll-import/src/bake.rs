@@ -16,20 +16,12 @@
 //!   ui/font.png             the 8×8 UI font, glyphs '!'..'z' in a row, white on transparent
 //!   bake.json               what was baked, from which source
 
-use anyhow::{Context, Result, bail};
+use crate::games::{self, Pieces};
+use anyhow::{Context, Result};
 use ll_formats::{huf::HufArchive, iso, level, logic, module, st, text};
 use serde::Serialize;
 use std::fs;
-use std::path::{Path, PathBuf};
-
-/// Types drawn onto walls (wall decals): their frames also get a straightened copy.
-const WALL_TYPES: [&str; 14] = [
-    "ttorch", "tdoor", "tlever", "tbrick", "tlock", "tsign", "tlswitch", "tslot", "tsdoor",
-    "tsdoor1", "tnsdoor", "fountain", "altar", "destroy",
-];
-
-/// Number of real palettes in palettes.dat (the remaining slots are zero).
-const PALETTES: usize = 5;
+use std::path::Path;
 
 /// The three 16-entry colour-index remap tables the game applies to every resident floor and
 /// wall tile (Amiga main $3AF0/$3B00/$3B10, routine $3D3A). They are not in any data file, so
@@ -39,41 +31,6 @@ const LIGHT_LUTS: [[u8; 16]; 3] = [
     [0, 7, 1, 3, 1, 14, 2, 2, 7, 15, 10, 5, 7, 5, 5, 2],
     [0, 1, 3, 8, 2, 8, 3, 12, 7, 5, 6, 14, 15, 4, 10, 9],
 ];
-
-/// Find a file in a stage-1 source dir by case-insensitive base name, searching subdirectories.
-/// `stem_only` matches regardless of extension (maps are .pak on Amiga, .CRU on DOS).
-fn find(dir: &Path, name: &str, stem_only: bool) -> Result<PathBuf> {
-    let want = name.to_ascii_lowercase();
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        for e in fs::read_dir(&d)? {
-            let p = e?.path();
-            if p.is_dir() {
-                stack.push(p);
-                continue;
-            }
-            let f = p
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .to_ascii_lowercase();
-            let key = if stem_only {
-                f.split('.').next().unwrap_or("").to_string()
-            } else {
-                f
-            };
-            if key == want {
-                return Ok(p);
-            }
-        }
-    }
-    bail!("{}: no {name} in this source", dir.display())
-}
-
-fn read(dir: &Path, name: &str) -> Result<Vec<u8>> {
-    let p = find(dir, name, false)?;
-    fs::read(&p).with_context(|| p.display().to_string())
-}
 
 fn write_png(path: &Path, w: u32, h: u32, rgba: &[u8]) -> Result<()> {
     let f = fs::File::create(path)?;
@@ -132,6 +89,9 @@ struct LevelJson<'a> {
 #[derive(Serialize)]
 struct BakeJson {
     format: u32,
+    /// Game id (`ll_sim::Game`): "shadowlands" or "shadoworlds".
+    game: &'static str,
+    importer: &'static str,
     source: String,
     palettes: usize,
     tile_images: usize,
@@ -139,22 +99,57 @@ struct BakeJson {
     object_lists: usize,
 }
 
-pub fn bake(src: &Path, out: &Path) -> Result<()> {
-    let pal_raw = read(src, "palettes.dat")?;
-    let palettes: Vec<Vec<st::Rgb>> = (0..PALETTES)
-        .map(|p| st::palette(&pal_raw[32 * p..], 16))
-        .collect();
+/// Which game a stage-1 source holds: the game id used for `baked/<game>/`.
+pub fn detect_game(src: &Path) -> Result<&'static str> {
+    games::detect(src)
+}
 
-    let levels = level::level_table(&read(src, "llist.obj")?)?;
+pub fn bake(src: &Path, out: &Path) -> Result<()> {
+    let pieces = games::load(src)?;
+    bake_pieces(&pieces, &src.display().to_string(), out)
+}
+
+fn bake_pieces(pc: &Pieces, source: &str, out: &Path) -> Result<()> {
+    let palettes: Vec<Vec<st::Rgb>> = pc
+        .palettes
+        .as_chunks::<32>()
+        .0
+        .iter()
+        .map(|p| st::palette(p, 16))
+        .collect();
+    // the colour index drawn as black (railing shadows); the same in every palette
+    let black = palettes
+        .first()
+        .and_then(|p| (1..p.len()).find(|&i| p[i] == [0, 0, 0]))
+        .unwrap_or(0) as u8;
+    // colours a drawn shadow's soft edge may use: the near-black ones (Shadowlands' dark teal
+    // 0,36,36); the same in every palette
+    let shadow_edge: u16 = palettes.first().map_or(0, |p| {
+        (1..p.len().min(16))
+            .filter(|&i| {
+                let [r, g, b] = p[i];
+                i as u8 != black
+                    && 0.299 * (r as f32) + 0.587 * (g as f32) + 0.114 * (b as f32) < 32.0
+            })
+            .fold(0, |m, i| m | 1 << i)
+    });
+    let real_palettes = pc
+        .palettes
+        .as_chunks::<32>()
+        .0
+        .iter()
+        .filter(|p| p.iter().any(|&b| b != 0))
+        .count();
+
+    let levels = level::level_table(&pc.level_table)?;
 
     // Tiles: only the (tile, palette) pairs some level uses.
     let mut tiles_written = 0;
-    for (kind, file, w) in [
-        ("floor", "floorsc.huf", 32usize),
-        ("wall", "wallsc.huf", 16),
+    for (kind, data, w) in [
+        ("floor", &pc.floor_tiles, 32usize),
+        ("wall", &pc.wall_tiles, 16),
     ] {
-        let data = read(src, file)?;
-        let arc = HufArchive::parse(&data)?;
+        let arc = HufArchive::parse(data)?;
         let dir = out.join("tiles").join(kind);
         fs::create_dir_all(&dir)?;
         let mut pairs = std::collections::BTreeSet::new();
@@ -200,8 +195,11 @@ pub fn bake(src: &Path, out: &Path) -> Result<()> {
     let ldir = out.join("levels");
     fs::create_dir_all(&ldir)?;
     for (i, l) in levels.iter().enumerate() {
-        let mp = find(src, &format!("mmap{:03}", i + 1), true)?;
-        let m = level::Map::parse(&fs::read(&mp)?, l.width as usize, l.height as usize)?;
+        let mp = pc
+            .maps
+            .get(i)
+            .with_context(|| format!("no map for level {}", i + 1))?;
+        let m = level::Map::parse(mp, l.width as usize, l.height as usize)?;
         let slot = |o: Option<u8>| o.map_or(-1, |v| v as i8);
         let j = LevelJson {
             palette: l.extra[0],
@@ -225,15 +223,36 @@ pub fn bake(src: &Path, out: &Path) -> Result<()> {
     let mut sprite_index = serde_json::Map::new();
     let level_palettes: std::collections::BTreeSet<usize> =
         levels.iter().map(|l| l.extra[0] as usize).collect();
-    for name in module::TYPE_NAMES {
-        let path = find(src, name, true).or_else(|_| find(src, &module::dos_stem(name), true));
-        let Ok(path) = path else {
+    for t in &pc.types {
+        let (name, info_t) = (t.name.as_str(), t.info);
+        let Some(module_bytes) = &t.module else {
             sprite_index.insert(name.into(), serde_json::Value::Null);
             continue;
         };
-        let m = module::parse(&fs::read(&path)?).with_context(|| format!("module {name}"))?;
+        let m = match module::parse(module_bytes) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("warning: module {name}: {e}; no sprites");
+                sprite_index.insert(name.into(), serde_json::Value::Null);
+                continue;
+            }
+        };
         let dir = sdir.join(name);
         fs::create_dir_all(&dir)?;
+        // Railings: every frame split into rail, posts and shadow; the rail height and the
+        // shadow's offset are common to the type (see iso::split_rail).
+        let rails = (info_t.mount == "rail").then(|| rail_type(&m, black));
+        if let Some(rl) = &rails {
+            // the pipe's cross-section, top side first: one texel column per palette
+            for &p in &level_palettes {
+                write_png(
+                    &dir.join(format!("profile.p{p}.png")),
+                    1,
+                    rl.profile.len() as u32,
+                    &to_rgba(&rl.profile, &palettes[p]),
+                )?;
+            }
+        }
         let mut facings = Vec::new();
         for (f, frames) in m.facings.iter().enumerate() {
             let mut fj = Vec::new();
@@ -242,31 +261,141 @@ pub fn bake(src: &Path, out: &Path) -> Result<()> {
                     fj.push(serde_json::Value::Null);
                     continue;
                 };
+                // frames drawn without their drawn shadow (iso::outer_shadow): the engine will
+                // draw shadows itself
+                let shown = if f == 0 && info_t.shadowless_frames.contains(&(i as u16)) {
+                    let sh = iso::outer_shadow(&fr.pixels, fr.width, fr.height, black, shadow_edge);
+                    fr.pixels
+                        .iter()
+                        .zip(&sh)
+                        .map(|(&p, &s)| if s { 0 } else { p })
+                        .collect()
+                } else {
+                    fr.pixels.clone()
+                };
                 for &p in &level_palettes {
                     write_png(
                         &dir.join(format!("{f}_{i:02}.p{p}.png")),
                         fr.width as u32,
                         fr.height as u32,
-                        &to_rgba(&fr.pixels, &palettes[p]),
+                        &to_rgba(&shown, &palettes[p]),
                     )?;
                 }
                 let mut info = serde_json::json!({"x_off": fr.x_off, "y_off": fr.y_off, "w": fr.width, "h": fr.height});
                 // Fountains reach out over the floor: the basin in front of the wall becomes a
                 // floor part, the rest stays on the wall (its slant follows the frame: 0–3 on
                 // x-edges, 4–7 on y-edges). See iso::split_floor.
+                // Furniture boxes: top face, two straightened sides, and what stands on top as a
+                // flat picture (see iso::box_fit); the drawn shadow is dropped.
+                let box_shadow = (f == 0 && info_t.box_frames.contains(&(i as u16))).then(|| {
+                    iso::outer_shadow(&fr.pixels, fr.width, fr.height, black, shadow_edge)
+                });
+                if let Some(shadow) = &box_shadow
+                    && let Some(fit) =
+                        iso::box_fit(&fr.pixels, fr.width, fr.height, fr.x_off, fr.y_off, shadow)
+                {
+                    let classify = |fit: &iso::BoxFit| {
+                        let mut cls = iso::box_pixels(
+                            &fr.pixels, fr.width, fr.height, fr.x_off, fr.y_off, shadow, fit,
+                        );
+                        // a few stray pixels above the top are part of it, not something
+                        // standing on it
+                        if cls.iter().filter(|&&k| k == iso::BoxPixel::Above).count() < 8 {
+                            for k in cls.iter_mut().filter(|k| **k == iso::BoxPixel::Above) {
+                                *k = iso::BoxPixel::Top;
+                            }
+                        }
+                        cls
+                    };
+                    let cls = classify(&fit);
+                    let top_px = iso::box_top(&fr.pixels, &cls, fr.width, fr.height);
+                    let (top, top_w, top_d) = iso::box_top_rect(&top_px, fr, &fit);
+                    let sides = iso::box_sides(fr, &cls, &fit);
+                    let rows = sides.rows;
+                    let above: Vec<u8> = fr
+                        .pixels
+                        .iter()
+                        .zip(&cls)
+                        .map(|(&p, &k)| if k == iso::BoxPixel::Above { p } else { 0 })
+                        .collect();
+                    let base =
+                        iso::box_above_base(&cls, fr.width, fr.height, fr.x_off, fr.y_off, &fit);
+                    for &p in &level_palettes {
+                        write_png(
+                            &dir.join(format!("{f}_{i:02}.top.p{p}.png")),
+                            top_w as u32,
+                            top_d as u32,
+                            &to_rgba(&top, &palettes[p]),
+                        )?;
+                        let mut imgs = vec![
+                            ("sidez", rows, &sides.legs_z),
+                            ("sidex", rows, &sides.legs_x),
+                            ("slabz", rows, &sides.slab_z),
+                            ("slabx", rows, &sides.slab_x),
+                            ("sidezc", rows, &sides.legs_z_copy),
+                            ("sidexc", rows, &sides.legs_x_copy),
+                        ];
+                        if base.is_some() {
+                            imgs.push(("above", fr.height, &above));
+                        }
+                        for (tag, ih, img) in imgs {
+                            write_png(
+                                &dir.join(format!("{f}_{i:02}.{tag}.p{p}.png")),
+                                fr.width as u32,
+                                ih as u32,
+                                &to_rgba(img, &palettes[p]),
+                            )?;
+                        }
+                    }
+                    info["box"] = serde_json::json!({
+                        "centre": [fit.centre.0, fit.centre.1],
+                        "half": [fit.half.0, fit.half.1],
+                        "height_px": fit.height_px,
+                        "inset": [fit.inset.0, fit.inset.1],
+                        "rows": rows,
+                        "above": base.map(|b| [b.0, b.1]),
+                    });
+                    fj.push(info);
+                    continue;
+                }
+                if let Some(rl) = &rails
+                    && let Some(Some(sp)) = splits_at(rl, f, i)
+                {
+                    for &p in &level_palettes {
+                        write_png(
+                            &dir.join(format!("{f}_{i:02}.post.p{p}.png")),
+                            fr.width as u32,
+                            fr.height as u32,
+                            &to_rgba(&sp.posts, &palettes[p]),
+                        )?;
+                    }
+                    info["rail"] = serde_json::json!({
+                        "height_px": rl.height,
+                        "shadow": [rl.offset.0, rl.offset.1],
+                        "tube_px": rl.tube_px,
+                        "runs": rl.runs[f][i],
+                        "posts": sp.post_boxes.iter().zip(&rl.posts[f][i]).map(|(b, at)| serde_json::json!({
+                            "x0": b.x0, "x1": b.x1, "y0": b.y0, "y1": b.y1,
+                            "foot": [b.foot.0, b.foot.1],
+                            "at": at,
+                        })).collect::<Vec<_>>(),
+                    });
+                    fj.push(info);
+                    continue;
+                }
                 let mut wall_px = fr.pixels.clone();
                 let mut forced = None;
                 // The portcullis's bars defeat slant detection; its orientation is known from
                 // the pixel bank (facing 0: x-edge '/', facing 1: y-edge '\\'). The renderer
                 // animates doors from their straightened closed frame.
-                if name == "tnsdoor" {
+                if info_t.archetype == "door_lift" {
                     forced = Some(if f == 0 {
                         iso::Slant::Up
                     } else {
                         iso::Slant::Down
                     });
                 }
-                if name == "fountain" {
+                if info_t.archetype == "fountain" {
                     let slant = if i & 4 == 0 {
                         iso::Slant::Up
                     } else {
@@ -290,7 +419,7 @@ pub fn bake(src: &Path, out: &Path) -> Result<()> {
                 // The altar is a fire bowl floating in front of its wall, with its shadow on the
                 // floor: an upright part above the floor point under the shadow, and the shadow
                 // as a floor part. See iso::split_float.
-                if name == "altar"
+                if info_t.archetype == "altar"
                     && let Some(sp) =
                         iso::split_float(&fr.pixels, fr.width, fr.height, fr.x_off, fr.y_off)
                 {
@@ -310,7 +439,7 @@ pub fn bake(src: &Path, out: &Path) -> Result<()> {
                     continue;
                 }
                 // Things drawn onto a wall: also bake a straightened ("flat") copy.
-                if WALL_TYPES.contains(&name)
+                if info_t.on_wall()
                     && let Some(slant) =
                         forced.or_else(|| iso::detect_slant(&fr.pixels, fr.width, fr.height))
                 {
@@ -332,7 +461,7 @@ pub fn bake(src: &Path, out: &Path) -> Result<()> {
                 // Tall stairs: split into a ramp (drawn through the inverse projection onto its
                 // plane), the doorway above it and the triangle under its open side (both
                 // straightened onto their walls); see iso::stairs_wedge.
-                if name == "tstairs"
+                if info_t.archetype == "stairs"
                     && let Some(wd) =
                         iso::stairs_wedge(&fr.pixels, fr.width, fr.height, fr.x_off, fr.y_off)
                 {
@@ -366,7 +495,7 @@ pub fn bake(src: &Path, out: &Path) -> Result<()> {
             facings.push(fj);
         }
         let mut entry = serde_json::json!({ "facings": facings, "facing_map": m.facing_map, "extent": [m.extent.0, m.extent.1], "class": m.class });
-        if let Some((offs, block)) = module::anim_scripts(&fs::read(&path)?) {
+        if let Some((offs, block)) = module::anim_scripts(module_bytes) {
             entry["scripts"] = serde_json::json!({ "offsets": offs, "code": block });
         }
         sprite_index.insert(name.into(), entry);
@@ -377,14 +506,18 @@ pub fn bake(src: &Path, out: &Path) -> Result<()> {
     )?;
 
     // Objects and logic
-    let lists = level::object_lists(&read(src, "sprites.pak")?)?;
-    let gate_tables = logic::gate_tables(&read(src, "express.pak")?)?;
+    let lists = level::object_lists(&pc.object_lists)?;
+    let gate_tables = logic::gate_tables(&pc.logic)?;
+    let layout = |k: u16| pc.type_entry(k).map(|t| t.info.record).unwrap_or_default();
     let odir = out.join("objects");
     let gdir = out.join("logic");
     fs::create_dir_all(&odir)?;
     fs::create_dir_all(&gdir)?;
     for (i, recs) in lists.iter().enumerate() {
-        let decoded: Vec<level::ObjectRecord> = recs.iter().map(level::object_record).collect();
+        let decoded: Vec<level::ObjectRecord> = recs
+            .iter()
+            .map(|r| level::object_record_as(r, layout))
+            .collect();
         let index_of = |id: u16| decoded.iter().position(|o| o.id == id);
         let gates = &gate_tables[i];
         let gate_of = |off: u16| gates.iter().position(|g| g.offset == off);
@@ -414,8 +547,12 @@ pub fn bake(src: &Path, out: &Path) -> Result<()> {
                     }),
                 };
                 serde_json::json!({
-                    "type": module::TYPE_NAMES.get(o.kind as usize).copied().unwrap_or("?"),
+                    "type": pc.type_entry(o.kind).map_or("?", |t| t.name.as_str()),
                     "kind": o.kind,
+                    "archetype": pc.type_entry(o.kind).map_or("prop", |t| t.info.archetype),
+                    "mount": pc.type_entry(o.kind).map_or("upright", |t| {
+                        if t.info.box_frames.contains(&o.frame) { "box" } else { t.info.mount }
+                    }),
                     "inactive": o.inactive,
                     "x": o.x as f32 / 256.0,
                     "y": o.y as f32 / 256.0,
@@ -468,7 +605,7 @@ pub fn bake(src: &Path, out: &Path) -> Result<()> {
     // The 8×8 UI font: glyphs '!'..'z' (0x21..0x7A; letters are one case), 1 bit per pixel,
     // 8 bytes each, in the main program: DOS MAIN.EXE at 0x11108, Amiga main at $3018
     // (file offset 0x2018; the Amiga program is extracted next to the data, in amiga-prog-*).
-    match font_source(src) {
+    match &pc.font {
         Some(glyphs) => {
             let n = glyphs.len() / 8;
             let mut rgba = vec![0u8; n * 8 * 8 * 4];
@@ -486,9 +623,11 @@ pub fn bake(src: &Path, out: &Path) -> Result<()> {
             fs::create_dir_all(out.join("ui"))?;
             write_png(&out.join("ui/font.png"), (n * 8) as u32, 8, &rgba)?;
         }
-        None => eprintln!("warning: no main program found, so no UI font (ui/font.png)"),
+        None => eprintln!(
+            "warning: no UI font for this source (ui/font.png); messages show without text"
+        ),
     }
-    let msgs = text::messages(&read(src, "text.dat")?)?;
+    let msgs = text::messages(&pc.text)?;
     let tj: serde_json::Map<String, serde_json::Value> = msgs
         .iter()
         .map(|m| (m.id.to_string(), serde_json::json!(m.lines)))
@@ -497,8 +636,10 @@ pub fn bake(src: &Path, out: &Path) -> Result<()> {
 
     let b = BakeJson {
         format: ll_formats::BAKE_FORMAT,
-        source: src.display().to_string(),
-        palettes: PALETTES,
+        game: pc.game,
+        importer: concat!("ll-import ", env!("CARGO_PKG_VERSION")),
+        source: source.to_string(),
+        palettes: real_palettes,
         tile_images: tiles_written,
         levels: levels.len(),
         object_lists: lists.len(),
@@ -513,25 +654,163 @@ pub fn bake(src: &Path, out: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The UI font's glyph bytes from the source's main program (see the bake's font step).
-fn font_source(src: &Path) -> Option<Vec<u8>> {
-    const GLYPHS: usize = 0x7a - 0x21 + 1;
-    let cut = |d: Vec<u8>, off: usize| d.get(off..off + GLYPHS * 8).map(<[u8]>::to_vec);
-    if let Ok(d) = read(src, "main.exe") {
-        return cut(d, 0x11108);
-    }
-    if let Ok(d) = read(src, "main.bin") {
-        return cut(d, 0x2018);
-    }
-    // Amiga: the program is extracted into a sibling amiga-prog-* directory
-    let parent = src.parent()?;
-    for e in fs::read_dir(parent).ok()?.flatten() {
-        let p = e.path();
-        if p.file_name()?.to_string_lossy().starts_with("amiga-prog-")
-            && let Ok(d) = fs::read(p.join("main.bin"))
-        {
-            return cut(d, 0x2018);
+/// A railing type, split and measured (see `iso::split_rail`, `iso::rail_runs`).
+struct RailType {
+    splits: Vec<Vec<Option<iso::RailSplit>>>,
+    /// Per facing and frame: the rail's centre lines in its plane.
+    runs: Vec<Vec<Vec<iso::RailRun>>>,
+    /// Per facing and frame: each post's place on the floor (x, z cells from the object), on
+    /// the rail lines.
+    posts: Vec<Vec<Vec<[f32; 2]>>>,
+    /// Rail height above the floor, px (median of the posts' foot-to-rail distance).
+    height: f32,
+    /// The drawn shadow's screen offset from the rail, px (x right, y down).
+    offset: (i32, i32),
+    /// The pipe's cross-section (palette indices, top side first) and its width on screen, px.
+    profile: Vec<u8>,
+    tube_px: f32,
+}
+
+fn splits_at(rl: &RailType, f: usize, i: usize) -> Option<Option<&iso::RailSplit>> {
+    rl.splits.get(f).and_then(|v| v.get(i)).map(Option::as_ref)
+}
+
+fn rail_type(m: &module::Module, black: u8) -> RailType {
+    let splits: Vec<Vec<Option<iso::RailSplit>>> = m
+        .facings
+        .iter()
+        .map(|frames| {
+            frames
+                .iter()
+                .map(|fr| {
+                    fr.as_ref()
+                        .map(|fr| iso::split_rail(&fr.pixels, fr.width, fr.height, black))
+                })
+                .collect()
+        })
+        .collect();
+    let all: Vec<(&iso::RailSplit, usize, usize)> = m
+        .facings
+        .iter()
+        .zip(&splits)
+        .flat_map(|(frs, sps)| frs.iter().zip(sps))
+        .filter_map(|(fr, sp)| Some((sp.as_ref()?, fr.as_ref()?.width, fr.as_ref()?.height)))
+        .collect();
+    let median = |mut v: Vec<f32>, default: f32| {
+        v.sort_by(f32::total_cmp);
+        v.get(v.len() / 2).copied().unwrap_or(default)
+    };
+    let height = median(
+        all.iter()
+            .flat_map(|(s, _, _)| s.post_boxes.iter().map(|b| b.foot.1 - b.rail_row))
+            .collect(),
+        11.0,
+    );
+    let offset = iso::rail_shadow_offset(&all);
+    let mut runs: Vec<Vec<Vec<iso::RailRun>>> = m
+        .facings
+        .iter()
+        .zip(&splits)
+        .map(|(frs, sps)| {
+            frs.iter()
+                .zip(sps)
+                .map(|(fr, sp)| match (fr, sp) {
+                    (Some(fr), Some(sp)) => {
+                        iso::rail_runs(&sp.rail, fr.width, fr.height, fr.x_off, fr.y_off, height)
+                    }
+                    _ => Vec::new(),
+                })
+                .collect()
+        })
+        .collect();
+    // every piece's runs on the type's common lines, so neighbouring pieces meet exactly
+    let flat = |along_x: bool| -> Vec<f32> {
+        runs.iter()
+            .flatten()
+            .flatten()
+            .filter(|r| (r[1] == r[3]) == along_x)
+            .map(|r| if along_x { r[1] } else { r[0] })
+            .collect()
+    };
+    let (zx, xz) = (median(flat(true), 0.0), median(flat(false), 0.0));
+    for r in runs.iter_mut().flatten().flatten() {
+        if r[1] == r[3] {
+            (r[1], r[3]) = (zx, zx);
+        } else {
+            (r[0], r[2]) = (xz, xz);
         }
     }
-    None
+    // Posts on the rail lines, and runs ending at a post end exactly there: the knee, where
+    // the post bends into the pipe. Runs crossing a post (T-pieces) pass through it.
+    let mut posts: Vec<Vec<Vec<[f32; 2]>>> = Vec::new();
+    for ((frs, sps), rs) in m.facings.iter().zip(&splits).zip(runs.iter_mut()) {
+        let mut pf = Vec::new();
+        for ((fr, sp), r) in frs.iter().zip(sps).zip(rs.iter_mut()) {
+            let (Some(fr), Some(sp)) = (fr, sp) else {
+                pf.push(Vec::new());
+                continue;
+            };
+            let mut at = Vec::new();
+            for b in &sp.post_boxes {
+                let x = fr.x_off as f32 + b.foot.0;
+                let up = -(fr.y_off as f32) + fr.height as f32 - (b.foot.1 + 0.5);
+                let mut p = [(x / 16.0 + up / 8.0) * 0.5, (x / 16.0 - up / 8.0) * 0.5];
+                for run in r.iter() {
+                    let along_x = run[1] == run[3];
+                    let (k, cross) = if along_x { (run[1], 1) } else { (run[0], 0) };
+                    if (p[cross] - k).abs() < 0.2 {
+                        p[cross] = k;
+                    }
+                }
+                for run in r.iter_mut() {
+                    let along = if run[1] == run[3] { 0 } else { 1 };
+                    let (e0, e1) = (along, along + 2);
+                    let on_line = (p[1 - along] - run[1 - along]).abs() < 0.01;
+                    let (d0, d1) = ((p[along] - run[e0]).abs(), (p[along] - run[e1]).abs());
+                    if on_line && d0.min(d1) < 0.3 {
+                        run[if d0 < d1 { e0 } else { e1 }] = p[along];
+                    }
+                }
+                at.push(p);
+            }
+            pf.push(at);
+        }
+        posts.push(pf);
+    }
+    // the profile: the pipe's colours as a post shows them across (a straight cut through a
+    // vertical pipe, so true width), the commonest 4-pixel run along a post's middle rows,
+    // reversed: the original rail has the reddish edge on top, the dark one below
+    let mut rows: std::collections::HashMap<Vec<u8>, usize> = std::collections::HashMap::new();
+    for (frs, sps) in m.facings.iter().zip(&splits) {
+        for (fr, sp) in frs.iter().zip(sps) {
+            let (Some(fr), Some(sp)) = (fr, sp) else {
+                continue;
+            };
+            for b in &sp.post_boxes {
+                for y in b.y0 + 1..(b.foot.1 as usize).saturating_sub(4) {
+                    let row = &sp.posts[y * fr.width + b.x0..y * fr.width + b.x1];
+                    let run: Vec<u8> = row.iter().copied().filter(|&v| v != 0).collect();
+                    if run.len() == 4 {
+                        *rows.entry(run).or_default() += 1;
+                    }
+                }
+            }
+        }
+    }
+    let mut profile = rows
+        .into_iter()
+        .max_by_key(|(k, n)| (*n, k.clone()))
+        .map(|(k, _)| k)
+        .unwrap_or_else(|| vec![black; 4]);
+    profile.reverse();
+    let tube_px = profile.len() as f32;
+    RailType {
+        splits,
+        runs,
+        posts,
+        height,
+        offset,
+        profile,
+        tube_px,
+    }
 }

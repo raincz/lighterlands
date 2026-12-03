@@ -1,11 +1,14 @@
-//! Readers and decoders for the original Shadowlands (Teque/Domark, 1992) data.
+//! Readers and decoders for the original Shadowlands (Teque/Domark, 1992) and Shadoworlds
+//! (1993) data.
 //!
 //! This crate does no file-system I/O: everything works on byte slices, so it can be
 //! used from a native importer as well as from a browser (wasm) importer.
 //! Format documentation lives in `docs/` at the repository root.
 
 pub mod amiga;
+pub mod blk;
 pub mod bytekiller;
+pub mod cdimage;
 pub mod huf;
 pub mod ice;
 pub mod iso;
@@ -33,8 +36,18 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// Version of the baked asset format (`bake.json` → `format`). Bump whenever consumers need
 /// a re-bake. History: 2 = facing_map, flat wall-decal frames, full frame tables; 3 = footprint extents; 4 = stairs box faces;
 /// 5 = stairs as a wedge (ramp, doorway, side); 6 = fountain/altar floor and float parts;
-/// 7 = UI font; 8 = module class flags, objects' saved no-draw bit.
-pub const BAKE_FORMAT: u32 = 8;
+/// 7 = UI font; 8 = module class flags, objects' saved no-draw bit; 9 = `game` id,
+/// level count read from bake.json, bakes under `baked/<game>/<source>/`; 10 = objects'
+/// engine `archetype` and `mount`; 11 = railings (`rail` mount, `.rail`/`.post`/`.shadow`
+/// parts), 32-pixel frames in 16-wide modules; 12 = railings as pipe runs with a profile
+/// texture (`.rail`/`.shadow` images gone); 13 = railing knees: runs end at their posts, posts
+/// placed on the rail lines (`at`), the profile taken from the posts; 14 = furniture boxes
+/// (`box` mount, `.top`/`.sidez`/`.sidex`/`.above` parts); 15 = shadowless frames
+/// (Shadoworlds' chairs); 16 = box sides inset under the top (`inset`, table legs), shadows'
+/// soft edge; 17 = box sides split into slab (on the top's edge, `.slabz`/`.slabx`) and legs
+/// (inset), short dark bridges kept out of shadows; 18 = box top as a rectangle over the
+/// footprint, box fit with the legs' inset; 19 = box fit from the legs' feet, inset per axis.
+pub const BAKE_FORMAT: u32 = 19;
 
 pub(crate) fn be32(d: &[u8], off: usize) -> Result<u32> {
     d.get(off..off + 4)

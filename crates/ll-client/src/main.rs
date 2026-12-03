@@ -19,9 +19,11 @@
 //!
 //! Headless: `--shot out.png` renders one frame after `--ticks N` (no window needed).
 //!
-//! usage: ll-client [--data assets/baked/<src>] [--level N] [--focus X,Y] [--yaw DEG] [--zoom Z]
+//! usage: ll-client [--game shadowlands|shadoworlds] [--data assets/baked/<game>/<src>] [--level N] [--focus X,Y] [--yaw DEG] [--zoom Z]
 //!                  [--lit] [--nocut] [--show-hidden] [--ssaa 1-4] [--variant 0-3] [--floor-edges 0-2] [--ticks N]
 //!                  [--size WxH] [--shot out.png] [--hover X,Y] [--use X,Y] [--door-open T] [--no-debug]
+//!   --game G: play the bake of game G (sl/sw for short) found under assets/baked/G/;
+//!             default shadowlands. --data picks a bake directly; its bake.json names the game.
 //!   --hover X,Y (with --shot): highlight the object a cursor at that pixel would pick
 //!   --use X,Y: operate the object a cursor at that pixel would pick, before --ticks
 //!   --door-open T: show every door at open amount T (0–1), to inspect the door animation
@@ -31,7 +33,7 @@ mod render;
 mod ui;
 
 use anyhow::{Context, Result, bail};
-use ll_sim::{CELL, TICK_HZ, World, kind};
+use ll_sim::{Archetype, CELL, Game, TICK_HZ, World};
 use render::{Camera, Gpu, Renderer};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -60,7 +62,7 @@ struct Args {
 
 fn parse_args() -> Result<Args> {
     let mut a = Args {
-        data: PathBuf::from("assets/baked/dos-781cdbb1"),
+        data: PathBuf::new(),
         level: 0,
         focus: None,
         yaw: None,
@@ -79,11 +81,18 @@ fn parse_args() -> Result<Args> {
         size: (1280, 800),
         shot: None,
     };
+    let (mut game, mut data) = (Game::Shadowlands, None);
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
         let mut v = || it.next().with_context(|| format!("{k} needs a value"));
         match k.as_str() {
-            "--data" => a.data = PathBuf::from(v()?),
+            "--data" => data = Some(PathBuf::from(v()?)),
+            "--game" => {
+                let g = v()?;
+                game = Game::parse(&g).with_context(|| {
+                    format!("unknown game {g:?} (shadowlands/sl, shadoworlds/sw)")
+                })?;
+            }
             "--level" => a.level = v()?.parse::<usize>()?.saturating_sub(1),
             "--focus" => {
                 let s = v()?;
@@ -133,6 +142,14 @@ fn parse_args() -> Result<Args> {
             _ => bail!("unknown argument {k}"),
         }
     }
+    a.data = match data {
+        Some(d) => d,
+        None => {
+            let dir = ll_sim::find_bake(std::path::Path::new("assets/baked"), game)?;
+            eprintln!("{}: {}", game.title(), dir.display());
+            dir
+        }
+    };
     Ok(a)
 }
 
@@ -284,10 +301,10 @@ fn pick(world: &World, cam: &Camera, size: (u32, u32), cursor: (f32, f32)) -> Op
         // objects the original doesn't draw are pickable only while hidden things are shown
         let shown = !(o.hidden || o.invisible) || cam.show_hidden;
         if !shown
-            || !(kind::is_input(o.kind)
-                || kind::is_door(o.kind)
-                || kind::is_transport(o.kind)
-                || o.kind == kind::DESTROY
+            || !(o.arch.is_input()
+                || o.arch.is_door()
+                || o.arch.is_transport()
+                || o.arch == Archetype::Destroyable
                 || world.message(i).is_some())
         {
             continue;
@@ -517,7 +534,7 @@ impl App {
             self.reading = Some(i);
             return;
         }
-        if kind::is_transport(o.kind) {
+        if o.arch.is_transport() {
             if !take {
                 return;
             }
@@ -589,7 +606,8 @@ impl App {
 
     fn title(&self) -> String {
         format!(
-            "Lighterlands — level {}  focus ({:.1}, {:.1})  yaw {:.0}°  tick {}{}{}{}{}{}",
+            "Lighterlands: {} — level {}  focus ({:.1}, {:.1})  yaw {:.0}°  tick {}{}{}{}{}{}",
+            self.world.data.game.title(),
             self.world.level.index + 1,
             self.cam.focus.x,
             self.cam.focus.y,
@@ -701,7 +719,7 @@ impl ApplicationHandler for App {
                         .level
                         .objects
                         .get(i)
-                        .is_some_and(|o| kind::is_transport(o.kind));
+                        .is_some_and(|o| o.arch.is_transport());
                     self.activate(i, take);
                 }
             }

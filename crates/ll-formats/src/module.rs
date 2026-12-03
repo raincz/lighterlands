@@ -83,7 +83,6 @@ pub fn parse(d: &[u8]) -> Result<Module> {
     let end = (r.u16(0x08)? as usize).min(d.len());
     let hdr = r.u16(0x0a)? as usize;
     let width = if r.u16(0x22)? == 4 { 32 } else { 16 };
-    let row = width / 8 * 4;
     // Pixel bank per 8-way direction (record +0x08): header word +0x0E + 2·dir (`$D76E`).
     let mut banks = [0usize; 8];
     for (f, b) in banks.iter_mut().enumerate() {
@@ -119,7 +118,15 @@ pub fn parse(d: &[u8]) -> Result<Module> {
         let off = r.u16(entry)? as usize;
         let x_off = r.u16(entry + 2)? as i16;
         let y_off = r.u16(entry + 4)? as i16;
-        let height = r.u16(entry + 6)? as usize;
+        // A negative height marks a 32-pixel-wide frame in a 16-wide module (Shadoworlds:
+        // wide poses such as a raised gun).
+        let h = r.u16(entry + 6)? as i16;
+        let (width, height) = if h < 0 {
+            (32, (-(h as i32)) as usize)
+        } else {
+            (width, h as usize)
+        };
+        let row = width / 8 * 4;
         if off == 0xffff || height == 0 || height > 200 {
             return Ok(None);
         }

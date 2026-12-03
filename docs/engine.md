@@ -1,17 +1,23 @@
 # Engine (first milestone: debug world viewer)
 
 ```
-cargo run --release -p ll-import -- extract --out assets reference/amiga/*.adf reference/dos
-cargo run --release -p ll-import -- bake assets/dos-781cdbb1 --out assets/baked/dos-781cdbb1
-cargo run --release -p ll-client -- --level 3            # window
-cargo run --release -p ll-client -- --level 3 --focus 38,44 --lit --shot out.png   # headless PNG
+cargo import extract --out assets reference/amiga/*.adf reference/dos reference/shadoworlds/setup_shadoworlds_*.exe
+cargo import bake assets/dos-781cdbb1
+cargo import bake assets/sw-dos-5c7f8342
+cargo sl --level 3                                     # Shadowlands, window
+cargo sw --level 5                                     # Shadoworlds, window
+cargo sl --level 3 --focus 38,44 --lit --shot out.png  # headless PNG
 ```
-`--data` selects another baked source (default `assets/baked/dos-781cdbb1`). `--help` lists all options.
+- **Aliases** (`.cargo/config.toml`): `cargo sl` / `cargo sw` run the client with `--game shadowlands` / `--game shadoworlds`, and `cargo import` runs the importer.
+- **Choosing the game:** `--game G` (`sl`/`sw` for short; default Shadowlands) picks a bake under `assets/baked/G/`, preferring a DOS source.
+- **Choosing a bake:** `--data DIR` picks one directly. Its `bake.json` names the game, and the engine reads the game from there, never from the flag.
+- `--help` lists all options.
 
 The client checks `bake.json` → `format` against `BAKE_FORMAT` and refuses stale bakes with a "re-run `ll-import bake`" message. Re-bake after pulling changes to the importer.
 
 ## Crates
-- **`ll-sim`**: deterministic world simulation, built only from the baked format. Runs at a fixed tick (`TICK_HZ` = 12.5, not yet confirmed against the original).
+- **`ll-sim`**: deterministic world simulation, built only from the baked format.
+  - **Retail types:** the sim and the renderer branch only on an object's `Archetype` (door_swing, lever, teleporter, monster…) and `Mount` (wall, edge, floor, upright, wall_upright), which the importer's game profile assigns. The retail type id and name are kept for debugging only. Runs at a fixed tick (`TICK_HZ` = 12.5, not yet confirmed against the original).
   - Levels: tiles with wall faces and blocked edges.
   - Objects: hidden/shown state, on/off state, door edges.
   - The gate/event engine: `logic.rs`, a port of `$2D9C`/`$2B8C` including the bit-8 re-arm flag.
@@ -73,6 +79,49 @@ The client checks `bake.json` → `format` against `BAKE_FORMAT` and refuses sta
       - The far side of the ramp gets a one-sided stone-wall triangle, using the doorway wall's texture, wherever no real wall stands there.
     - **Cutaway:** when the stairs cell is in the cutaway (decided once per cell, on the CPU and in the shader alike), the textured pieces are dropped. The world mesh then shows an orange wireframe of the ramp's three rectangles (slope, back, base) over a black floor.
     - **Default view:** matches the original frame except for the straightened doorway/side edges, which are as soft as ordinary walls (about 30 of 911 pixels).
+  - **Railings** (Shadoworlds type 77, mount `rail`; bake format 12):
+    - **Kit:** a pipe rail in the air on posts, drawn per cell, with its shadow drawn on the floor.
+    - **Split:** each frame is split by `iso::split_rail`:
+      - **shadow:** the black pixels with nothing opaque beside them (the rail uses black only as a one-pixel outline);
+      - **posts:** column runs long enough to be a rail crossing a post, plus their outline and base plate;
+      - **rail:** the rest.
+    - **Measured per type:**
+      - the rail height: the median of the posts' foot-to-rail distance, 11 px;
+      - the shadow's screen offset from the rail, (2, 9) px;
+      - the pipe's **profile**: the 4 colours a post shows across its middle rows (a straight cut through an upright pipe, so its true width, 4 px). Reversed, it gives reddish on top, then light grey, white, and dark grey below, as the original rail is shaded. It is baked as a 1-texel-wide column per palette (`profile.pP.png`). The rail's own pixels aren't used: cut along the 2:1 line, they give a stretched, doubled sequence.
+    - **Runs:** `iso::rail_runs` lays the rail's pixels onto its plane and finds the centre lines along map x and map z. They are snapped to the type's common lines, so neighbouring pieces meet exactly.
+    - **Knees:** each post's foot is laid on the floor and moved onto the rail lines it stands under. A run ending near a post ends exactly at it; runs crossing a post (T-pieces) pass through.
+    - **Drawing:** the rail's image is not drawn at all; drawn through the projection, its 2:1 pixel steps broke up when rotated.
+      - **Pipes** (sprite mode 12): every run is a ribbon facing the camera, textured with the profile, so it looks round from any side. Its colours lie across it with the profile's first texel on the right of its direction. Both ends reach half a width further and are rounded, so pieces overlap smoothly.
+      - **Chains:** collinear runs of neighbouring pieces form a chain (`rail_layout` in render.rs). Each chain runs away from the knee at one end, so its colours match the post there exactly. At the knee at its other end, the colours meet the post mirrored: the reddish and dark edges swap sides, while the white line, near the middle, carries on.
+      - **Knees (mitres):** at a post, the pipes meeting there are mitred: the post and every run ending at or passing through it. Each fragment belongs to the pipe whose direction from the knee is nearest on screen, so the seams are the half-angle lines, from any view. Within half an original pixel of a seam, both pipes draw the same average of their two colours, so the seam is a soft 1-pixel blend whichever pipe wins the depth test. Corners and T-pieces (three or four pipes) work the same way.
+      - **Shadows** (mode 13): a black strip on the floor along each run, 1/8 cell wide (the drawn shadow's two rows). It is moved by the fixed light offset that the drawn shadow's screen offset implies.
+      - **Posts:**
+        - Each post is a pipe too: upright, from just above its base plate to the rail's height, at its place on the rail line, mitred with the rail at the knee.
+        - Its colours run dark grey, white, light grey, reddish from left to right, as the post's pixels are.
+        - Only the base plate stays the original image (3 px up; below the foot it lies on the floor).
+    - **At the default view** it closely matches the original railing.
+  - **Furniture boxes** (mount `box`, per frame from the game profile; bake format 19): desks, beds and the filing cabinet in Shadoworlds; the wooden table in Shadowlands (`ttable` frame 0, 1.38 × 0.63 cells, 12 px high).
+    - **Fit** (`iso::box_fit`): an axis-aligned box from the frame's silhouette (without its shadow) and its feet.
+      - The leftmost and rightmost columns give the left and right top corners: the footprint's size and proportions.
+      - **Legs** (the lowest pixels near the far left and right lie inside the outermost columns): they are the feet of the back-left and right legs, at diagonally opposite corners. Their floor points give the centre, and where they stand inside the footprint gives the legs' inset under the top, per axis. The Shadowlands table: 1.38 × 0.63 cells, 12.5 px high, legs in by 0.03 (x) and 0.09 (z).
+      - **A solid box** (the outermost columns reach the floor): its art flattens the bottom corners, so the lowest row, the front corner on the floor, places it.
+      - With the centre on the floor known, the top corners give the top's height.
+      - Earlier versions placed tables from their lowest pixel taken as the box's front corner. It is the front leg's foot, standing in under the top, so the top sat towards the original viewer and slid off its rear legs when turned a quarter; a single inset for both axes still left it a little forward along z.
+    - **Pixels** (`iso::box_pixels`): each pixel's view ray is cast at the box. It is either the top, the side along map z (at −x, drawn `\`), the side along map x (at +z, drawn `/`), or above the box (something standing on it).
+    - **Shadow** (`iso::outer_shadow`): black with nothing of the object beside it *and connected to the outside of the image*, except short dark gaps with the object right above and below (a stool's leg under its seat, drawn in black), plus its soft edge: Shadowlands draws its shadows' border in a near-black teal, so near-black colours touching the shadow join it (and don't count as the object beside a black pixel). Enclosed black is part of the object (the cabinet's handle groove, the monitor's screen). Shadow on the top face (the monitor's) is filled from the nearest top pixel. Shadow on the floor or seen through the sides is dropped, so the floor shows under a desk.
+    - **Drawing:**
+      - the top is a rectangle over the footprint at its height (sprite mode 15), textured by `iso::box_top_rect`: 32 texels per cell, each coloured from the pixel where that point of the top shows at the original view, or from the nearest top pixel where that one isn't the top (the outline at the silhouette, under the monitor). Drawn as the frame's pixels on a plane, its pixel-stepped edges left see-through gaps or overhung the sides as it turned;
+      - the two shown sides are straightened onto their planes (modes 4 and 5). The legs' planes stand in from the top's edge by the fit's per-axis **inset** (table tops overhang their legs); on the top's edge, the legs landed off their corners, and with the copies a corner got two legs.
+      - **Slab and legs** (`iso::box_sides`): each shown side is split. Its top rows, filled across most of the face, are the top's thickness (slab, apron) and go on the top's edge plane; the rest (legs, rails) goes on the inset plane. With the whole side inset, the top's rim had no thickness and showed jagged holes.
+      - **One leg per corner:** the copies on the opposite planes leave out the leg at their first end, since the other shown side already draws that corner's leg. Otherwise each hidden corner got two legs a pixel or two apart, visible even at the original view through the open underside. The side along map z also gives up its columns at the front corner below the slab: that leg belongs to the side along map x.
+      - Single-pixel holes in the slab rows (where the shadow removal took the apron's dithered dark pixels) are filled from the left.
+      - **Open:** legs are flat images on the side planes, so seen nearly edge-on (e.g. 120° from the original view) they thin to slivers. Upright cards at the corners, like the railing posts, would keep their width.
+      - the two the original never shows are copies over the same span on the opposite planes. Seen from outside they are mirrored, which is how a symmetric piece of furniture looks.
+      - What stands on top (the monitor; fewer than 8 stray pixels count as top) is a flat picture standing where its base meets the top, facing the original view (sprite mode 14, an upright card whose right vector is fixed to the original view's). It is exact at the original view and foreshortens as the view turns, like a flat object. Its lowest part, drawn over the top face, is painted on the top. A billboard turning with the camera made the monitor look like it came apart; painting it all on the top put its upper part past the desk's back edge, where a neighbouring desk covered it.
+      - A box reaching past a wall of its cell (by its fit) is moved back inside, whole.
+    - At the original view it matches the sprite, except that the drawn shadow is gone.
+  - **Shadowless frames** (per frame from the game profile): baked without their drawn shadow (`iso::outer_shadow`), otherwise ordinary cards. Shadoworlds' chairs and Shadowlands' three-legged stool (`tcolumn` frame 4), which turn well as cards.
   - **Imposters** for everything else (monsters, items): upright cylindrical billboards.
     - **Below the ground line:** the part of the image below an object's ground point (its front base) lies flat on the floor towards the camera, by the inverse of the original projection. The default view is unchanged, and walls hide it like anything on the floor. Sprites crossing the ground line are drawn as two instances so each stays planar. Floors still never write depth, as in the original.
     - **Wall clipping:** a card is wider than most objects' footprints, so near a wall it would poke through to the other side. Cards are clipped at the walls and closed doors of their own cell, except where the cutaway removes that wall (there the original shows the whole object).
@@ -129,7 +178,13 @@ Debug mode (`F1` toggles; on by default, `--no-debug` starts without it). Everyt
   - monsters roam 2000 ticks on every level without crossing a wall
   - a lever drives its gate and target (a timed door that opens and closes again)
   - all 13 populated levels are reachable from level 1 through transports, and every destination lands inside its level
+  - Shadoworlds (`tests/shadoworlds.rs`, skipped without a bake):
+    - every level loads and runs;
+    - monsters stay inside walls;
+    - every transport lands inside its level, and all 12 populated levels are reachable from level 1;
+    - a lever drives its gate.
 - Screenshots: level 3 at the original angle, rotated 15°/70°, lit; level 1 in all 4 tile variants.
+- The switch from retail type ids to archetypes (bake format 10) left 29 screenshots pixel-identical: every level, plus rotated, lit, hidden-shown, mid-door and no-cutaway views.
 
 ## Known gaps (next steps)
 - Light occlusion by walls (shadows), and tuning of torch radii and falloff.
@@ -139,3 +194,4 @@ Debug mode (`F1` toggles; on by default, `--no-debug` starts without it). Everyt
 - The original tick rate.
 - Pre-drawn 3D objects other than stairs (tables, columns, fountains, …) are still one fixed view.
 - Facing for single-image objects is fixed (expected).
+- Shadoworlds: see shadoworlds.md for what is not mapped yet (UI font, the new types, light sources).

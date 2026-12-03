@@ -44,6 +44,20 @@ pub enum Variant {
     Floor,
     /// a floating object drawn upright (the altar's fire bowl)
     Float,
+    /// a railing's posts; the pipe's cross-section (per type, keyed facing 0 frame 0)
+    Post,
+    Profile,
+    /// a furniture box: top face, the sides along map z and x, what stands on it
+    BoxTop,
+    BoxSideZ,
+    BoxSideX,
+    /// the sides' slabs (the top's thickness, on the top's edge)
+    BoxSlabZ,
+    BoxSlabX,
+    /// the sides' legs for the copies on the opposite planes (one leg per corner)
+    BoxSideZCopy,
+    BoxSideXCopy,
+    BoxAbove,
 }
 
 pub struct LevelImages {
@@ -114,6 +128,32 @@ pub fn load_level(dir: &Path, data: &GameData, level: usize, variant: u32) -> Re
                         }
                     }
                 }
+                if let Some(bx) = &fr.boxed {
+                    let mut parts = vec![
+                        ("top", Variant::BoxTop),
+                        ("sidez", Variant::BoxSideZ),
+                        ("sidex", Variant::BoxSideX),
+                        ("slabz", Variant::BoxSlabZ),
+                        ("slabx", Variant::BoxSlabX),
+                        ("sidezc", Variant::BoxSideZCopy),
+                        ("sidexc", Variant::BoxSideXCopy),
+                    ];
+                    if bx.above.is_some() {
+                        parts.push(("above", Variant::BoxAbove));
+                    }
+                    for (tag, v) in parts {
+                        let p = dir.join(format!("sprites/{name}/{f}_{i:02}.{tag}.p{pal}.png"));
+                        if let Ok(img) = load_png(&p) {
+                            imgs.push(((name.clone(), f, i, v), img));
+                        }
+                    }
+                }
+                if fr.rail.is_some() {
+                    let p = dir.join(format!("sprites/{name}/{f}_{i:02}.post.p{pal}.png"));
+                    if let Ok(img) = load_png(&p) {
+                        imgs.push(((name.clone(), f, i, Variant::Post), img));
+                    }
+                }
                 if fr.flat.is_some() {
                     let p = dir.join(format!("sprites/{name}/{f}_{i:02}.flat.p{pal}.png"));
                     if let Ok(img) = load_png(&p) {
@@ -121,6 +161,20 @@ pub fn load_level(dir: &Path, data: &GameData, level: usize, variant: u32) -> Re
                     }
                 }
             }
+        }
+    }
+    for (name, st) in &data.sprites {
+        let has_rail = st.as_ref().is_some_and(|st| {
+            st.facings
+                .iter()
+                .flatten()
+                .flatten()
+                .any(|fr| fr.rail.is_some())
+        });
+        if has_rail
+            && let Ok(img) = load_png(&dir.join(format!("sprites/{name}/profile.p{pal}.png")))
+        {
+            imgs.push(((name.clone(), 0, 0, Variant::Profile), img));
         }
     }
     imgs.sort_by(|a, b| b.1.h.cmp(&a.1.h).then(a.0.cmp(&b.0)));

@@ -1,13 +1,14 @@
 //! Loading the baked asset format (`ll-import bake` output). This is the only place the
 //! simulation touches files.
 
+use crate::{Archetype, Game, Mount};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Minimum bake format this build reads (must match `ll_formats::BAKE_FORMAT`).
-pub const BAKE_FORMAT: u32 = 8;
+pub const BAKE_FORMAT: u32 = 19;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct LevelFile {
@@ -23,9 +24,13 @@ pub struct LevelFile {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ObjectFile {
+    /// Retail type name and id: provenance for debugging, never branched on by the engine.
     #[serde(rename = "type")]
     pub type_name: String,
     pub kind: u16,
+    pub archetype: Archetype,
+    #[serde(default)]
+    pub mount: Mount,
     pub inactive: bool,
     pub x: f32,
     pub y: f32,
@@ -84,6 +89,53 @@ pub struct FrameInfo {
     /// floor point this far from the object's position, in cells.
     #[serde(rename = "float")]
     pub float_part: Option<FloatPart>,
+    /// A railing frame: the rail as runs of pipe, the posts baked as a `.post` image.
+    pub rail: Option<RailPart>,
+    /// Furniture as a box, baked as `.top`, `.sidez`, `.sidex` (and `.above`) images.
+    #[serde(rename = "box")]
+    pub boxed: Option<BoxPart>,
+}
+
+/// A frame rebuilt as a box (`ll_formats::iso::box_fit`): in cells from the object; heights
+/// in original pixels. The top face is the `.top` image, a rectangle over the footprint
+/// (`ll_formats::iso::TOP_TEXELS` texels per cell, row 0 at the +z edge), `height_px` up; the sides are straightened images `rows` high, whose columns are the
+/// frame's; `.above` (if `above`: the floor point under its base) is what stands on the top,
+/// drawn as a flat picture facing the original view.
+#[derive(Debug, Clone, Deserialize)]
+pub struct BoxPart {
+    pub centre: [f32; 2],
+    pub half: [f32; 2],
+    pub height_px: f32,
+    /// How far the sides (legs) stand in from the top's edge along x and z, in cells.
+    #[serde(default)]
+    pub inset: [f32; 2],
+    pub rows: u32,
+    pub above: Option<[f32; 2]>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RailPart {
+    /// The rail's height above the floor, in original screen pixels.
+    pub height_px: f32,
+    /// The shadow's screen offset from the rail (x right, y down), in pixels.
+    pub shadow: [f32; 2],
+    /// The pipe's width on screen, px (its cross-section is the type's `profile.pP.png`).
+    pub tube_px: f32,
+    /// The rail's centre lines in its plane: (x0, z0, x1, z1), cells from the object.
+    pub runs: Vec<[f32; 4]>,
+    pub posts: Vec<RailPost>,
+}
+
+/// A post's pixel box in the frame (columns x0..x1, rows y0..y1), its foot point in frame
+/// pixels, and its place on the floor (x, z cells from the object, on the rail lines).
+#[derive(Debug, Clone, Deserialize)]
+pub struct RailPost {
+    pub x0: u32,
+    pub x1: u32,
+    pub y0: u32,
+    pub y1: u32,
+    pub foot: [f32; 2],
+    pub at: [f32; 2],
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -153,6 +205,7 @@ pub struct SpriteType {
 
 /// Everything the simulation needs from one baked source.
 pub struct GameData {
+    pub game: Game,
     pub levels: Vec<LevelFile>,
     /// Per level (13 lists; level 14 has none).
     pub objects: Vec<Vec<ObjectFile>>,
@@ -177,10 +230,14 @@ impl GameData {
                 dir.display()
             );
         }
+        let game_id = bake.get("game").and_then(|v| v.as_str()).unwrap_or("");
+        let game = Game::parse(game_id)
+            .with_context(|| format!("{}: unknown game {game_id:?}", dir.display()))?;
+        let n_levels = bake.get("levels").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
         let mut levels = Vec::new();
         let mut objects = Vec::new();
         let mut logic = Vec::new();
-        for n in 1..=14 {
+        for n in 1..=n_levels {
             levels.push(json(&dir.join(format!("levels/{n:02}.json")))?);
             let op = dir.join(format!("objects/{n:02}.json"));
             objects.push(if op.exists() { json(&op)? } else { vec![] });
@@ -194,6 +251,7 @@ impl GameData {
             .filter_map(|(k, v)| Some((k.parse().ok()?, v)))
             .collect();
         Ok(GameData {
+            game,
             levels,
             objects,
             logic,
@@ -201,4 +259,31 @@ impl GameData {
             text,
         })
     }
+}
+
+/// Picks a bake of `game` under `root` (normally `assets/baked`): `root/<game>/<source>/`.
+/// With several sources, a DOS one is preferred (the reference port), then the first by name.
+pub fn find_bake(root: &Path, game: Game) -> Result<PathBuf> {
+    let dir = root.join(game.id());
+    let mut found: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .with_context(|| {
+            format!(
+                "{}: no {} bakes; run `ll-import extract` and `ll-import bake` first",
+                dir.display(),
+                game.title()
+            )
+        })?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.join("bake.json").is_file())
+        .collect();
+    found.sort();
+    let pick = found
+        .iter()
+        .find(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("dos-"))
+        })
+        .or(found.first())
+        .with_context(|| format!("{}: no bake.json in any subdirectory", dir.display()))?;
+    Ok(pick.clone())
 }

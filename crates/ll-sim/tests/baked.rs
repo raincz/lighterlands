@@ -1,11 +1,12 @@
 //! Runs the simulation over the baked assets (skipped when `assets/baked` is absent).
 
-use ll_sim::{CELL, World, data::GameData, kind};
+use ll_sim::{Archetype, CELL, World, data::GameData};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 fn data() -> Option<Arc<GameData>> {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/baked/dos-781cdbb1");
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets/baked/shadowlands/dos-781cdbb1");
     if !p.exists() {
         eprintln!("skipping: no baked assets");
         return None;
@@ -65,7 +66,7 @@ fn lever_drives_its_gates() {
             .level
             .objects
             .iter()
-            .position(|o| o.kind == kind::LEVER && !o.outputs.is_empty());
+            .position(|o| o.arch == Archetype::Lever && !o.outputs.is_empty());
         let Some(li) = lever else { continue };
         let gi = w.level.objects[li].outputs[0];
         let Some(t) = w.level.gates[gi].def.target else {
@@ -96,12 +97,7 @@ fn world_is_traversable_end_to_end() {
     let mut edges = vec![std::collections::BTreeSet::new(); 14];
     for (level, edge_set) in edges.iter_mut().enumerate().take(13) {
         let w = World::new(d.clone(), level);
-        for o in w
-            .level
-            .objects
-            .iter()
-            .filter(|o| kind::is_transport(o.kind))
-        {
+        for o in w.level.objects.iter().filter(|o| o.arch.is_transport()) {
             let (l, x, y) = o.destination().expect("transport without destination");
             let dest = World::new(d.clone(), l);
             assert!(
@@ -169,9 +165,12 @@ fn doors_animate_open_and_closed() {
         let mut w = World::new(d.clone(), level);
         for i in 0..w.level.objects.len() {
             let o = &w.level.objects[i];
-            let k = o.kind;
+            let k = o.arch;
             if o.hidden
-                || !matches!(k, kind::SDOOR | kind::SDOOR1 | kind::NSDOOR)
+                || !matches!(
+                    k,
+                    Archetype::DoorSlide | Archetype::DoorSlidePair | Archetype::DoorLift
+                )
                 || o.frame & 3 != 0
                 || !seen.insert(k)
             {
@@ -193,13 +192,13 @@ fn doors_animate_open_and_closed() {
             assert!(blocked(&w), "{} starts closed and blocking", o.type_name);
             let start = (o.x, o.y);
             assert!(w.debug_use(i));
-            if k == kind::NSDOOR {
+            if k == Archetype::DoorLift {
                 assert_eq!(frames(&mut w, 4), [1, 2, 3, 3]);
             } else {
                 assert_eq!(frames(&mut w, 3), [1, 2, 2]);
                 let o = &w.level.objects[i];
                 // slid towards the end of its edge
-                let moved = if k == kind::SDOOR {
+                let moved = if k == Archetype::DoorSlide {
                     o.y - start.1
                 } else {
                     o.x - start.0
@@ -208,7 +207,7 @@ fn doors_animate_open_and_closed() {
             }
             assert!(w.level.objects[i].on && !blocked(&w));
             assert!(w.debug_use(i));
-            let back = if k == kind::NSDOOR {
+            let back = if k == Archetype::DoorLift {
                 frames(&mut w, 4)
             } else {
                 frames(&mut w, 3)
@@ -235,7 +234,7 @@ fn destroyable_walls_open() {
     for level in 0..13 {
         let mut w = World::new(d.clone(), level);
         let ids: Vec<usize> = (0..w.level.objects.len())
-            .filter(|&i| w.level.objects[i].kind == kind::DESTROY)
+            .filter(|&i| w.level.objects[i].arch == Archetype::Destroyable)
             .collect();
         for i in ids {
             let o = &w.level.objects[i];
@@ -368,7 +367,7 @@ fn teleporters_animate() {
     let Some(d) = data() else { return };
     let mut w = World::new(d, 10);
     let i = w.level.objects.iter().position(|o| o.id == 11825).unwrap();
-    assert_eq!(w.level.objects[i].kind, kind::TELE);
+    assert_eq!(w.level.objects[i].arch, Archetype::Teleporter);
     let frames: Vec<u16> = (0..5)
         .map(|_| {
             w.step();
@@ -386,14 +385,14 @@ fn levers_bricks_swinging_doors_animate() {
     let Some(d) = data() else { return };
     // level 2: a lever, a brick, a closed swinging door in a west edge (frame 0), a plate
     let mut w = World::new(d, 1);
-    let first = |w: &World, k: u16| {
+    let first = |w: &World, k: Archetype| {
         w.level
             .objects
             .iter()
-            .position(|o| o.kind == k && !o.hidden && o.frame & 3 == 0)
+            .position(|o| o.arch == k && !o.hidden && o.frame & 3 == 0)
             .unwrap()
     };
-    for k in [kind::LEVER, kind::BRICK] {
+    for k in [Archetype::Lever, Archetype::Brick] {
         let i = first(&w, k);
         assert!(w.debug_use(i));
         w.step();
@@ -403,7 +402,7 @@ fn levers_bricks_swinging_doors_animate() {
         assert_eq!(w.level.objects[i].frame & 3, 2);
         assert!(w.level.objects[i].on, "on when it arrives");
     }
-    let door = first(&w, kind::DOOR);
+    let door = first(&w, Archetype::DoorSwing);
     let (cx, cy, west) = w.level.objects[door].door_edge.unwrap();
     assert!(west, "a frame-0 door stands in a west edge");
     let north_wall = w.level.tile(cx, cy).unwrap().north.is_some();
@@ -419,7 +418,7 @@ fn levers_bricks_swinging_doors_animate() {
     let t = w.level.tile(cx, cy).unwrap();
     assert_eq!(w.level.objects[door].frame & 3, 0);
     assert!(!w.level.objects[door].on && t.block_west && t.block_north == north_wall);
-    let plate = first(&w, kind::FSWITCH);
+    let plate = first(&w, Archetype::FloorSwitch);
     assert!(w.debug_use(plate));
     w.step();
     assert_eq!(w.level.objects[plate].frame & 1, 1, "pressed plate image");

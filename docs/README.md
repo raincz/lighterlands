@@ -1,6 +1,6 @@
 # Lighterlands documentation
 
-Reverse-engineering notes for Shadowlands (Teque London / Domark, 1992), and design notes for the reimplementation.
+Reverse-engineering notes for Shadowlands (Teque London / Domark, 1992) and its sequel Shadoworlds (1993), and design notes for the reimplementation.
 
 - [design.md](design.md): **principles, architecture direction (game-agnostic engine, per-game importer), goals**
 - [engine.md](engine.md): **how to run the debug viewer**, simulation and renderer design, known gaps
@@ -12,6 +12,7 @@ Reverse-engineering notes for Shadowlands (Teque London / Domark, 1992), and des
 - [monsters.md](monsters.md): monster record fields, shared AI, combat formulas, animation script bytecode
 - [logic.md](logic.md): puzzle gates (`express.pak`), event queue, actions, per-type parameters
 - [importer.md](importer.md): asset pipeline and `ll-import` output format
+- [shadoworlds.md](shadoworlds.md): the sequel: media, `.BLK` archives, which entry is which Shadowlands file, type table, open questions
 
 ## Format status
 

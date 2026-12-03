@@ -4,8 +4,9 @@ Lighterlands never ships original game data. The user points the importer at the
 
 ```
 original media ──(stage 1: extract)──▶ assets/<source>/…  + manifest.json
-                ──(stage 2: bake)─────▶ assets/baked/<source>/… (RGBA PNG, JSON)
+                ──(stage 2: bake)─────▶ assets/baked/<game>/<source>/… (RGBA PNG, JSON)
 ```
+`<game>` is `shadowlands` or `shadoworlds`. Both games run in the same engine; everything that tells them apart stays in the importer (see design.md).
 
 ## Crates
 - `crates/ll-formats`: pure decoding library working on byte slices, with no filesystem access. It is meant to compile for wasm too, so a web build can import the user's files in the browser.
@@ -13,20 +14,27 @@ original media ──(stage 1: extract)──▶ assets/<source>/…  + manifest
   - `bytekiller`
   - `amiga`: DOS2 data disk, program-disk loader map
   - `st`: palettes, interleaved planes
+  - `cdimage`: ISO 9660 in a raw (2,352-byte) or cooked (2,048-byte) CD image
+  - `blk`: Shadoworlds `.BLK` archives
 - `crates/ll-import`: CLI.
+  - `gog.rs`: GOG offline installers, read in process (Inno Setup through `innospect`, then GOG's hashed, split, zlib file parts with their MD5 checks). No `innoextract` needed.
+  - `games/`: one profile per game. A profile gathers the raw pieces from a stage-1 source and maps each retail type to an engine archetype, mount and record layout. `bake.rs` is shared.
 
 ```
-cargo run --release -p ll-import -- extract --out assets reference/amiga/*.adf reference/dos
-cargo run --release -p ll-import -- bake assets/dos-781cdbb1 --out assets/baked/dos-781cdbb1
+cargo import extract --out assets reference/amiga/*.adf reference/dos reference/shadoworlds/setup_shadoworlds_*.exe
+cargo import bake assets/dos-781cdbb1          # → assets/baked/shadowlands/dos-781cdbb1
+cargo import bake assets/sw-dos-5c7f8342       # → assets/baked/shadoworlds/sw-dos-5c7f8342
 ```
+(`cargo import` is an alias for `cargo run --release -p ll-import --`; see `.cargo/config.toml`.) `bake --out DIR` overrides the default output, `<source>/../baked/<game>/<source>`.
 
 ## Stage 1 output (`assets/`, format 1)
 - One directory per **source**. A source id is derived from content, so two dumps of the same release land in the same id and duplicates are reported:
   - `amiga-prog-<sha8 of main program>`: `title.bin`, `main.bin`
   - `amiga-data-<sha8 of file table + live contents>`: the 85 DOS2 files
   - `dos-<sha8 of MAIN.EXE>`: the whole install tree, upper-case paths
+  - `sw-dos-<sha8 of SW.EXE>` (Shadoworlds): `SW.EXE` and every non-empty `.BLK` entry as `<archive>/NN.bin` (`G.BLK` entry 14 → `G/14.bin`). Accepted inputs are the GOG installer, its CD image (`.img`/`.iso`/`.bin`) or a directory holding `SW.EXE` and the archives.
 - Files are written **decompressed** when the codec is known: `pack-ice`, `bytekiller`, otherwise `raw`.
-- `manifest.json` records, per source: input path and SHA-256, and per file: codec, stored and unpacked size, SHA-256.
+- `manifest.json` records, per source: game, input path and SHA-256, and per file: codec, stored and unpacked size, SHA-256. Each extract merges into an existing manifest; a source extracted again replaces its entry.
 
 Current sources from `reference/`:
 
@@ -38,8 +46,9 @@ Current sources from `reference/`:
 | `amiga-data-47589f96` | SKR data disk |
 | `amiga-data-92d93cce` | VF data disk |
 | `dos-781cdbb1` | DOS |
+| `sw-dos-5c7f8342` | Shadoworlds, DOS CD (GOG) |
 
-## Stage 2 output (`assets/baked/<source>/`, format 1)
+## Stage 2 output (`assets/baked/<game>/<source>/`, format 19)
 Bake works on any source that has the data files: the DOS install, or an Amiga data disk. The Amiga program disk is not needed.
 
 | Path | Content |
@@ -51,12 +60,14 @@ Bake works on any source that has the data files: the DOS install, or an Amiga d
 | `sprites/<type>/F_NN.flat.pP.png` | wall-type frames straightened (column shift undoing the 2:1 slant) |
 | `sprites/tstairs/F_NN.{ramp,entry,side}.pP.png` | tall stairs split into a 3D wedge: the ramp (original projection, masked), the doorway and the side triangle (straightened) |
 | `sprites/{fountain,altar}/F_NN.floor.pP.png`, `sprites/altar/F_NN.float.pP.png` | the part of the frame lying on the floor (fountain basin, altar shadow) and the floating fire bowl |
+| `sprites/<type>/F_NN.post.pP.png`, `profile.pP.png` | railings (mount `rail`): the posts, and the pipe's cross-section (1 texel wide); `sprites.json` frames carry `rail` {`height_px`, `shadow` offset, `tube_px`, `runs` (pipe centre lines), `posts` boxes with foot points and `at`, their place on the rail lines} |
+| `sprites/<type>/F_NN.{top,slabz,slabx,sidez,sidex,sidezc,sidexc,above}.pP.png` | furniture boxes (mount `box`): the top face as a rectangle over the footprint (32 texels per cell, row 0 at the +z edge); per side, straightened (`rows` high), its slab, its legs, and its legs for the copy on the opposite plane; what stands on top; `sprites.json` frames carry `box` {`centre`, `half`, `height_px`, `inset` (x, z: legs under the top's overhang), `rows`, `above` (its base point)}. Frames the profile marks shadowless are baked without their drawn shadow |
 | `ui/font.png` | the 8×8 UI font, glyphs '!'..'z' in a row, white on transparent (from DOS `MAIN.EXE` or the Amiga main program, also found in a sibling `amiga-prog-*` directory) |
 | `sprites.json` | per type: `facing_map` (direction → image set), per image set and frame `x_off`, `y_off`, `w`, `h` (null = no image), `flat` {edge, h, top_px} for straightened frames, `scripts` for monsters |
-| `objects/NN.json` | 13 object lists: type name/id, inactive, x/y (cells, fractional), frame, rotated, on, flags, id, contents, `outputs` (gate indices), `params` (type-specific), plus `raw` hex |
+| `objects/NN.json` | per-level object lists: `archetype` and `mount` (what the object is to the engine, from the game profile; see design.md), retail type name/id (provenance only), inactive, x/y (cells, fractional), frame, rotated, on, flags, id, contents, `outputs` (gate indices), `params` (type-specific), plus `raw` hex |
 | `logic/NN.json` | puzzle gates: inputs (object index, id, reset delay), all/any, revert, target (object index, id), action, delays |
 | `text.json` | 94 in-game messages by id, as lists of lines |
-| `bake.json` | summary and provenance |
+| `bake.json` | `format`, `game`, importer version, source, counts (`levels` is the number of `levels/NN.json`) |
 
 Known gaps:
 - Which light variant the original draws when is not known yet, so all are baked.

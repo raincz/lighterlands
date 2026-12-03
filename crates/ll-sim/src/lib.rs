@@ -11,6 +11,7 @@ pub mod logic;
 pub mod monster;
 pub mod world;
 
+pub use data::find_bake;
 pub use world::{Object, Tile, World};
 
 /// Simulation ticks per second. The original's game-tick rate is not established yet
@@ -20,45 +21,137 @@ pub const TICK_HZ: f32 = 12.5;
 /// One map cell in position units.
 pub const CELL: i32 = 256;
 
-/// Type ids (index into the engine's type table).
-pub mod kind {
-    pub const TORCH: u16 = 1;
-    pub const DOOR: u16 = 3;
-    pub const STAIRS: u16 = 5;
-    pub const LEVER: u16 = 6;
-    pub const BRICK: u16 = 8;
-    pub const LOCK: u16 = 9;
-    pub const EXIT: u16 = 13;
-    pub const LSWITCH: u16 = 18;
-    pub const FSWITCH: u16 = 19;
-    pub const TELE: u16 = 20;
-    pub const SLOT: u16 = 21;
-    pub const PIT: u16 = 23;
-    pub const SDOOR: u16 = 24;
-    pub const SDOOR1: u16 = 25;
-    pub const NSDOOR: u16 = 26;
-    pub const FOUNTAIN: u16 = 38;
-    pub const ALTAR: u16 = 41;
-    pub const DESTROY: u16 = 39;
+/// Which retail game a bake came from (`bake.json` → `game`). The engine reads it to pick
+/// per-game rules; data differences are the importer's business.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Game {
+    Shadowlands,
+    Shadoworlds,
+}
 
-    pub fn is_monster(k: u16) -> bool {
-        (31..=37).contains(&k) || (56..=61).contains(&k)
+impl Game {
+    pub const ALL: [Game; 2] = [Game::Shadowlands, Game::Shadoworlds];
+
+    /// The id used in `bake.json`, directory names and `--game`.
+    pub fn id(self) -> &'static str {
+        match self {
+            Game::Shadowlands => "shadowlands",
+            Game::Shadoworlds => "shadoworlds",
+        }
     }
-    pub fn is_door(k: u16) -> bool {
-        matches!(k, DOOR | SDOOR | SDOOR1 | NSDOOR)
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Game::Shadowlands => "Shadowlands",
+            Game::Shadoworlds => "Shadoworlds",
+        }
     }
-    /// Types that feed gates.
-    pub fn is_input(k: u16) -> bool {
-        matches!(k, LEVER | BRICK | LOCK | LSWITCH | FSWITCH | SLOT)
+
+    /// Accepts the id or a short alias (`sl`, `sw`).
+    pub fn parse(s: &str) -> Option<Game> {
+        match s.to_ascii_lowercase().as_str() {
+            "shadowlands" | "sl" => Some(Game::Shadowlands),
+            "shadoworlds" | "sw" => Some(Game::Shadoworlds),
+            _ => None,
+        }
     }
-    /// Types the original never draws: their module init sets state +0x14 bit 3 (destroy,
-    /// texit). Their images are level-editor markers.
-    pub fn never_drawn(k: u16) -> bool {
-        matches!(k, DESTROY | EXIT)
+}
+
+/// What an object is to the engine, independent of the retail type it came from. The importer
+/// assigns one to every object (`objects/NN.json` → `archetype`); the simulation and renderer
+/// branch only on these, never on retail type ids.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Archetype {
+    /// Wall torch: emits light while lit.
+    Torch,
+    /// Door swinging 90° on the hinge at its cell's corner (frames: closed at 0 or 2).
+    DoorSwing,
+    /// Door sliding sideways along its edge.
+    DoorSlide,
+    /// One wing of a double sliding door, one wing per cell, standing 1/16 inside its cell.
+    DoorSlidePair,
+    /// Door lifting into the lintel (portcullis).
+    DoorLift,
+    /// Stairs: tall ones are a 3D wedge (up), low ones lie on the floor (down).
+    Stairs,
+    /// Wall lever: toggles its gates.
+    Lever,
+    /// Wall brick: a lever drawn to blend into the wall (secret switch).
+    Brick,
+    /// Lock: opens with a key.
+    Lock,
+    /// Sign: shows its message when read.
+    Sign,
+    /// Exit marker on the floor: transports, never drawn.
+    Exit,
+    /// Wall switch.
+    WallSwitch,
+    /// Pressure plate: pressed by a weight range.
+    FloorSwitch,
+    Teleporter,
+    /// Coin slot: takes coins.
+    Slot,
+    Pit,
+    Fountain,
+    Altar,
+    /// Destroyable wall: removes its wall edge when triggered, never drawn.
+    Destroyable,
+    Monster,
+    /// Anything without engine behaviour yet (items, furniture, decoration).
+    #[serde(other)]
+    Prop,
+}
+
+impl Archetype {
+    pub fn is_monster(self) -> bool {
+        self == Archetype::Monster
     }
-    pub fn is_transport(k: u16) -> bool {
-        matches!(k, STAIRS | EXIT | TELE | PIT)
+    pub fn is_door(self) -> bool {
+        use Archetype::*;
+        matches!(self, DoorSwing | DoorSlide | DoorSlidePair | DoorLift)
     }
+    /// Sliding doors: rest at frame 2 when open (slid into the wall).
+    pub fn is_sliding_door(self) -> bool {
+        matches!(self, Archetype::DoorSlide | Archetype::DoorSlidePair)
+    }
+    /// Objects that feed gates.
+    pub fn is_input(self) -> bool {
+        use Archetype::*;
+        matches!(self, Lever | Brick | Lock | WallSwitch | FloorSwitch | Slot)
+    }
+    /// Objects the original never draws (their images are level-editor markers).
+    pub fn never_drawn(self) -> bool {
+        matches!(self, Archetype::Destroyable | Archetype::Exit)
+    }
+    pub fn is_transport(self) -> bool {
+        use Archetype::*;
+        matches!(self, Stairs | Exit | Teleporter | Pit)
+    }
+}
+
+/// How an object is attached to the world, for drawing (`objects/NN.json` → `mount`). Which
+/// wall or edge comes from the object's position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mount {
+    /// Upright imposter (monsters, items, furniture).
+    #[default]
+    Upright,
+    /// Upright at a wall line, always facing the viewer, in front of its wall (torches).
+    WallUpright,
+    /// Decal on a wall face (levers, signs, fountains…).
+    Wall,
+    /// Standing in a cell edge (doors).
+    Edge,
+    /// Lying on the floor, clipped to its cell (pits, plates, exits).
+    Floor,
+    /// A railing: a rail in a horizontal plane above the floor, upright posts and a shadow on
+    /// the floor (frames carry a `rail` part split).
+    Rail,
+    /// Furniture rebuilt as a box: top face, four sides (the two the original never shows are
+    /// copies of their opposites), and what stands on it (frames carry a `box` part).
+    Box,
 }
 
 /// The original's pseudo-random generator (Galois LFSR, `$35376`).

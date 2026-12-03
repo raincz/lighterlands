@@ -5,38 +5,43 @@
 //! * `bake` (stage 2): turns one extracted source into engine-ready assets (RGBA tiles, levels…).
 //!
 //! usage: ll-import extract --out <DIR> <INPUT>...
-//!        ll-import bake <SOURCE_DIR> --out <DIR>
+//!        ll-import bake <SOURCE_DIR> [--out <DIR>]   (default: <SOURCE_DIR>/../baked/<game>/<source>)
 
 use anyhow::{Context, Result, bail};
-use ll_formats::{amiga, bytekiller, ice};
-use serde::Serialize;
+use ll_formats::{amiga, blk, bytekiller, cdimage, ice};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 mod bake;
+mod games;
+mod gog;
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct Manifest {
     format: u32,
-    importer: &'static str,
+    importer: String,
     sources: Vec<Source>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct Source {
     id: String,
-    platform: &'static str,
-    kind: &'static str,
+    /// Game id, as in `bake.json`.
+    #[serde(default)]
+    game: String,
+    platform: String,
+    kind: String,
     input: String,
     input_sha256: String,
     files: Vec<FileEntry>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct FileEntry {
     name: String,
-    codec: &'static str,
+    codec: String,
     stored_size: usize,
     size: usize,
     sha256: String,
@@ -92,7 +97,7 @@ impl Out {
                 size: data.len(),
                 stored_size: stored.len(),
                 name,
-                codec,
+                codec: codec.into(),
                 note,
             });
         }
@@ -131,8 +136,9 @@ fn import_adf(out: &Out, path: &Path) -> Result<Source> {
             let id = format!("amiga-data-{}", short(&format!("{:x}", h.finalize())));
             let src = Source {
                 id,
-                platform: "amiga",
-                kind: "data-disk",
+                platform: "amiga".into(),
+                game: "shadowlands".into(),
+                kind: "data-disk".into(),
                 input,
                 input_sha256,
                 files: vec![],
@@ -144,8 +150,9 @@ fn import_adf(out: &Out, path: &Path) -> Result<Source> {
             let id = format!("amiga-prog-{}", short(&sha(&p.main)));
             let src = Source {
                 id,
-                platform: "amiga",
-                kind: "program-disk",
+                platform: "amiga".into(),
+                game: "shadowlands".into(),
+                kind: "program-disk".into(),
                 input,
                 input_sha256,
                 files: vec![],
@@ -195,8 +202,9 @@ fn import_dos(out: &Out, dir: &Path) -> Result<Source> {
     let id = format!("dos-{}", short(&main_sha));
     let src = Source {
         id,
-        platform: "dos",
-        kind: "install-dir",
+        platform: "dos".into(),
+        game: "shadowlands".into(),
+        kind: "install-dir".into(),
         input: dir.display().to_string(),
         input_sha256: main_sha,
         files: vec![],
@@ -204,9 +212,109 @@ fn import_dos(out: &Out, dir: &Path) -> Result<Source> {
     out.write_source(src, files)
 }
 
+/// Shadoworlds' data files: the program and its four archives (the CD's root; its `WORLDS*`
+/// directories hold identical copies, a mastering quirk).
+const SW_FILES: [&str; 5] = ["SW.EXE", "G.BLK", "I.BLK", "M.BLK", "T.BLK"];
+
+/// A Shadoworlds source from its data files (by name, any case): `SW.EXE` as is, and every
+/// non-empty `.BLK` entry as `<archive>/NN.bin` (`G.BLK` entry 14 → `G/14.bin`), unpacked
+/// like any other file.
+fn import_shadoworlds(
+    out: &Out,
+    input: &Path,
+    kind: &str,
+    input_sha256: String,
+    mut get: impl FnMut(&str) -> Option<Vec<u8>>,
+) -> Result<Source> {
+    let exe = get("SW.EXE").context("no SW.EXE: not a Shadoworlds copy")?;
+    let mut files = vec![("SW.EXE".to_string(), exe.clone())];
+    for name in &SW_FILES[1..] {
+        let d = get(name).with_context(|| format!("no {name}: incomplete Shadoworlds copy"))?;
+        let stem = name.trim_end_matches(".BLK");
+        for (i, e) in blk::entries(&d)
+            .with_context(|| name.to_string())?
+            .into_iter()
+            .enumerate()
+        {
+            if !e.is_empty() {
+                files.push((format!("{stem}/{i:02}.bin"), e.to_vec()));
+            }
+        }
+    }
+    let src = Source {
+        id: format!("sw-dos-{}", short(&sha(&exe))),
+        game: "shadoworlds".into(),
+        platform: "dos".into(),
+        kind: kind.into(),
+        input: input.display().to_string(),
+        input_sha256,
+        files: vec![],
+    };
+    out.write_source(src, files)
+}
+
+/// Shadoworlds from its CD image (raw or cooked ISO 9660).
+fn import_sw_cd(
+    out: &Out,
+    input: &Path,
+    kind: &str,
+    img: &[u8],
+    input_sha256: String,
+) -> Result<Source> {
+    let cd = cdimage::CdImage::parse(img).context("reading the CD image")?;
+    import_shadoworlds(out, input, kind, input_sha256, |n| cd.read(n))
+}
+
+/// Shadoworlds from GOG's offline installer: its CD image, unpacked in process.
+fn import_gog(out: &Out, path: &Path) -> Result<Source> {
+    let data = fs::read(path)?;
+    let inst = gog::Installer::parse(&data)?;
+    let img = inst
+        .paths()
+        .find(|p| {
+            let l = p.to_ascii_lowercase();
+            l.ends_with(".img") || l.ends_with(".iso") || l.ends_with(".bin")
+        })
+        .map(str::to_owned)
+        .context("no CD image in this installer: not a Shadoworlds installer")?;
+    let img = inst.read(&img)?;
+    import_sw_cd(out, path, "gog-installer", &img, sha(&data))
+}
+
+/// Shadoworlds from a directory holding its files (an installed copy, a CD's contents).
+fn import_sw_dir(out: &Out, dir: &Path) -> Result<Source> {
+    let mut names = std::collections::HashMap::new();
+    for e in fs::read_dir(dir)? {
+        let p = e?.path();
+        if p.is_file() {
+            let n = p
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .to_ascii_uppercase();
+            names.insert(n, p);
+        }
+    }
+    let exe_sha = names
+        .get("SW.EXE")
+        .map(|p| fs::read(p).map(|d| sha(&d)))
+        .transpose()?;
+    import_shadoworlds(out, dir, "install-dir", exe_sha.unwrap_or_default(), |n| {
+        names.get(n).and_then(|p| fs::read(p).ok())
+    })
+}
+
+fn has_file(dir: &Path, name: &str) -> bool {
+    fs::read_dir(dir).is_ok_and(|rd| {
+        rd.flatten()
+            .any(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(name))
+    })
+}
+
 const USAGE: &str =
-    "usage: ll-import extract --out <DIR> <INPUT>...   (INPUT: Amiga .adf or DOS game directory)
-       ll-import bake <SOURCE_DIR> --out <DIR>      (SOURCE_DIR: one source from extract)";
+    "usage: ll-import extract --out <DIR> <INPUT>...   (INPUT: see extract --help)
+       ll-import bake <SOURCE_DIR> [--out <DIR>]    (SOURCE_DIR: one source from extract;
+                                                      default out: <SOURCE_DIR>/../baked/<game>/<source>)";
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
@@ -222,7 +330,17 @@ fn main() -> Result<()> {
                     _ => src = Some(PathBuf::from(a)),
                 }
             }
-            bake::bake(&src.context(USAGE)?, &out.context(USAGE)?)
+            let src = src.context(USAGE)?;
+            let game = bake::detect_game(&src)?;
+            let out = match out {
+                Some(o) => o,
+                None => {
+                    let name = src.file_name().context("source dir has no name")?;
+                    let root = src.parent().unwrap_or(Path::new("."));
+                    root.join("baked").join(game).join(name)
+                }
+            };
+            bake::bake(&src, &out)
         }
         _ => {
             eprintln!("{USAGE}");
@@ -241,7 +359,10 @@ fn extract(mut args: impl Iterator<Item = String>) -> Result<()> {
             }
             "-h" | "--help" => {
                 eprintln!(
-                    "usage: ll-import --out <DIR> <INPUT>...\n  INPUT: Amiga .adf (program or data disk) or DOS game directory"
+                    "usage: ll-import extract --out <DIR> <INPUT>...
+  INPUT, Shadowlands: Amiga .adf (program or data disk), DOS game directory
+  INPUT, Shadoworlds: GOG installer (setup_shadoworlds_*.exe), its CD image (.img/.iso/.bin),
+                      or a directory with SW.EXE and the .BLK archives"
                 );
                 return Ok(());
             }
@@ -258,7 +379,9 @@ fn extract(mut args: impl Iterator<Item = String>) -> Result<()> {
     let mut sources = Vec::new();
     for inp in &inputs {
         eprintln!("importing {}", inp.display());
-        let r = if inp.is_dir() {
+        let r = if inp.is_dir() && has_file(inp, "SW.EXE") {
+            import_sw_dir(&out, inp)
+        } else if inp.is_dir() {
             import_dos(&out, inp)
         } else {
             match inp
@@ -268,6 +391,10 @@ fn extract(mut args: impl Iterator<Item = String>) -> Result<()> {
                 .as_deref()
             {
                 Some("adf") => import_adf(&out, inp),
+                Some("exe") => import_gog(&out, inp),
+                Some("img") | Some("iso") | Some("bin") => fs::read(inp)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|d| import_sw_cd(&out, inp, "cd-image", &d, sha(&d))),
                 Some("st") | Some("msa") => {
                     eprintln!(
                         "  skipped: Atari ST images are not supported yet (no ST data disk available)"
@@ -288,14 +415,22 @@ fn extract(mut args: impl Iterator<Item = String>) -> Result<()> {
             Err(e) => eprintln!("  error: {e:#}"),
         }
     }
+    // Merge with an earlier manifest in the same directory (sources of other games or
+    // copies extracted separately); a source extracted again replaces its old entry.
+    let mpath = out.root.join("manifest.json");
+    let mut all: Vec<Source> = fs::read_to_string(&mpath)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Manifest>(&s).ok())
+        .map(|m| m.sources)
+        .unwrap_or_default();
+    all.retain(|old| !sources.iter().any(|s| s.id == old.id));
+    all.extend(sources);
+    all.sort_by(|a, b| a.id.cmp(&b.id));
     let m = Manifest {
         format: 1,
-        importer: concat!("ll-import ", env!("CARGO_PKG_VERSION")),
-        sources,
+        importer: concat!("ll-import ", env!("CARGO_PKG_VERSION")).into(),
+        sources: all,
     };
-    fs::write(
-        out.root.join("manifest.json"),
-        serde_json::to_string_pretty(&m)?,
-    )?;
+    fs::write(mpath, serde_json::to_string_pretty(&m)?)?;
     Ok(())
 }
