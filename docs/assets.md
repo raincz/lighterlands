@@ -1,0 +1,50 @@
+# Asset inventory (summary)
+
+The status of every piece of original data, in one place. Details are in the linked docs. "Baked" means `ll-import bake` produces engine-ready output from it today.
+
+## Verdict on the source copies
+- **DOS install and Amiga SKR data are content-identical**: maps, objects, logic, tiles, sprites (except 3 small sprite divergences on DOS), text. Either is a complete import source. DOS additionally ships `TPLAYER.OVR`, `PORTS.DAT` and `FACES.CRU` as files; on Amiga those are inside the main program.
+- **Amiga VF data disk**: most likely a played/saved state (see sources.md); not a reference.
+- **Atari ST**: only disk 1 (program) of three bad dumps; no data disk. Not usable as an import source.
+
+## World
+| Asset | Files | Format | Status |
+|---|---|---|---|
+| Level table | `llist.obj` | 14 × 40 B | **baked** (`levels/NN.json`) |
+| Map grids | `mmapNNN.pak` / `MMAPNNN.CRU` | 2 planes × 64 × H | **baked** |
+| Floor tiles | `floorsc.huf` | Huffman, chunky 4bpp, 32×16 diamonds | **baked** RGBA, per palette and light variant |
+| Wall tiles | `wallsc.huf` | Huffman, 16×40 sheared faces | **baked** unsheared to 16×32 |
+| Palettes | `palettes.dat` | 5 × 16 ST colours, chosen per level | applied at bake (no palettes past import) |
+| Light levels | engine tables `$3AF0`.. | 3 index-remap LUTs | baked as `l1`–`l3` for reference; replaced by real lighting |
+
+## Objects
+| Asset | Files | Status |
+|---|---|---|
+| Object placements | `sprites.pak` | **baked** with decoded fields for every placed type ([objects.md](objects.md), [monsters.md](monsters.md)) |
+| Puzzle logic | `express.pak` | **baked** (`logic/NN.json`, [logic.md](logic.md)) |
+| Object sprites | `*.obj` / `TYPES/*.OVR` (61 types) | **baked**: 561 frames, facings, anchors |
+| Party sprites | DOS `TPLAYER.OVR`; Amiga: embedded module at main `~$18906` (pixels at `$18F20`, identical) | **baked from DOS** (112 frames, 4 facings); Amiga extraction TODO |
+| Monster animation scripts | module `+0x02` | decoded ([monsters.md](monsters.md)); not yet exported |
+| Messages | `text.dat` | **baked** (`text.json`, 94 messages) |
+
+## Screens and UI
+| Asset | Files | Format | Status |
+|---|---|---|---|
+| Title | Amiga disk 1 blocks 44–106 / `TITLE.CRU` | 128 B header (ST palette @+4) + 320×200 ST-interleaved | decoded; bake TODO |
+| Character generation screen | `CHARGEN.PAK` (DOS) | 320×200 ST-interleaved | decoded; bake TODO |
+| Inventory screen | `INVENT3.PAK` (DOS) | 320×200 ST-interleaved | decoded; bake TODO |
+| Party portraits | `faces.dat` / `PFACES.CRU` | 4 × 48×60 ST-interleaved | decoded; the greenish tint looks authentic (palettes 0 and 4 agree); bake TODO |
+| UI art (icons, panels, ornaments, masks) | Amiga main (`$24A44`–`$27000`, `$33954`–`$39154`); DOS `PORTS.DAT`, `FACES.CRU` | mixed widths, drawn by many routines (`$6578` 16 px, `$6906` 32 px, others) | located, **not catalogued**. The UI will likely be redesigned; individual pieces get extracted on demand by tracing their draw calls. |
+| Font | Amiga main `~$3018` (8×8 bitmap) | — | located only |
+| Ending | `end.dat` | XOR-delta animation, 66 frames, header 0x80 B/frame (ST palette @+4, name, x/y/w/h @+0x36), column-major RLE (`n>0` repeat, `n<0` literal) XORed into 4 planes | decoded (`tools/endanim.py`); Rust port and bake TODO |
+| `names.dat` | — | 512 B buffer saved from memory (slack) | nothing to import |
+
+## Sound (not started)
+DOS `TUNE.CAL/.CRL`, `FX.CAL/.CRL` (Pack-Ice), `ADLIB.OVR`, `ROLAND.OVR`; the Amiga equivalents are inside the program and data disks. Left for last.
+
+## Remaining importer work for assets
+1. Bake the full screens (title, chargen, inventory), portraits and the ending animation.
+2. Extract `tplayer` from the Amiga main program, so the Amiga copy alone is a complete source.
+3. Export the monster animation scripts.
+4. UI art and font: on demand, once the new UI design says what's needed.
+5. `gamedata/` layout plus hash-checked source detection (importer.md, "Planned").

@@ -1,0 +1,7 @@
+/target
+/.venv
+__pycache__/
+# Original game media: never commit (bring-your-own-data)
+/reference
+# Importer output (derived from original game media)
+/assets

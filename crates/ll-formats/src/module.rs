@@ -1,0 +1,181 @@
+//! Object-type modules (`*.obj` Amiga, `TYPES/*.OVR` DOS): sprite frames plus, for some types,
+//! native code. See `docs/objects.md`.
+//!
+//! Header fields used here (big-endian on Amiga; the DOS files store them little-endian):
+//!   +0x08 u16 file size        +0x0A u16 start of pixel data
+//!   +0x10/14/18/1C u16 pixel bank per facing (0 → single facing)
+//!   +0x22 u16 width code (4 → 32 px, else 16 px)
+//!   +0x24 u16 class flags (bit 15: monster)
+//!   +0x30 u16 frame count (non-directional)
+//!   +0x44 frame table: { u16 offset; s16 x_off; s16 y_off; u16 height } (offset 0xFFFF = none)
+//!         or, for modules with facings, 4 × u16 table offsets (relative to +0x44, first = 8).
+//! Pixel rows: 4 planes, each `width/16` big-endian words, plane-major. Colour 0 = transparent.
+
+use crate::{Error, Result};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Endian {
+    Big,
+    Little,
+}
+
+#[derive(Debug, Clone)]
+pub struct Frame {
+    pub x_off: i16,
+    pub y_off: i16,
+    pub width: usize,
+    pub height: usize,
+    /// One palette index per pixel.
+    pub pixels: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Module {
+    /// `facings[d][i]`: frame `i` when facing `d`. Non-directional modules have one facing.
+    pub facings: Vec<Vec<Option<Frame>>>,
+}
+
+struct R<'a> {
+    d: &'a [u8],
+    e: Endian,
+}
+
+impl R<'_> {
+    fn u16(&self, o: usize) -> Result<u16> {
+        let b = self
+            .d
+            .get(o..o + 2)
+            .ok_or(Error::Truncated("module header"))?;
+        Ok(match self.e {
+            Endian::Big => u16::from_be_bytes([b[0], b[1]]),
+            Endian::Little => u16::from_le_bytes([b[0], b[1]]),
+        })
+    }
+}
+
+/// Header words are byte-swapped on DOS; pixel data is identical.
+pub fn detect_endian(d: &[u8]) -> Endian {
+    let be = u16::from_be_bytes([d[8], d[9]]) as usize;
+    if be == d.len() {
+        Endian::Big
+    } else {
+        Endian::Little
+    }
+}
+
+pub fn parse(d: &[u8]) -> Result<Module> {
+    if d.len() < 0x4c {
+        return Err(Error::Truncated("module too small"));
+    }
+    let r = R {
+        d,
+        e: detect_endian(d),
+    };
+    let end = (r.u16(0x08)? as usize).min(d.len());
+    let hdr = r.u16(0x0a)? as usize;
+    let width = if r.u16(0x22)? == 4 { 32 } else { 16 };
+    let row = width / 8 * 4;
+    let banks = [r.u16(0x10)?, r.u16(0x14)?, r.u16(0x18)?, r.u16(0x1c)?].map(|b| b as usize);
+    let stride = banks[1];
+    // Per-facing frame tables: +0x44 starts with 4 offsets (the first is always 8). A plain
+    // frame table starts with a pixel offset instead. (+0x24 bit 15 marks monsters, but not
+    // every monster has facings.)
+    let dir_words: Vec<usize> = (0..4)
+        .map(|i| r.u16(0x44 + 2 * i).map(|v| v as usize))
+        .collect::<Result<_>>()?;
+    let directional = dir_words[0] == 8
+        && dir_words
+            .iter()
+            .all(|&w| w % 8 == 0 && w >= 8 && 0x44 + w < hdr);
+
+    let frame_at = |entry: usize, bank: usize| -> Result<Option<Frame>> {
+        let off = r.u16(entry)? as usize;
+        let x_off = r.u16(entry + 2)? as i16;
+        let y_off = r.u16(entry + 4)? as i16;
+        let height = r.u16(entry + 6)? as usize;
+        if off == 0xffff || height == 0 || height > 200 {
+            return Ok(None);
+        }
+        let base = hdr + off + if stride != 0 && off < stride { bank } else { 0 };
+        let Some(src) = d
+            .get(base..base + height * row)
+            .filter(|_| base + height * row <= end)
+        else {
+            return Ok(None);
+        };
+        let wpp = width / 16;
+        let mut pixels = vec![0u8; width * height];
+        for y in 0..height {
+            for p in 0..4 {
+                for w in 0..wpp {
+                    let o = (y * 4 + p) * wpp * 2 + w * 2;
+                    let word = u16::from_be_bytes([src[o], src[o + 1]]);
+                    for b in 0..16 {
+                        pixels[y * width + w * 16 + b] |= (((word >> (15 - b)) & 1) as u8) << p;
+                    }
+                }
+            }
+        }
+        Ok(Some(Frame {
+            x_off,
+            y_off,
+            width,
+            height,
+            pixels,
+        }))
+    };
+
+    let mut facings = Vec::new();
+    if directional {
+        let dirs: Vec<usize> = (0..4)
+            .map(|i| r.u16(0x44 + 2 * i).map(|v| v as usize))
+            .collect::<Result<_>>()?;
+        // frames per facing: distance to the next larger table offset (or the first facing's span)
+        let span = dirs
+            .iter()
+            .filter(|&&x| x > dirs[0])
+            .min()
+            .map_or(8, |&n| n - dirs[0]);
+        let n = span / 8;
+        for (k, &t) in dirs.iter().enumerate() {
+            let fr = (0..n)
+                .map(|i| frame_at(0x44 + t + 8 * i, banks[k]))
+                .collect::<Result<_>>()?;
+            facings.push(fr);
+        }
+    } else {
+        let n = (r.u16(0x30)? as usize).min(hdr.saturating_sub(0x44) / 8);
+        let ndir = if stride != 0 { 4 } else { 1 };
+        for &bank in &banks[..ndir] {
+            let fr = (0..n)
+                .map(|i| frame_at(0x44 + 8 * i, bank))
+                .collect::<Result<_>>()?;
+            facings.push(fr);
+        }
+    }
+    Ok(Module { facings })
+}
+
+/// Object type names by type id (engine constant; type 0 is the player party).
+/// Amiga module file: `<name>.obj`; DOS: first 8 characters, upper case, `.OVR`.
+pub const TYPE_NAMES: [&str; 62] = [
+    "tplayer", "ttorch", "tchest", "tdoor", "tkey", "tstairs", "tlever", "tcolumn", "tbrick",
+    "tlock", "ttable", "tsword", "tbones", "texit", "tsign", "tbook", "tscroll", "tfireb",
+    "tlswitch", "tfswitch", "ttele", "tslot", "tcoin", "tpit", "tsdoor", "tsdoor1", "tnsdoor",
+    "tfood", "tmissile", "tbow", "tflask", "monster1", "monster2", "monster3", "monster4",
+    "monster5", "monster6", "monster7", "fountain", "destroy", "shield", "altar", "mine", "freeze",
+    "twaterb", "tlightin", "tpcloud", "tunlock", "tnonmat", "taxe", "tdaxe", "thammer", "ttree",
+    "tdagger", "tstaff", "tstick", "tmummy", "trat", "tfireman", "tvalk", "tanubis", "tlyncher",
+];
+
+/// DOS file stem for a type name (the DOS table stores 8-byte names; `fountain` → `TFOUNT`).
+pub fn dos_stem(name: &str) -> String {
+    match name {
+        "fountain" => "TFOUNT".into(),
+        "destroy" => "TDESTROY".into(),
+        "altar" => "TALTAR".into(),
+        "mine" => "TMINE".into(),
+        "freeze" => "TFREEZE".into(),
+        n => n[..n.len().min(8)].to_ascii_uppercase(),
+    }
+}
