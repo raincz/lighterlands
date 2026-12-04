@@ -1,5 +1,7 @@
 # Shadoworlds (1993)
 
+Game logic compared with Shadowlands (guns, monsters, pods, the hub teleporter, timing): [shadoworlds-mechanics.md](shadoworlds-mechanics.md).
+
 The sci-fi sequel by the same makers runs on the same engine. This file holds only what differs from Shadowlands; every format not named here is the one in the other docs, decoded by the same `ll-formats` code.
 
 ## Media
@@ -67,9 +69,9 @@ Most entries are Shadowlands files under another name, in the same format:
 
 ## The game as released
 From gameplay videos and reviews (the user's research; walkthroughs are scarce):
-- The party (hacker, soldier, scout, mercenary) starts with no equipment, on level 12.
+- The party (hacker, soldier, scout, mercenary) starts with no equipment, on level 12. A sword and a battery wait in a chest there.
 - No spells: the magic stat is replaced by a tech stat, but no tech abilities seem to use it, as if they were planned and never made. The unplaced effect types (energy balls, electric arcs, a fire column, gas) may be their remains.
-- No character progression: stats don't increase.
+- Character progression exists in the code: combat XP and level-ups, with steeper thresholds. Only the tech (magic) level can't rise (shadoworlds-mechanics.md).
 - Generally seen as a diluted Shadowlands. A faithful reimplementation will need design additions to be fun (design.md).
 
 ## Types
@@ -86,7 +88,7 @@ What this changes from Shadowlands:
 - `trat` (57) has class 0 in Shadowlands; here it is a monster (`0x8000`), as are the new types 78–80.
 - **Wide frames:** some monster frames are 32 pixels wide in an otherwise 16-wide module, marked by a negative height (objects.md, module format). Type 37 (the soldier) uses them for its standing pose facing north and other poses; read as missing, the soldier vanished whenever it stood still facing that way.
 - **Not placed anywhere:** stairs (5) and the swinging door (3). Levels are linked by teleporters (46 placed, the elevators) and exits.
-- **Light:** class bit `0x0004` marks the types that emit light in both games (objects.md). Here: the wall lamp (1), the light strip (62), the recharge point (41), the wall machine (76) and the energy effects. The light strips are switched by the puzzle logic (24 of them are gate targets, action 3).
+- **Light:** class bit `0x0004` marks the types that emit light in both games (objects.md). Here: the wall lamp (1), the light strip (62), the regenesis machine (41), the weapon recharge point (76) and the energy effects. The light strips are switched by the puzzle logic (24 of them are gate targets, action 3).
 
 **Catalogue.** Identified from the sprites, the placement and the puzzle logic; names are descriptive, not the game's. "Slot" is the Shadowlands type in the same id.
 
@@ -117,22 +119,22 @@ What this changes from Shadowlands:
 | 37 | monster7 | mutant soldier with a gun (wide frames) | 13 |
 | 38 | fountain | large black wall screen (class `0x4e00`) | 2 |
 | 39 | destroy | destroyable-wall marker (editor) | 1 |
-| 41 | altar | wall device with lights: the weapon recharge point a sign names | 3 |
+| 41 | altar | wall device with lights: the regenesis machine ("REGENESIS ROOM"), revives dead members from their bones | 3 |
 | 52 | tree | jungle trees (levels 5, 8, 9) | 84 |
 | 56 | mummy | heavy blue droid | 7 |
 | 57 | rat | burrower: a patch of dirt that bursts into claws (1 facing) | 3 |
 | 59 | valkyrie | red horned alien | 5 |
 | 60 | anubis | black-and-white android | 15 |
 | 62 | tstrip | light strip on the wall, both slants; light source, switched by gates | 72 |
-| 65 | tbarrel | larger guns | 11 |
-| 66 | tflame | rod, red tube, clip: ammunition or gadgets | 12 |
+| 65 | tstock | gun bodies (frame = projectile) | 11 |
+| 66 | tbarrel | barrels: rod, red tube, clip (frame = modifier) | 12 |
 | 75 | tnumbers | floor number in red digits; the facing is the level's number (record +0x08, also +0x12) | 15 |
-| 76 | twcharge | grey wall machine with a lit face | 3 |
+| 76 | twcharge | grey wall machine with a lit face: the WEAPON RECHARGE POINT (one charge each) | 3 |
 | 77 | tpipes | railing kit | 103 |
-| 78 | teggs | alien in a stasis pod (last frame: the empty pod); stationary (speed 0), no animation scripts; how it opens is in its module code | 26 |
+| 78 | teggs | alien in a stasis pod (last frame: the empty pod); stationary (speed 0), no animation scripts; it hatches when its cell is lit (shadoworlds-mechanics.md) | 26 |
 | 79 | talien2 | blue armoured alien (level 11 only) | 5 |
 | 80 | talien3 | red armoured alien: the final boss (level 11) | 1 |
-| 81 | tbattery | three identical metal rods (flashlight? ammunition?) | 11 |
+| 81 | tbattery | batteries for the head lamp (rechargeable) | 11 |
 
 **Never placed, spawned at runtime** (Shadowlands' spell effects, here weapons and gadgets): bullets (28, 68), grenades or orbs (17, 63), explosions (42, 45; bursts in 44, 74), a growing flame (67), a 184-px-tall fire column (71), a gas cloud (46), blue energy balls (69, 70), electric arcs (72, 73), sparkles (43, 47, 48). Which weapon spawns which is for the game logic. Also unplaced: the weapons of slots 49–51 and 53–55, the scroll (16), food (27), shield (40), the swinging door (3), stairs (5), bones (12), the fire monster and lyncher slots (58, 61), and 64 (a low floor hatch or vent, floor-switch class).
 

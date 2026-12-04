@@ -9,10 +9,19 @@ Reverse-engineering notes for Shadowlands (Teque London / Domark, 1992) and its 
 - [compression.md](compression.md): Pack-Ice (`Ice!`) and ByteKiller (`.pak`), verified byte-exact
 - [levels.md](levels.md): level table, map grid, tile archives (`.huf`), object lists, messages
 - [objects.md](objects.md): object types, record layout, sprite modules, DOS port differences
-- [monsters.md](monsters.md): monster record fields, shared AI, combat formulas, animation script bytecode
+- [monsters.md](monsters.md): monster record fields, the shared AI (states, sensing, line of sight, chase, attacks), combat formulas, animation script bytecode
+- [balance.md](balance.md): every retail balance number (party, to-hit, damage, monsters per type and level, spells, survival) and what looks broken, as the base for our own values
+- [combat.md](combat.md): party combat (attack, to-hit, damage, weapons, bow, armour), damage and the FORCE pool, metabolism, death, bones, resurrection, experience and levels
+- [magic.md](magic.md): casting from scrolls and books, all 15 spells, the area effect, spell-effect objects, the altar
+- [party.md](party.md): the game tick and timing, light (levels, torches, day and night), the party records and template characters, food and sleep, inventory, commands, level changes, saving, winning
+- [interaction.md](interaction.md): cursor pickers, using items on objects, locks, slots, light sensors, plates, doors, teleporters, altars, fountains, and the puzzles built from them
+- [movement.md](movement.md): movement and collision of monsters, party, projectiles and thrown items; walls, object scans, pits and teleporters
+- [symbols/shadowlands-amiga-skr.sym](symbols/shadowlands-amiga-skr.sym): shared address → name map for the Amiga SKR main program (`tools/amiga_listing.py` builds a labelled listing from it)
 - [logic.md](logic.md): puzzle gates (`express.pak`), event queue, actions, per-type parameters
 - [importer.md](importer.md): asset pipeline and `ll-import` output format
 - [sound.md](sound.md): music and effects in every version: the Amiga module, DOS `TUNE`/`FX`, Shadoworlds `M.BLK`
+- [retail-checks.md](retail-checks.md): numbered in-game checks of what the analysis predicts but can't prove (answer by ID)
+- [shadoworlds-mechanics.md](shadoworlds-mechanics.md): the sequel's game logic against Shadowlands: guns, head lamp, monsters, stasis pods, the hub teleporter, timing
 - [shadoworlds.md](shadoworlds.md): the sequel: media, `.BLK` archives, which entry is which Shadowlands file, type table, open questions
 
 ## Format status
@@ -39,4 +48,6 @@ Reverse-engineering notes for Shadowlands (Teque London / Domark, 1992) and its 
 | Shadoworlds `M.BLK` | sampled effects baked to FLAC when no Amiga program is extracted; FM music, FM effects and drivers open (sound.md) |
 | DOS `TUNE.*`, `FX.*`, `ADLIB.OVR`, `ROLAND.OVR` | headers, song and effect tables decoded; event data and drivers open (sound.md) |
 
-Exploration scripts (Python, throwaway-grade) are in `tools/`. `tools/dis68k.py` needs the `.venv` with `capstone`.
+Exploration scripts (Python, throwaway-grade) are in `tools/`. `tools/dis68k.py` and `tools/amiga_listing.py` need the `.venv` with `capstone`.
+
+Retail behaviour docs (movement.md, monsters.md, …) treat the Amiga SKR version as canon. Claims cite instruction addresses; **[inferred]** and **[needs-emulator]** mark what isn't settled by reading the code.

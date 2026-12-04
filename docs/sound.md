@@ -17,7 +17,7 @@ All the music in both Shadowlands versions is one piece: the title tune. It fade
 ## Amiga: the main program's sound
 Addresses are Amiga VF (`b1df4d90`, and the AGA-patched `0d3340e0`, which has the same layout; `$1000` = file offset 0); SKR is shifted (its module is at `$3AD74`).
 - **The module** is a standard 4-channel ProTracker file (`M.K.`), 80,502 bytes, byte-identical in all three Amiga programs:
-  - stored at `$3AAB2`; the entry code (`$17870`) copies `$32E86`..`$5D2A2` up to `$52A5E` first, so it runs from `$5A68A`;
+  - stored at `$3AAB2`; the entry code (`$17870`) copies (from `$33148`, displacement `$1FBD8`) to `$52A5E` first, so it runs from `$5A68A`;
   - title "roofworlds", 26 order positions, 23 patterns, 10 samples: chimepot, kick, jarbell, durgebass, electroflute, kickbass, tinsanre, muffy, tinete, highpipe;
   - effects used: C (volume), 4 (vibrato), 2 (porta down), A (volume slide), F (speed), D, B, E0 (the LED filter).
 - **Start:** the title routine (`$52BF4` at run time) calls the init (`$4F62`) with `a0` = the module. The game start fades the volume (`$5726`) to 0 and stops it (`$5060`).
@@ -36,7 +36,7 @@ Addresses are Amiga VF (`b1df4d90`, and the AGA-patched `0d3340e0`, which has th
   - effects 0 = 2 and 5 = 6 = 7 = 8 = 14 hold identical copies of one sample;
   - the module: "shadowworlds", 7 patterns, 6 samples named `ST-01:castlesp`, `guitarbass`, `rayguns`, `starbrasssusp`, `talking.spl`, `tsprinkle`.
 - **Atari ST:** the ST main program has the same effect samples; no module (sources.md).
-- **Vertical blank** (`$C408`): while no music plays, it parks all four channels on a 2-word silent buffer (`$28132`).
+- **Per frame** (the routine needs re-locating: `$C408`, cited here before, is inside the visibility code; the frame interrupt is `$C612`, party.md): while no music plays, it parks all four channels on a 2-word silent buffer (`$28132`).
 - **No speech:** none of the samples is longer than 0.82 s, the ending (`end.dat`) is a silent animation, and SKR's intro block (sources.md) has an animation and the module player but no samples. Longplays reportedly have an ending with spoken text, so another release may have it; which one is open.
 - **Music in the levels:** the module only plays on the title screen in these builds; longplays reportedly have it in some levels (possibly edited in).
 
@@ -91,9 +91,65 @@ Everything is prerendered to FLAC at bake time; the engine plays clips and strea
 - **Choice of rendition:** where both exist, the Amiga module and digitised samples are the default and the DOS FM/MT-32 versions are an option, once decoded.
 - **Rendering the DOS FM music** needs an OPL emulator (Nuked OPL3, LGPL, or ymfm, BSD) plus something to produce the register writes: either the original driver run in a small 16-bit x86 interpreter inside the bake, or our own player for the decoded format. A DOSBox raw-OPL capture (`.dro`) serves as the reference, not as bake input.
 
+## Effects in play (Amiga SKR, reviewed)
+The SKR player is `sfx_request` `$2845A` (api `$EE`). `$28198`, cited above, is the VF build's address; in SKR that range is data.
+- **Calling:** the caller pushes the effect id, then a pitch slot.
+- **Variants:** ids above `$14` are translated through the table `$284F6` into (sample, slot):
+
+  | ids | → sample, slot |
+  |---|---|
+  | `$15`, `$19`, `$1D` | 13, 2 |
+  | `$16`, `$1B`, `$1E` | 3, 6 |
+  | `$17`, `$1F` | 19, 2 |
+  | `$18` | 17, 1 |
+  | `$1A` | 3, 0 |
+  | `$1C` | 20, 2 |
+  | `$20` | 15, 1 |
+
+  So fireball and waterball impacts sound the same, as do teleport/exit and pit fall.
+- **Periods** `$284E6`: 700, 436, 1100, 1300, 1500, 1700, 1900, 132. **Samples:** 22 pointers at `$28544`.
+- **Channels:** every effect plays on **Paula channels 2 and 3** together. The channel choice tests the low byte of an `rts` opcode, which is constant, so the channel-0/1 path is unreachable.
+- **No positional sound:** volume is fixed at 64, and nothing depends on where the event happens. **Confirmed in play** (retail-checks M11, longplays): there's no distance falloff.
+  - Monsters off-screen or behind walls seem not to be heard. That fits the triggers rather than any audibility test:
+    - hurt, blow and death sounds need contact with the party;
+    - the alert sound needs a party member inside the monster's territory.
+  - The alert is played before the line-of-sight test, so a monster behind a wall whose territory the party has entered could still be heard **[inferred]**.
+- **The frame interrupt re-points all channels at a silent buffer every frame** while no music plays, so samples play once.
+  - **[inferred]** An effect requested while another is still playing is mostly lost, and its period changes the playing effect's pitch at once (Paula latches pointer and length only at the end of a block).
+- **Muted** during the settling ticks after a level entry (`$28458`).
+- **Repeat filter:** it only ever catches effect 0. A sliding-door or portcullis sound is dropped if any effect was requested in the previous 9 frames (`$283F2` is never written).
+
+**Every event and its effect:**
+
+| Event | id (slot) | Where |
+|---|---|---|
+| wall removed by `destroy` | `$09` | `$2A3C` |
+| gate **show** on a wall or carryable object | `$15` | `$2CBE` |
+| thrown item lands | `$11` (6) | `$DA56` |
+| footstep (leader, walk-script event 3, key F toggles) | `$11` (6) | `$FEFA` |
+| party melee hit / miss | `$11` / `$10` | `$107EC` / `$107FE` |
+| drinking at a fountain or from a flask | `$0B` | `$108B2`, `$1091C` |
+| eating | `$12` (2) | `$10A00` |
+| stepping into an exit | `$17` | `$10BC2` |
+| throwing | `$04` | `$13682` |
+| monster hurt (½) / alert (¼) / blow / death | module `+0x3A` / `+0x39` / `+0x38` / `+0x3B` | `$14D06`, `$14EC4`, `$15172`, `$15514` |
+| level-up | `$1C` | `$164A0`, `$1653A` |
+| `tdoor` swings | `$02` | `tdoor+$C6` |
+| sliding doors, portcullis | `$00` | `tsdoor+$11A`, `tsdoor1+$11E`, `tnsdoor+$BE` |
+| lever pulled / brick pushed | `$0C` / `$09` | `tlever+$D0`, `tbrick+$EA` |
+| floor plate pressed | `$0C` | `tfswitch+$E6` |
+| lock opens / coin accepted | `$01` / `$0A` | `tlock+$10E`, `tslot+$11E` |
+| teleport (except projectiles sent to another level, destroyed silently) | `$17` | `ttele+$26C` |
+| pit: a member falls / an object is moved | `$1F` | `tpit+$11A` / `+$144` |
+| fireball impact, lightning strike / waterball impact | `$16` / `$1B` | `tfireb+$138`, `tlightin+$DA` / `twaterb+$F8` |
+
+- **Monster sound bytes** (`+0x38..3B`): monsters.md.
+- **Silent events:** bow shot, arrow hit, casting, freeze, mine, poison cloud, UNDEAD and UNLOCK bolts, party hurt and death, gate hide, stairs, sleep, taking, putting down, altar, level change.
+- **No click sound:** the left-click sound code at `$ABE6` is dead.
+
 ## Open
 - The `.CAL`/`.CRL` event data and instrument definitions; how the `.OVR` drivers turn them into OPL / MIDI.
-- Which game event plays which effect id (Amiga: the 20 callers of `$28198`): the callers in `MAIN.EXE` / the `TYPES/*.OVR` modules, and the same for `SW.EXE`.
+- ~~Which game event plays which effect id~~ on the Amiga: done above. Still open for DOS (`MAIN.EXE`, `TYPES/*.OVR`) and `SW.EXE`.
 - Shadoworlds entries 0–3: the music/effect format and the driver interface.
 - Shadoworlds: when it uses samples and when FM/MIDI effects; the format of entries 0 and 1; the driver interface (an 8-entry jump table, function number in BX).
 - Atari ST music (YM chip) for Shadowlands: format not looked at.

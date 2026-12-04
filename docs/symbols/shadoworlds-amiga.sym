@@ -1,0 +1,145 @@
+# Shadoworlds, Amiga (Krisalis M5) main program (sw-amiga-prog-c560ce7c), loaded at $1000 (address = file offset + $1000).
+# Format as shadowlands-amiga-skr.sym. Engine API block (a6) = $3C862.
+# Listing: tools/amiga_listing.py assets/extract/sw-amiga-prog-c560ce7c/main.bin assets/analysis/sw --symbols docs/symbols/shadoworlds-amiga.sym --api 0x3c862
+
+$1014   sw_visor_sync               per tick: each member's tvisor overlay copies hidden/highlight/position/facing/frame [C57]
+$1188   sw_visor_alloc              allocate a type-63 tvisor record for a member, ctrl+0xAC = its offset [C57]
+$11F2   sw_visor_free_all           free all tvisor records, ctrl+0xAC = -1 [C57]
+$32AE   gate_signal_one             = SL $2B46 [C59]
+$32F4   events_run_due              = SL $2B8C; queue $3E786 [C5]
+$33BA   evt_hide                    = SL $2C52 + signs stay visible with frame&~3 [C60]
+$33FC   event_show                  = SL $2C84 + signs start blinking (frame|1) [C60]
+$34CA   event_queue_add             = SL $2D40
+$34FA   use_queue_run               = SL $2D70, then events and gates
+$3526   gates_evaluate              = SL $2D9C; revert gates re-queue their inverse every evaluation [C59]
+$3588   gate_fire                   = SL $2DFE
+$361A   gate_revert                 = SL $2E90 (no fired test) [C59]
+$4908   sw_type_names               [data] 12-byte module names, type 1 at $4914, types 1-81 [C6]
+$AA0A   party_step_check            = SL $98F4
+$AA42   box_check_obj               api_fe, = SL $992C
+$AA64   box_check_solid             api_ba, = SL $994E (unused)
+$AB68   obj_scan_solid              SL $9A52 + trigger marking and old-position exemption [C19]
+$ACEE   box_wall_check              api_10e, = SL $9B98
+$C0CC   sw_lamp_hold_button         hold > 30 interrupt calls: toggle the head lamp (ctrl+0x2A b7) if a charged battery [C54]
+$CEB2   party_ptrs                  [data] api_102, the four member record pointers
+$CEEA   time_of_day_tick            = SL $B608 with phases 30/1625/30/1625 ($CF28) [C17]
+$CF28   day_phase_lengths           [data] 4 words: 30, 1625, 30, 1625 [C17]
+$CF30   light_sources               SL $B646 [C55]
+$CFBE   light_member                SL $B6D4 + head-lamp beam ($CFF2-$D070) [C55]
+$D078   light_reset                 daylight iff palette $3D124 != 0 and level != 4 [C55]
+$D0F6   day_base_light              [data] 4 longs: base light 1,2,1,0 per phase [C17]
+$D15E   light_cell_bright           set one cell's light bits to 2 [C55]
+$D17C   light_spread                = SL $B7EC [C55]
+$DF9C   light_spread_dim            spread that only raises cells to dim [C55]
+$E1F4   frame_interrupt             = SL $C612 + optional palette copy ($E1F2) [C12]
+$F58E   thrown_items_tick           = SL $D96A with a $60 scan box [C22]
+$FB66   debug_print_max_frames      prints $1B386 at (0,0); no caller [C11]
+$1000E  party_encumbrance           = SL $E178
+$115CA  tick_frame_start            [data] frame counter at tick start [C9]
+$115CC  tick_frames_spent           [data] frames spent in the last game tick; never read [C9]
+$115CE  game_tick_objects           = SL $FA52 (+ visor sync) [C9]
+$116CA  triggers_arm_all            = SL $FB28 [C21]
+$11704  party_metabolism            SL $FB62 without water [C51]
+$11832  carried_item_follow         api_86, = SL $FCB8
+$118B8  transit_countdown           SL $FD3E + arms triggers at the end [C21]
+$11E3E  party_walk_tick             SL $1028E, hand slot via ctrl+0xAE [C40]
+$12088  party_arrive_action         = SL $104BE
+$12174  party_gun_tick              replaces SL bow tick: XP+20, fire on ev1, re-aim on ev0 [C38]
+$121AC  party_melee_tick            SL $1077C; silent miss, hit sfx $10/$11 [C35]
+$12294  visor_copy_frame            visor frame/facing = member's [C35]
+$12350  party_consume               flask by frame (food/HP/strength), food [C52]
+$12B82  object_alloc                = SL $11120
+$12CDC  gun_fire_shot               one shot: charge -1, projectile, damage, velocity $80 [C38]
+$12F6C  gun_reaim                   event 0 of the fire script: stop or re-aim [C38]
+$1307A  gun_pick_projectile         stock/barrel -> projectile type and muzzle table [C39]
+$13166  gun_stock_frame             [data] word, -1 = no stock [C39]
+$13168  gun_barrel_frame            [data] word, -1 = no barrel [C39]
+$1316A  gun_damage_table            [data] 12 words by 3*stock+barrel: 6 12 15 6 6 12 8 8 15 6 5 10 [C39]
+$13182  gun_burst_reload            ctrl+0x6B = 1, or 4 for stock frames other than 0/3 [C38]
+$131D8  gun_shot_sound              sound from $12F5A, delayed repeat [C38]
+$13238  anim_script_run             api_f6, = SL $11278
+$134AA  party_apply_damage          HP -= ctrl+0x44, no FORCE [C34]
+$13564  melee_reach_party           api_ea
+$1356C  melee_reach                 api_e6
+$13618  to_hit                      api_ce, = SL $115BE
+$137B4  party_to_hit                = SL $1175A
+$159E6  cmd_process                 SL $13492 + firing members accept commands if ctrl+0x3A b2 [C37]
+$15A54  cmd_table                   [data] command handlers 0-8
+$15C74  cmd_attack                  melee / pistol (script $11) / stock+barrel (script $0C) [C36]
+$15DF2  cmd_cast                    = SL $137C2, unreachable [C47]
+$15E74  vec_toward                  = SL $13844
+$160DA  atan256                     api_106
+$1615C  dir4_toward                 api_fa
+$1647A  spell_icon_tab              [data] api_c6
+$1648A  spell_script_tab            [data] api_be
+$1649A  spell_min_level             [data] api_c2
+$164F6  party_effects_all           SL $13E88 [C53]
+$1651A  battery_totals              sum of tbattery charge/capacity of a member [C42]
+$16594  battery_find_charged        Z if the member has a charged tbattery [C42]
+$165FE  effects_tick_counter        [data] word, +1 per game tick; lamp drain every 128 [C53]
+$16600  party_effects_member        timers + head-lamp battery drain [C53]
+$16740  spell_release               = SL $13F8C, unreachable [C47]
+$167FA  spell_fireball              = SL $14046
+$168BC  projectile_launch           = SL $140B2
+$16BBA  area_effect                 api_b2, = SL $143C2
+$16CE8  area_damage_c               api_5e, used by tflame1/tgrenade/tlaser1 [C44]
+$175DA  monster_ai                  api_6e, SL $14CCE + hurt reaction [C26]
+$1763C  monster_state_table         [data] 9 state handlers [C24]
+$17660  monster_st8_ranged          four attack bits, muzzle flash [C28]
+$17740  monster_ranged_table        [data] bit0 $180EE, bit1 $17F82, bit2 $1804E, bit3 $17FE0 [C28]
+$17850  monster_st5_chase           T +$0A; ranged monsters step on 1/4 of ticks [C27]
+$179FE  monster_st7_melee           + tfraz shot for types in $17B10 [C29]
+$17B10  monster_melee_shot_tab      [data] (type, routine) pairs: $1F,$22 -> $17F82; $FFFF end [C29]
+$17B1E  melee_damage_table          [data] 16 (min,max) pairs, = SL $151B8
+$17B5E  monster_decide              = SL $151F8
+$17BE0  monster_alert               = SL $1527A (same member +0x1C slip)
+$17BFC  monster_step                +0x3C b0 selects the 32-unit table [C20]
+$17C6C  monster_step_tab16          [data] facing -> (dx,dy) +-16 [C20]
+$17C8C  monster_step_tab32          [data] facing -> (dx,dy) +-32 [C20]
+$17E38  monster_territory           = SL $15474
+$17E78  monster_death_check         + explosion for module +0x37 b7 [C30]
+$17EF8  monster_rng                 LFSR with its own state $17F10 [C25]
+$17F10  monster_rng_state           [data] long, initial $12345678 [C25]
+$17F82  monster_fire_tfraz          type 72, damage attack+6 [C28]
+$17FE0  monster_fire_tlaser1        type 70, damage attack+5, sfx 9 [C28]
+$1804E  monster_fire_bullet         type 28, damage attack+6 [C28]
+$180AC  monster_projectile_setup    height 6, +0x29=1, velocity, facing, unshaded [C28]
+$180EE  monster_fire_tflame         type 67, damage attack+8 [C28]
+$18150  monster_death_explosion     tlightin flash at the monster [C30]
+$181BC  pod_spawn_alien             api_2c: type-58 alien at the pod, HP 40 [C64]
+$18278  monster_hurt_retarget       target the nearest living member, state 5 [C26]
+$182D4  monster_los                 = SL $15746
+$190AA  combat_xp_thresholds        [data] 9 words: 300 800 1200 1600 2000 2400 2800 3200 3600 [C45]
+$190BC  magic_xp_thresholds         [data] 9 words: 400 800 1200 ... 3600 [C45]
+$190CE  party_level_up              = SL $16464 with new thresholds [C45]
+$19208  add_combat_xp               (member, n): ctrl+0x36 += n, saturating [C35]
+$1922A  add_magic_xp                (member, n): ctrl+0x38 += n; only spell code calls it [C45]
+$1932E  frame_interrupt_2           level-1 handler, also counts $3C8A2 [C12]
+$1A82A  entry                       relocation, clears, start [C2]
+$1A996  main_loop                   [C8]
+$1B386  max_frames_per_flip         [data] word [C11]
+$1B388  frame_flip                  wait >= 3 frames, = SL $18554 [C11]
+$1B4CA  rng_lfsr                    api_e2, state $3E77E
+$1B5C0  module_ptrs                 [data] module pointer per type (long)
+$1BCAE  pistol_script_pos           [data] fire-script positions by aim (+8 variant) [C36]
+$1BCBE  stock_script_pos            [data] fire-script positions by aim (+8 variant) [C36]
+$3C862  api_block                   [data] engine API block (a6) [C3]
+$3C8A0  game_running                [data] byte; cleared by the code-14 lock -> ending [C61]
+$3C8A2  frame_count                 [data] word, +1 per frame interrupt [C12]
+$3C904  cur_gate_list               [data] long
+$3C974  light_dirty                 [data] word
+$3D100  level_record                [data] 40-byte copy of the llist.obj record [C55]
+$3D124  level_palette               [data] word, llist +0x24 [C55]
+$3D620  anim_event_bits             [data] script event bits
+$3D826  ref_pos                     [data] collision reference position ($FC4(a6))
+$3E77E  rng_state                   [data] long
+$3E786  event_queue                 [data] 48 x 10 bytes
+$3E966  use_queue                   [data] 5 x 6 bytes
+$3EA48  party_ctrl_blocks           [data] 4 x $B6 [C3]
+$3ED20  day_phase                   [data] word
+$3ED22  tick_counter                [data] long
+$3ED26  day_phase_countdown         [data] word
+$3ED32  cur_level                   [data] word, 0-based
+$3ED35  dead_mask                   [data] byte
+$3ED38  leader_ptr                  [data] long
+$40FF0  object_table                [data] api_116

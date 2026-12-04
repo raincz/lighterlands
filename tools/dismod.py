@@ -8,7 +8,7 @@ S = lambda o: struct.unpack('>h', d[o:o+2])[0]
 hdr = W(0x0a)
 ents = {}
 if W(0x02): ents[W(0x02)] = 'AI(+02)'
-if S(0x04) < 0: ents[-S(0x04)] = 'USE(+04)'
+if S(0x04) < 0: ents[-S(0x04)] = 'ICON(+04)'
 if W(0x06): ents[W(0x06)] = 'INIT(+06)'
 if W(0x0c): ents[W(0x0c)] = 'TICK(+0C)'
 # code starts after frame table: find smallest entry

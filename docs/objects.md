@@ -85,8 +85,8 @@ Frames come in sets of 8: 0–3 the door, 4–7 the same door as an orange outli
 | Type | Notes |
 |---|---|
 | all objects | `+0x1A` **weight**, summed by floor switches (×4 for party members and bones). Table 120, bones 90, humanoid monsters 70, chest 40, shield 20, weapons 8–10, coins and keys 1. |
-| carryable items | `+0x1E`/`+0x1F` current/max: food 4–22 (nourishment), bows 10–99 (likely arrows), weapons 23–99 (condition?), default 50/50 |
-| book (15), scroll (16) | use handler returns description text stored in the module (variant depends on the reader); books are containers like chests |
+| carryable items | `+0x1E`/`+0x1F` current/max: food 50 for most rations (4–55 in all; nourishment, party.md), bows 10–99 (charges, 1–3 per shot), weapons 23–99 (condition, worn by swings), torches (fuel), scrolls (power; 1 = spent), default 50/50 (combat.md, magic.md) |
+| book (15), scroll (16) | a scroll holds a spell (`+0x29`) and its power; a book holds up to 6 scrolls as pages (magic.md). Their module code only picks the inventory icon. |
 | fountain (38) | animated; frame 3 = dry. Using an empty flask (type 30, frame 0) on it fills it (frame 1). |
 | torch (1) | lit torches animate frames `(f & ~3) | ((f+1) & 3)` every tick: 0–3 on an x-edge, 4–7 on a y-edge, 8–11 carried; 12–14 unlit (wall x, wall y, carried) |
 | altar (41) | `+0x12` uses left. Bones (12) → resurrect the party member they reference (`+0x22`) with 1 HP. Book/container → recharge contents. Item → `+0x1E = +0x1F` (also refuels torches). Spent at 0 uses. |
@@ -98,8 +98,8 @@ Lever→door and similar wiring goes through the gate table, not object links; s
 ## Module handler entry points
 | Header word | Handler | Called from |
 |---|---|---|
-| `+0x02` | monster AI | — |
-| `+0x04` | if negative, **use** handler at `module − value` (positive: unknown, weapons) | `$11C18` |
+| `+0x02` | animation script table (monsters; not code, see monsters.md) | `$11278` |
+| `+0x04` | **inventory icon**: positive = icon at `module + value`; negative = code at `module − value` that returns the icon (e.g. a scroll's icon by spell and readability) | `$11C18` |
 | `+0x06` | **init**, at level setup | `$3766` |
 | `+0x0C` | **tick** | `$FAC0` |
 

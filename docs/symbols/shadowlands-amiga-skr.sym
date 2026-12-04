@@ -1,0 +1,476 @@
+# Shadowlands, Amiga SKR main program (amiga-prog-4c42ea3d), loaded at $1000 (address = file offset + $1000).
+# Format: ADDR  name  [one-line meaning]; a meaning starting with [data] marks data (not tried as code). Shared by all analysis; keep names stable, one line each.
+# Regenerate the listing with: tools/amiga_listing.py assets/extract/amiga-prog-4c42ea3d/main.bin assets/analysis/skr --symbols docs/symbols/shadowlands-amiga-skr.sym --api 0x32f5e
+# Caveat: the entry code copies $33148.. upward (displacement +$1FBD8) (runs shifted by +$1FBD8) for the title/music; see sound.md.
+#
+#
+
+$1008   level_pack_all_flag         [data] byte: set by game_save -> pack every object 4..N into the current level's list
+$100A   level_pack_objects          pack carried, off-level, then current-level objects into the work buffer; renumber; +0x1B absolute
+$10A4   objtab_clear_from4          objects 4..511: type $FFFF, rest 0
+$10C2   objtab_copy_back            copy the packed work buffer back into the table from object 4
+$10EA   pack_level_objects          current level: chests+contents, books+contents, then all others
+$116E   pack_slot_list              pack the 17 slots of one ctrl block (containers recurse)
+$119C   pack_container_contents     pack a chest/book's six content slots (api_76), books recurse
+$11D2   pack_book_contents          pack a book's six content slots
+$11FE   pack_one_object             copy one 48-byte record to the work buffer, free the source, return new offset in d0
+$123E   pack_write_offset           [data] word: next free offset in the work buffer (starts $C0)
+$1240   pack_offlevel_objects       objects with +0x1B != 0: chests, books (with contents), then others
+$12D4   objects_level_absolute      add cur_level to every record's +0x1B
+$12FA   objects_rebase_level        subtract the new level number from every object's +0x1B
+$1320   level_store_objects         pack objects 4..N of the current level back into the sprites.pak buffer
+$1388   packed_level_count          [data] word: number of records of the current level being stored
+$138A   level_store_current         crunch the current level's records into its bank slot, free them
+$13B8   level_store_all             save path: crunch objects 4..N into the current level's bank slot
+$1402   objects_rebase              rebase level object list into the global table
+$144A   objtab_free_n               free $1388 records from a0
+$1466   level_bank_replace          replace level d1's packed list in the bank $37020 (index $36FD8), shifting the others
+$14F0   objlist_crunch              cruncher for packed object lists (pairs with $43DC)
+$1932   scroll_name_check           scroll is named by spell only if member $358D0 has the magic level
+$1B4E   item_name_spells            [data] item-name entries ($FF,spell,name): FIREBALL..UNDEAD (15 spells)
+$1C1E   msg_dark                    [data] byte: message cell is dark -> box drawn in colour 7
+$1C20   show_message_id             show the text.dat message with id d0 (if found)
+$1E32   text_find                   find text id d0 in the text buffer $44020; d0 = -1 if absent
+$2A22   wall_remove_process         drain $2A92: sfx 9, clear edge bits 3/7/5 (north) or 2/6/4 (west)
+$2A7C   wall_remove_queue           api_7e: queue cell*2|edge for removal (destroy)
+$2A92   wall_remove_list            [data] 6 long entries, negative = free
+$2AAA   wall_remove_clear           mark the 6 wall-removal entries free (level entry)
+$2ABA   gate_find_targeting         api_aa: a2 = the gate whose target id == own +0x26; Z=1 found
+$2AEA   gates_clear_inputs          clear every gate's input bits
+$2B0E   gates_signal                set object's bit in every listed gate (api_ae)
+$2B46   gate_signal_one             set own input bit in one gate; first signal after a change + delay word -> self-reset toggle event, +0x15 b0
+$2B8C   events_run_due              apply due events
+$2C02   event_action_jt             [data] event action jump table
+$2C22   event_queue_clear           mark the 48 event entries free (new game)
+$2C3C   evt_toggle                  event 0/1: unless animating, +0x14 b6 and +0x1C = -1
+$2C52   evt_hide                    event 2: arm triggers, negate type, +0x07 b0; module +0x27 b2 (ttele) keeps type (deferred hide)
+$2C84   event_show                  show action
+$2CD6   evt_on                      event 4: request a change if off and not animating
+$2CEE   evt_off                     event 5: request a change if on and not animating
+$2D06   evt_pulse_if_off            event 6: +0x14 b1 (animate) if off
+$2D16   evt_pulse_if_on             event 7: +0x14 b1 (animate) if on
+$2D26   evt_find_target             find the event's target object by id on this level
+$2D40   event_queue_add             add (delay d0, id d1, action d2, gate d3, level) to the event queue $3537E
+$2D70   use_queue_run               target +0x14 bit 6, +0x1C = item; then events and gates
+$2D9C   gates_evaluate              per-tick gate evaluation
+$2DF6   gate_all_masks              [data] 8 bytes 01 03 07 0F 1F 3F 7F FF: ALL-mode input masks by n-1
+$2DFE   gate_fire                   satisfied gate: set fired, latch on trailer, queue action (+inverse) with re-arm flags
+$2E8C   evt_rearm_a                 [data] re-arm flag word
+$2E8E   evt_rearm_b                 [data] re-arm flag word
+$2E90   gate_release                revert-on-release: clear fired, queue the inverse with delay 0
+$2EBC   use_queue_add               queue a use request (target, item or -1); drained by $2D70 into target +0x14 b6 / +0x1C
+$2EE0   use_queue_clear             mark the 5 use-queue entries free
+$2EF4   object_consume              api_9e: type=$FFFF; if carried, clear the holder's slot
+$2F0E   find_holder_slot            find the slot holding an item: all type-0 objects (no alive test) and chest/book contents
+$2F82   huf_decode                  Huffman decoder
+$3018   ui_font                     [data] 8x8 UI font
+$36A4   level_unpack_objects        decrunch level d0's list into the first free record on, add count, rebase
+$3734   objects_setup_level         per record: +0x1A = module +0x26 unless module +0x27 b0; init handlers for this level
+$3766   objects_init_level          calls module init handlers (+0x06)
+$3990   level_set_gates             points $33000 at the current level's gate list
+$3AB4   object_count_recount        recount used records into object_count_m1
+$3AF0   light_lut                   [data] light index-remap LUTs ($3B00, $3B10)
+$3D58   level_load_map              split map plane A into flags/slot arrays
+$3E92   objects_load                object loader
+$3F7A   type_name_table             [data] 12-byte type names
+$42AC   party_place_start           new game: put members 0-3 on the start cell ($37012/$37013) at quarter spots
+$42EA   party_from_templates        leader ptr from $358DE; copy $35580 templates to objects 0-3; set module/ctrl ptrs
+$4368   objtab_clear                objects 4..511 type $FFFF
+$4380   level_entry_resets          portrait refresh, recentre, clear use queue and wall-removal list
+$4396   party_cell_ptrs             ctrl +0x32 for members 0-3
+$43B4   member_cell_ptr             ctrl +0x32 = map-flags cell of member a0
+$43DC   objlist_decrunch            decruncher for packed object lists
+$45CC   module_load                 type module loader
+$4A3C   key_table                   [data] api_b6: $FF while raw key N is down (keyboard interrupt $16620)
+$985C   drop_nudge_entry            movem save + drop_nudge (called by monster_drop_item)
+$9860   drop_nudge                  push object a2 out of walls with four 0x20 probes (entry $985C saves regs)
+$98F4   party_step_check            walls + objects from index 4 (skips the party); Z=1 free, a1=blocker/-1
+$992C   box_check_obj               walls + all objects, box from mover's module (api_fe)
+$9942   box_check_ext               walls + all objects, box in d2/d3
+$994E   box_check_solid             walls + solid objects excluding a0 and a6 (api_ba, unused)
+$995A   obj_scan_all                object scan from object 0 (with trigger + reference-overlap rules)
+$9966   obj_scan_from               object scan core, a1=start d7=count-1
+$9A52   obj_scan_solid              solid-only scan excluding a0/a6
+$9AC0   obj_scan_creature           creature (+0x27 b5) solid overlap scan, used by party melee reach
+$9B2A   obj_find_creature           party/creature overlapping box (api_62; mine trigger)
+$9B98   box_wall_check              footprint box vs wall edges; api_10e
+$9BE6   box_wall_cases              16-way jump table of edge tests (code)
+$9D90   view_class_cells            classes the 315 cells in view into $279FA
+$9FB4   draw_floor                  floor drawing
+$A800   panel_button_jt             [data] 7 panel button handlers
+$AA28   member_clear_actions        +0x14 &= $8D0A, +0x07 &= $FC, script 0 unless asleep
+$AAEE   ui_mouse_handler            frame-interrupt UI handler; ignores clicks during leader scripts 3/5/$B/$10
+$AB9C   ui_mode_click_jt            [data] click handler per cursor mode
+$ABD4   ui_click_sound_latch        [data] byte: latch of the dead click sound
+$ABE6   ui_click_sound_dead         sfx $15 on left press; unreachable (no reference)
+$AC16   ui_mode_examine             cursor mode $A click: picker $B396 -> command 7
+$ACF8   ui_mode_rotate_repeat       cursor mode $C: auto-repeat for the ring-rotation buttons
+$AD3A   ui_mode_wait_release        cursor mode 9: on button release return to the mode saved in $AD38
+$AD4C   ui_mode_main                cursor mode 6 click: picker $B284 -> command 4 (use on) / 6 / 8
+$AEB6   ui_attack_or_cast           click handler: hand empty/weapon -> command 6, spell item in use mode -> command 8
+$AF90   ui_cmd_attack               build command 6 (target = object under cursor if index >= 5, else walk)
+$AFDA   ui_book_rotate              rotate book pages +12<-+18<-+1C<-+20<-+22<-+24<-old +12
+$B00D   ui_hand_attacks             [data] byte: hand empty / weapon / bow -> attack command
+$B00E   ui_hand_casts               [data] byte: hand item module +0x25 bit 6 (tbook, tscroll)
+$B00F   ui_cursor_on_altar          [data] byte: object under cursor is an altar (type $29)
+$B014   ui_mode_walk                cursor modes 2/4 click: command 0
+$B098   ui_wall_click               [data] byte: last pick hit a wall face
+$B09A   ui_mode_take                cursor mode 3 click: picker $B1A0 -> command 1 (take) or 3 (operate)
+$B19A   ui_target_object            [data] long: object under the cursor (-1 none), cast/attack target
+$B1A0   pick_take_target            mode-3 picker: carryable items, levers/bricks; radius $80
+$B284   ui_pick_target_object       choose $B19A: object within octlen $80 of the clicked floor point
+$B396   pick_examine_target         mode-$A picker: module +0x25 b4 (sign, fountain) or b5 (food, flask)
+$B470   ui_mode_put_throw           cursor mode 5 click: within $100 command 2 (put), else command 5 (throw)
+$B5F8   party_ptrs                  [data] api_102: 4 long ptrs to party records $44E20+$30*i
+$B608   time_of_day_tick            tick counter $358CA; day-phase countdown $358CE; phase $358C8 (sets light_dirty)
+$B63E   day_phase_lengths           [data] 4 words: 60, 16250, 60, 16250 game ticks per phase
+$B646   light_sources               party lights and lit objects into map flags bits 0-1
+$B6D4   light_member                member's LIGHT-spell light (ctrl +0x6C/+0x6E) into the map
+$B70E   light_reset                 set map flag bits 0-1 for all cells (outdoor: time of day)
+$B782   daylight_table              [data] outdoor base light by $358C8
+$B7B8   light_mark_cell             raise a cell's bits 0-1
+$B7EC   light_spread                spread light intensity d2 from a cell through the $B932 tree (walls block)
+$B80E   light_spread_node           recursive node of light_spread
+$B86A   light_edge_tests            [data] 8 ptrs: per-direction edge tests (N,NE,E,SE,S,SW,W,NW from bit 7)
+$B88A   edge_open_n                 Z=1 if north edge of cell a5 open; a4 = north cell
+$B894   edge_open_e                 Z=1 if edge to east cell open; a4 = east cell
+$B89E   edge_open_s                 Z=1 if edge to south cell open; a4 = south cell
+$B8A8   edge_open_w                 Z=1 if west edge open; a4 = west cell
+$B8B2   edge_open_ne                Z=1 if either L path to NE cell open
+$B8D2   edge_open_se                Z=1 if either L path to SE cell open
+$B8F2   edge_open_sw                Z=1 if either L path to SW cell open
+$B912   edge_open_nw                Z=1 if either L path to NW cell open
+$B932   light_tree                  [data] light/visibility propagation tree: {mask, threshold, child words}
+$C3A4   visibility_flood            marks cells visible from the leader (light tree, intensity $50) in map_slots bit 7
+$C40C   view_visibility_node        recursive node of view_visibility (was mislabelled vblank at $C408)
+$C5A4   frame_count_c5a4            [data] word: frames counted by frame_irq (settling ticks at level entry)
+$C612   frame_interrupt             level-1 interrupt raised by the copper at line $10: frame counters, UI handler $AAEE
+$CA64   pick_floor_point            screen point -> map pos (1/8 cell), saved at $CA7A/$CA7C
+$CA7E   pick_floor_core             screen -> view cell -> map cell -> sub-cell
+$CD5A   pick_cell_inside            tail of screen-point->floor pick: Z=1 if the picked view cell is inside the map (NOT a movement check)
+$D740   project_screen              screen pos = (x+y)/16, (y-x)/32
+$D76E   draw_object                 object draw (pixel bank per direction)
+$D7CA   blit_object                 blitter, no mirroring
+$D928   thrown_slots_clear          free the 8 thrown slots (game start only)
+$D940   thrown_items_ground         height 0 for thrown items frozen by a teleporter (before level store)
+$D96A   thrown_items_tick           move 8 thrown-item slots, collide, drop
+$DA0C   damage_object               damage routine
+$DAA8   thrown_height_tab           [data] height (+0x06) by remaining flight ticks
+$DACA   thrown_item_start           claim a slot, height 0x12
+$DB10   thrown_item_cancel          free the slot holding object a1 (api_8e)
+$DB4C   ui_disable                  clear UI enable byte $DCFA and the pointer sprites
+$DB8A   ui_enable                   set UI enable byte $DCFA
+$DCFA   ui_block                    [data] api_4e: mouse x/y (+2/+4), buttons +$119/+$11A, cursor mode +$112
+$DE0C   ui_cursor_mode              [data] word: cursor mode 0..$C ($112 off $DCFA)
+$DE76   drawlist_build              draw-list builder, skips hidden objects
+$DF4C   objtab_trim_tail            object_count_m1 -= 1 if the last record is free (once per main-loop iteration)
+$E048   formation_keys              F1..F5 (raw $50-$54) -> formation_select, ignored in cursor mode 2
+$E086   formation_select            d0 = preset: save grids to bank[cur], load bank[d0], mark buttons
+$E178   party_encumbrance           weights; sets +0x07 bit6 (half step) when overloaded
+$E238   inv_mode                    [data] word: inventory mode 0 idle, 1 item on cursor, 2 formation marker on cursor
+$E246   party_wake_on_hit           +0x07 b5 (asleep) -> clear, script pos 6 (wake), +0x10=$0202
+$E250   party_sleep_toggle          toggle sleep: sleep sets countdowns 60/50/100, script $13, period $22
+$E296   party_light_flags_all       api_ca: recompute ctrl +0x2A bit 0 for all four members
+$E2C0   party_light_flag            ctrl +0x2A bit 0 = LIGHT spell running or a lit emitter in slots 0-15
+$E312   inv_shown_member            [data] word: member number shown in the inventory
+$E4F2   inv_member_zones            per other member: status 0-4; hide its give/shield zones unless alive, same level, visible, |dx|<=$C0, |dy|<=$100
+$E5AA   inventory_screen            inventory screen loop (game keeps ticking, 3 frames per iteration)
+$E8B6   inv_exit_drop_item          inventory closed with an item on the cursor: drop it at its owner's feet
+$E970   inv_exit_return_marker      inventory closed with a formation marker: put it back
+$E98C   inv_click                   inventory click handler: mode dispatch, right press closes
+$E9CA   inv_mode_jt                 3 bra.w: $E9D6 mode 0, $ECBC mode 1, $F116 mode 2
+$E9D6   inv_mode0_click             slots, formation grids, portraits, ring buttons, preset buttons
+$EB5A   inv_buttons_click           FORCE / sleep / disk-menu buttons ($12E80)
+$EBA6   inv_force_button            force <-> charges: recharge scrolls from force, or drain an item's +0x1E into force
+$ECB1   force_gain_table            [data] force gained per drained point by magic level 0..10 ($75,1,2,2,2,3,3,3,3,3,4)
+$ECBC   inv_mouth_zone              inventory: consume the cursor item at the mouth zone ($12E8E)
+$EDA6   inv_take_item               inventory: lift item from slot d7 (armour slot: remove shield armour)
+$EEC8   shield_armour_table         [data] 6 bytes by shield frame: 10,20,30,40,50,0
+$EECE   container_slot_offsets      [data] 6 words: +0x12 +0x18 +0x1C +0x20 +0x22 +0x24
+$EEDA   inv_place_item              inventory: drop held item into slot d7 (armour slot only takes type 40)
+$F066   shield_equip                +0x22 += shield value; ctrl+0x4D = value
+$F094   shield_swap                 +0x22 -= old shield, += new; ctrl+0x4D = new
+$F0D2   container_set_holder        holder +0x16 of a chest/book's contents (recursive into books)
+$F116   inv_formation_drop          mode 2: drop or swap the formation marker in a grid cell
+$F1B8   inv_member_clear_actions    shown member: +0x14 &= $8D0A, +0x07 &= $FC, script/frame/period 0 unless asleep
+$FA52   game_tick_objects           per-frame: commands, thrown items, object ticks
+$FAC0   objects_tick                calls module tick handlers (+0x0C)
+$FB28   triggers_arm_all            set +0x07 bit7 on every trigger object (after a show event)
+$FB62   party_metabolism            per tick: food/water countdowns, regen 3 str-or-HP, starvation damage
+$FC72   creature_rehome             api_3a: teleported creature outside its box gets home cell-4 (>=0), range 8x8
+$FCB8   carried_item_follow         copy monster pos/level to its carried object (api_86)
+$FD3E   transit_countdown           +0x09 countdown for objects in teleport transit
+$FDA2   octdist                     api_10a: max(|dx|,|dy|)+min/4 between a0 and a1; unused
+$FDF8   visibility_pass             per-frame visibility pass
+$FEAE   tplayer_tick                party member tick: cell ptr ctrl+0x32, run anim script, footstep sfx, dispatch by script
+$FF84   party_land                  party landing after pit/teleport
+$10004  party_tick_script           dispatch on script 5 (revive) / 3 (death) / else HP==0 -> script 3
+$10024  party_member_died           death script event 2: bones, clear state, drop 17 slots in the cell, reset timers
+$100B2  party_revive_done           script 5 event 1: clear dead bit in $358DD, script 0
+$100D8  party_hp_zero_check         HP (+0x20)==0 -> script 3 (death); else formation/walk/actions
+$1014A  party_action_dispatch       pick action handler from +0x14/+0x15 bits (pickup, use, attack, bow, use-on)
+$101EA  act_take_events             take: ev1 -> $13B96, ev0 -> done
+$1021A  act_put_events              put: ev1 -> $13CA2, ev0 -> done
+$10242  act_use_events              operate/use: ev1 -> use_queue_add(target, hand item or -1, member)
+$1028E  party_walk_tick             walk toward ctrl target: track, turn 45/tick, detour, step
+$10470  party_cell_change           leader: recompute visibility; light-flag member: light_dirty
+$104BE  party_arrive_action         on arrival: choose item scripts 7-10, or melee probe -> script 2/0x12, or detour
+$105AA  party_bow_tick              bow (+0x07 b0): ev1 spawn tmissile (cost 1-3 charges), ev0 re-aim or stop
+$1073A  arrow_start_offs            [data] 4 x (dx,dy) 16-unit start offset of an arrow by dir4 of its velocity
+$1074A  party_bow_reaim             target alive: $1D = dir4*2, +0x10 = 2 (next shot)
+$1076C  bow_damage_table            [data] 16 bytes: arrow damage by (combat+magic)/2 + extra cost, 4..28
+$1077C  party_melee_tick            melee: ev1 = blow (xp 20, wear, probe, alert, hit roll, HP-), ev0 = end/repeat
+$10850  party_examine_tick          command 7 action: read sign / drink fountain / consume object
+$10904  party_drink                 flask by frame: 1 water, 2 force, 3 strength boost, 4 armour boost, 5+ heal
+$10A5A  party_carry_sync_entry      a1 = ctrl, then party_carry_sync
+$10A5E  party_carry_sync            inventory/container positions follow the member (api_92)
+$10B4C  party_step                  0x20 (0x10 overloaded) step with $98F4; stairs/exit/aggro on bump
+$10C10  party_quadrant_tab          [data] landing sub-cell per member: 40/40 C0/40 40/C0 C0/C0
+$10C18  stairs_entry_offs           [data] per stairs frame (x,y) offsets into the stairs
+$10C94  party_step_table            [data] 8 x (dx,dy) = 0x20
+$10CEE  party_step_slow             [data] 8 x (dx,dy) = 0x10
+$10D3E  formation_issue             leader moved: send followers to rotated formation points
+$10D44  formation_issue2            formation core (grid $35356)
+$10DA0  party_detour                sideways detour after a blocked step (+0x23 countdown)
+$10E8E  party_detour_reface         face target cardinally during a detour
+$10EF4  formation_follow            rotate offset by leader facing, queue walk command
+$10FDA  formation_rot_tab           [data] 8 x 2x2 matrices (x0x80)
+$1101A  formation_single_leader     clear +0x14 bit 5 on the other members of the leader's formation grid
+$11080  party_make_bones            allocate bones (type 12) at the member; member type -> $FFFF; set dead bit
+$11120  object_alloc                free slot (type $FFFF) from index 4 up; N on failure
+$111AC  push_out_of_slab            api_72: push party/solid creatures out of box (d0,d1,d2,d3) after a door move
+$11278  anim_script_run             animation script interpreter (api_f6)
+$112D2  anim_op_jt                  [data] 11 long ptrs for script ops $80-$8A
+$11384  anim_op_random              8A p d: jump d if p >= rnd byte (unsigned)
+$113AC  monster_drop_item           drop carried object at pos & $FFE0, nudge (api_8a)
+$11426  party_apply_damage_all      run party_apply_damage for members 0-3
+$1143A  party_apply_damage          ctrl+0x44 through force pool ctrl+0x52 into HP +0x20; wakes a sleeper
+$114A8  party_reach_probe           melee reach: thin box ahead, walls then creature scan
+$114AC  party_reach_probe_d6        melee reach slab in facing d6 (x/y -0x41/+0x40, 0x38x1), walls then creatures 4..N
+$1150C  melee_reach_party           d7=3, a1=party: any member in front probe -> NE, a1
+$11514  melee_reach                 api_e6: front probe (1 unit thick) vs 0x40 boxes
+$11546  melee_probe_jt              [data] word offsets per facing/2
+$115BE  to_hit                      clamp(50+2*att-(def-25),1,99) vs d100 (api_ce)
+$1165A  d100_table                  [data] 256-byte d100 table used by to_hit
+$1175A  party_to_hit                party melee: 50+2*lvl-(def-25)+cond, d100; damage weapon/fist+str-armour -> d3
+$11830  party_to_hit_fist           bare-hand branch of party_to_hit: damage rand(1..6)+str bonus
+$118CA  strength_dmg_bonus          d5 = -10/0/10/20/30/40 for strength <11/<31/<51/<76/<91/>=91
+$118F6  condition_hit_bonus         d4 = -10/0/10/15/20/25 for weapon +0x1E <11/<26/<76/<91/<99/>=99
+$11922  rand_range                  d0 + (RNG high word mod (d1-d0+1)); does NOT step the RNG
+$1193A  weapon_cond_scale           scale weapon min/max by (+0x1E<<8)/+0x1F, each >=1, max>=min
+$11994  party_hp_bars               draw the four portrait HP bars (+0x20 vs ctrl+0x50)
+$11B8E  portrait_layout_toggle      Esc: switch between the two portrait layouts ($11C12)
+$11BA4  party_portrait_layout       portrait positions into ctrl +0x54/+0x56/+0x58
+$11C14  object_icon_entry           movem save + object_icon
+$11C18  object_icon                 module +0x04: icon at module+v, or code at module-v that returns the icon (not a use handler)
+$11C7C  party_carry_level           carried items (and carried dead members) follow a level change
+$11D48  party_level_arrive          api_96: set +0x1B / away mask $3557C; new leader; all away -> switch level
+$11DD8  leader_by_away_mask         [data] 16 bytes: first member not away for each away mask ($FF = none)
+$12274  portrait_dmg_display        show damage taken ctrl+0x44 on the portrait, move to ctrl+0x48, clear ctrl+0x44
+$12CB2  ui_hit_zone                 find zone d7 in a (x,y) list at a0 with size d5 x d6, -1 none
+$12D38  inv_slot_positions          [data] screen x,y per inventory slot (0 hand, 1-15 pack, then portrait hands/shields)
+$12DB2  inv_formation_grid1_zones   [data] 16 x (x,y) 11x11 cells of formation grid 1
+$12DF4  inv_formation_grid2_zones   [data] 16 x (x,y) 11x11 cells of formation grid 2
+$12E36  inv_preset_zones            [data] 5 x (x,y) 18x6 formation preset buttons
+$12E4C  inv_portrait_zones          [data] 4 x (x,y) 54x47 portrait zones
+$12E5E  inv_ring_zones              [data] 8 x (x,y) 8x8 ring-rotation buttons (2 per member)
+$12E80  inv_buttons                 [data] 3 zones: force button, sleep, exit
+$12E8E  inv_mouth_zone_pos          [data] (148,165) 16x16 zone
+$133F6  ui_mode_modal               cursor mode 8: modal dialog buttons; Return confirms a single-button box
+$13492  cmd_process                 run queued commands for idle/walking members
+$134E4  cmd_jt                      [data] command handlers (0 walk ... 5 throw ...)
+$13508  cmd_walk                    +0x14 bit1, ctrl target x/y
+$13518  cmd_pickup                  command 1: +0x14 bits 1,4; target; script walk
+$1353E  cmd_put                     command 2: +0x14 bits 1,6; put point ctrl +0x2C/+0x2E
+$13562  cmd_operate                 command 3: +0x15 bit 0 (operate target, no item)
+$1358E  cmd_use_item                command 4: +0x15 bits 0,2 (use the hand item on the target)
+$135BA  cmd_throw                   facing, velocity, flight time, start thrown item
+$136FA  cmd_attack                  command 6: target x/y/object, +0x15 b4; fists/melee walk, bow script 0x11, else none
+$13736  cmd_attack_melee            command 6 melee/fist branch: walk to target, script 1
+$13760  cmd_attack_bow              command 6 bow branch: refuse at charge 1, script 0x11, +0x07 b0, +0x10=2
+$1379C  cmd_examine                 command 7: +0x15 bit 5 (read / drink / consume target)
+$137C2  cmd_cast                    command 8: store target/source, velocity, cast script $13E1C, +0x15 b6/b7
+$13844  vec_toward                  scale (dx,dy) to length d2 (approx |v| = max + min/4)
+$138A8  cmd_height_flags            command flags word bits 1/0 -> ctrl +0x2A bits 1/2
+$138CE  cmd_enqueue                 copy 16-byte command at a0 into queue $33960
+$13AAA  atan256                     angle 0..255 from (dx,dy), 0=+x, 0x40=+y (api_106)
+$13B2C  dir4_toward                 api_fa: cardinal facing 0/2/4/6 from (dx,dy)
+$13B62  find_wall_item_at           find a wall-mounted object at exact position d0/d1
+$13B96  party_pickup                pick up: new item to the hand, old hand to first free slot (full: swap)
+$13CA2  party_put_down              put the hand item at ctrl +0x2C/+0x2E (wall mount if allowed), shift ring
+$13D4A  contents_follow             api_9a: position/level/transit to container contents and carried bones' member
+$13DC4  inv_rotate_back             ring rotation: slots 0..14 -> 1..15, slot 15 -> hand
+$13DD6  inv_rotate_fwd              ring rotation: hand -> slot 15, slots 1..15 -> 0..14
+$13DE8  inv_shift_out               slots 0..14 <- 1..15 (hand removed; caller empties slot 15)
+$13DFA  inv_shift_in                slots 1..15 <- 0..14
+$13E0C  spell_icon_tab              [data] api_c6: scroll icon index per spell (15 bytes)
+$13E1C  spell_script_tab            [data] api_be: tplayer cast script per spell ($0C-$0F)
+$13E2C  spell_min_level             [data] api_c2: minimum magic level (ctrl+0x3B) per spell: 0,0,then 4
+$13E3C  party_death_reset           clear light/boost timers, armour +0x22 = 0, strength = max (ctrl +0x4D kept)
+$13E88  party_timers_all            per tick: highlight, light-spell, armour/strength potion timers
+$13EA6  party_effects_tick          UI timers, light rise/fade/duration, armour and strength timers
+$13F8C  spell_release               cast event: rotate hand book, dispatch $13FE8[scroll +0x29]
+$13FE8  spell_jt                    [data] 15 bra.w to the spell handlers
+$14024  spell_magic_xp              caster ctrl+0x38 += scroll +0x1E + 20
+$14042  spell_caster                [data] long: caster record of the current release
+$14046  spell_fireball              spell 0: tfireb, +0x1E = (p+4)/2*(L/3+1)+30
+$140B2  projectile_launch           set velocity +0x16/+0x18, facing, flags of a new missile
+$14108  spell_light                 spell 1: member light, ctrl+0x6C/+0x6E/+0x6F, +0x2A bits 0/4/5
+$1418A  light_intensity_tab         [data] 18 bytes by magic level: 20 30 30 30 40 40 60..
+$1419C  light_duration_tab          [data] 18 bytes by magic level: 00 0A 0A 14 14 14 1E.. (+p+20)<<5
+$141AE  spell_armour                spell 2: record +0x22 += amount (cap 99), ctrl+0x70 += duration
+$141E6  spell_heal                  spell 5: HP += p/2..3p + 1..8, cap ctrl+0x50
+$1424C  spell_strength              spell 6: ctrl+0x3C += amount (cap 99), ctrl+0x76 += duration
+$14284  spell_mine                  spell 3: mine at clicked point & $FFE0, +0x1E = 3*(p+4)/2*(L/3+1)
+$14312  spell_freeze                spell 4: freeze, +0x1E = min(255, p*(1|2|3) + 120)
+$143C2  area_effect                 api_b2: 13-cell area around (d0,d1) minus wall-occluded cells, callback $3314A
+$14440  area_damage_a               area damage (api_6a)
+$14490  area_damage_b               area damage (api_56)
+$144EC  area_cb_stop                api_66: area callback returning 0 (stops scan); unused
+$144F0  area_damage_c               area damage (api_5e)
+$1451E  freeze_effect               api_5a: target +0x11 += power unless module +0x37 b7
+$14542  area_occlude                remove wall-occluded cells from the 13-cell area pattern (edge tests $145C0)
+$145C0  area_edge_tests             [data] edge-test routine table for area occlusion
+$145E0  area_pattern                [data] 13 x (x, y, falloff) built by area_occlude; falloff 0..3
+$14608  area_offsets                [data] 13 (dx,dy) cell offsets of the area diamond
+$14622  spell_buff_amount           armour/strength amount d0 and duration d1 by magic level band
+$146A4  spell_waterball             spell 7: twaterb, +0x1E = (p+4)/2*(L/3+1)
+$14712  projectile_launch_unlit     waterball launch: height 6, velocity, facing, +0x15 bit 7 only
+$1474A  spell_darkness              spell 8: remove member light, douse carried torches
+$1477A  darkness_douse_torches      clear +0x15 bit 6 of torches in 16 inventory slots
+$147A8  spell_lightning             spell 9: tlightin at the clicked point
+$14840  spell_poison_cloud          spell 10: tpcloud, life 6p, decay +0x25 3/2/1, flight +0x12
+$14900  volley_spread               two side velocities at about +-8 degrees
+$1492E  spell_multi_fireball        spell 11: 3 tfireb (volley_spread), no +30
+$149E4  spell_multi_waterball       spell 12: 3 twaterb
+$14A98  spell_unlock                spell 13: tunlock bolt
+$14B1A  spell_undead                spell 14: tnonmat bolt (hurts undead, heals others)
+$14CCE  monster_ai                  shared monster AI (api_6e)
+$14D24  monster_ai_state_jt         [data] 9 longs: 0 walk,1 turn L,2 turn R,3 look,4 dying,5 chase,6 pursue,7 melee,8 ranged
+$14D48  monster_st8_ranged          AI state 8: face target, play script 6, fire on event bit 1
+$14E1A  monster_ranged_jt           [data] 3 long ptrs: $155C2, $15620, $1569C (module +0x37 bits 0-2)
+$14E26  monster_st0_walk            AI state 0: walk forward; blocked -> turn state 1/2
+$14E60  monster_st1_turn_left       AI state 1: facing -= 2 while +0x28 runs
+$14E72  monster_st2_turn_right      AI state 2: facing += 2 while +0x28 runs
+$14E84  monster_st4_dying           AI state 4: rts (death handled by $154B4)
+$14E86  monster_st3_look            AI state 3: idle script 0, party scan every +0x2A ticks
+$14F26  monster_st5_chase           AI state 5: chase visible target, ranged roll, melee entry
+$15016  monster_lost_sight          state 5 -> 6: face last direction, +0x28 = $80
+$15040  monster_chase_drop          state 5 -> 3 (target invalid / outside territory)
+$1505C  monster_st6_pursue          AI state 6: walk straight toward last-seen direction for <=128 ticks
+$1509E  monster_pursue_drop         state 6 -> 3, undo pursuit speed-up
+$150C6  monster_st7_melee           AI state 7: cooldown, face, reach test, script 2, blow
+$1517A  melee_damage                melee damage by class
+$151B8  melee_damage_table          [data] (base, spread) x 16
+$151F8  monster_decide              d16 decision: +0x28 countdown, new state/count/script
+$1522A  monster_decide_state        [data] 16 bytes: d16 -> state (8x0, 2x1, 2x2, 4x3)
+$1523A  monster_decide_count        [data] 4 bytes per state: 8,1,1,4 (+0x28)
+$1523E  monster_decide_script       [data] 4 bytes per state: 1,0,0,0 (+0x1C)
+$15242  monster_target_valid        target +0x2B on level, alive, inside territory
+$1527A  monster_alert               party bumped/meleed creature a1: target = member, state 5 (unless 7); writes $0100 to the MEMBER +0x1C
+$15296  monster_step                one 16-unit step on facing: territory, walls, objects
+$152F4  monster_step_table          [data] 8 x (dx,dy) = 16 units
+$15314  monster_chasing_flag        [data] byte: $FF in chase/pursue, 0 while wandering (light-zone override)
+$15316  monster_step_zone           step entry; +0x07 bit5 adds the light-zone test (map flag bits 0-1)
+$1541E  monster_step_table2         [data] copy of the step table
+$1543E  party_in_territory_mask     d4 = bitmask of party members inside the monster's box
+$15474  monster_territory           territory (home box) check
+$154B4  monster_death_check         HP 0 -> state 4/script 3; event bit 2 -> remove + drop item
+$15524  rng_next                    LFSR step of $35376 -> d0 (copy of $1862E)
+$1553C  rng_next_d6                 LFSR step into d6 (dead code, no caller)
+$15554  monster_pursuit_speedup     aggr>=8 & module +0x36 b4: +0x10 -= 1, flag +0x07 b4
+$15586  monster_bumped_party        blocker a1 is a living party member -> target it
+$155AA  monster_scan_reload         +0x2A = (10 - (+0x25>>4))*4: party-scan interval (not a speed)
+$155C2  monster_ranged_1            ranged attack (module +0x37 bit)
+$15620  monster_ranged_2            ranged attack
+$1569C  monster_ranged_3            ranged attack
+$15746  monster_los                 LOS from monster cell to a1's cell, range +0x2C
+$15770  los_trace                   cell DDA LOS (api_f2): Z=1 visible
+$158F8  los_step_n                  LOS step y-1 (north wall of current cell)
+$15902  los_step_e                  LOS step x+1 (west wall of next cell)
+$1590A  los_step_s                  LOS step y+1 (north wall of next cell)
+$15914  los_step_w                  LOS step x-1 (west wall of current cell)
+$1591C  los_step_ne                 LOS diagonal x+1,y-1 (either L path open)
+$1593E  los_step_se                 LOS diagonal x+1,y+1
+$15962  los_step_sw                 LOS diagonal x-1,y+1
+$15984  los_step_nw                 LOS diagonal x-1,y-1
+$159E8  game_save                   templates <- objects 0-3, pack level, write saved.dat ($35296, $ED8A bytes)
+$1604E  game_load                   load saved.dat into $35296 (asks for the save disk)
+$16142  saved_dat_name              [data] "saved.dat" file name
+$1643E  combat_xp_thresholds        [data] words by combat level 0..9 (0 = never)
+$16440  combat_xp_table             [data] 9 words: combat XP needed for level 1..9+ (300,800,800,800,1000,1200,1600,1800,2000)
+$16450  magic_xp_thresholds         [data] words by magic level 0..9: 2000 400 800 800 800 1000 1200 1600 1800 2000
+$16452  magic_xp_table              [data] 9 words: magic XP needed (400,800,800,800,1000,1200,1600,1800,2000)
+$16464  party_level_up              per tick: combat/magic XP over threshold -> level+1, max str/HP up, sfx 0x1C
+$1659E  add_combat_xp               ctrl+0x36 += word arg (saturating $FFFF); args: member ptr, amount
+$165C0  add_magic_xp                ctrl+0x38 += word arg (saturating $FFFF)
+$17870  entry_relocate              copies $32E86..$5D2A2 up to $52A5E
+$17986  copper_irq_list             [data] copper list fragment: wait line $10, INTREQ $8001
+$17DFA  game_over_check             all four dead ($358DD == $0F): 40 loops, "YOU HAVE FAILED IN YOUR QUEST", restart
+$17EAC  game_over_text              [data] "YOU HAVE FAILED IN YOUR QUEST. CLICK MOUSE BUTTON"
+$17F0E  footsteps_enabled           [data] byte: $FF = leader footstep sound on (key F toggles)
+$17F10  main_input_keys             F footsteps, H pause, Esc portrait layout, F1-F5 formation, light-flag refresh
+$17F8C  level_enter                 level entry sequence: resets, load, cell ptrs, command queue clear, settle
+$18006  leader_level_check          leader on another level -> level switch, else recentre the view
+$180EA  light_update                if light_dirty: light_reset + light_sources
+$182AE  level_settle_ticks          run game ticks without drawing until 50 frames have passed
+$182DE  settle_tick                 one silent settling tick
+$184D4  wait_frame                  wait for the next frame interrupt
+$18554  frame_flip                  wait >= 3 frames since the last flip, swap buffers
+$1862E  rng_lfsr                    api_e2: x = x<<1, eor $1D872B41 if no carry
+$18702  module_ptrs                 [data] runtime module pointer per type
+$18906  tplayer_module              [data] built-in type-0 module (box 0x40, class 0x8000)
+$279FA  view_cell_class             [data] per-view-cell class: 0 beyond map, 1 edge ring, ...
+$283F0  sfx_frames_since            [data] word: frames since the last effect request (frame irq ++, request clears)
+$283F2  sfx_last_id                 [data] word: never written (0): only effect 0 is repeat-filtered
+$283F4  sfx_silence                 [data] 2-word silent loop buffer
+$283F8  sfx_init                    DMA on, all channels on silence, volume 64
+$28456  sfx_play_count              [data] word: incremented per request, never read
+$28458  sfx_mute                    [data] byte: set during level settling, requests ignored
+$2845A  sfx_request                 api_ee: play effect (push id, then pitch slot); channels 2+3 only, not positional
+$284E6  sfx_periods                 [data] 8 Paula periods: 700 436 1100 1300 1500 1700 1900 132
+$284F6  sfx_variants                [data] 12 x (sample, slot) for effect ids $15-$20
+$28526  sfx_play_ch23               write pointer/period/length to channels 2 and 3 (always taken)
+$28544  sfx_sample_ptrs             [data] 22 longs: sample n = ptr n .. ptr n+1
+$32F5E  api_block                   [data] engine API/globals block, a6 in module handlers
+$33000  cur_gate_list               [data] pointer to current level gate list
+$33004  view_recentre_flag          [data] byte: recentre view / leader-level check
+$33006  object_count_m1             [data] object count - 1 ($A8(a6))
+$33070  light_dirty                 [data] word: recompute cell light ($B70E/$B646) next frame
+$3314A  area_damage_ptr             [data] pointer to area-damage pattern
+$337F8  cur_level_record            [data] copy of current level record ($337FA height, $337FC floors)
+$3381C  level_palette               [data] word: level record +36 (1 = outdoor: day/night light)
+$33960  cmd_queue                   [data] 6 x 16-byte commands
+$339C0  cmd_build                   [data] command being built by UI/formation
+$33D40  anim_event_bits             [data] script event bits (86 b)
+$33F46  move_ref_pos                [data] mover position before the step ($FE8(a6)); x word, $33F48 y
+$34B4C  map_flags                   [data] map plane: walls/light flags, 64 wide
+$34B50  map_slots                   [data] floor slot plane
+$34B54  map_walltex                 [data] wall texture per edge
+$35296  save_area                   [data] start of the saved block ($ED8A bytes, saved.dat)
+$3529A  formation_presets           [data] 5 x 32 bytes: grid 1 + grid 2 per preset (saved)
+$3533A  formation_preset_marks      [data] UI text with the 5 preset button colours
+$35354  formation_preset_cur        [data] word: current preset 0-4
+$35356  formation_grids             [data] two 4x4 grids of member numbers (runtime)
+$35376  rng_state                   [data] LFSR state (image value $DFF0BFF0)
+$3537E  event_queue                 [data] 48 x 10 bytes
+$3555E  use_queue                   [data] 5 x 6 bytes: target, item, member
+$3557C  party_away_mask             [data] byte: members on another level
+$3557D  level_switch_pending        [data] byte: bit 7 clear = switch to level $3557E
+$35580  party_templates             [data] 4 x 48-byte member record templates (saved)
+$35640  party_ctrl_blocks           [data] 4 control blocks of $A2 bytes (api_d2..api_de)
+$358C8  day_phase                   [data] word 0..3: dawn, day, dusk, night
+$358CA  game_tick_count             [data] long: game ticks since new game (no reader)
+$358CE  day_phase_countdown         [data] word
+$358D0  ui_selected_member          [data] long: member shown in the inventory/sheet ($2972(a6))
+$358DA  cur_level                   [data] word: current level number
+$358DC  party_unavailable_mask      [data] byte: away or not visible (portrait dimming)
+$358DD  party_dead_mask             [data] byte: bit n = member n dead (set at bones creation, cleared on revival)
+$358DE  party_leader_num            [data] word: leader's member number
+$358E0  party_leader                [data] pointer to the controlled member
+$358E4  panel_highlight             [data] byte: panel button highlight bits
+$358E6  thrown_slots                [data] 8 x 14 bytes: timer, vx, vy, object, thrower
+$35958  party_faces                 [data] faces.dat, 4 x 1440 bytes (saved)
+$38C2A  char_create_stats           (relocated block) sliders ctrl+0x90..96 -> combat 1-3, magic 1-3, str 5-20, HP 10-30
+$38CBC  char_slider_map             d0 = lo + (((s<<8)/101)*(hi-lo+1))>>8
+$44E20  object_table                [data] global object table (api_116)
