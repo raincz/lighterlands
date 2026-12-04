@@ -8,7 +8,7 @@
 //! table; archetypes and record layouts are taken from there where the module's class flags
 //! and use agree, and from the class flags for the new types.
 
-use super::{Pieces, Sources, TypeEntry, TypeInfo};
+use super::{Beyond, Pieces, Sources, TypeEntry, TypeInfo};
 use crate::audio::AudioPieces;
 use crate::media::Kind;
 use anyhow::{Context, Result};
@@ -155,6 +155,11 @@ pub fn load(s: &Sources) -> Result<Pieces> {
         text: get("text.dat", g::TEXT_EN)?,
         font,
         audio,
+        // the starfield around the stations (levels 1–6 and 12)
+        sky_floor_tiles: &[22],
+        // each level names its beyond tile (the program's own, a starfield left over from
+        // Shadowlands' engine, is converted at startup but never drawn)
+        beyond: Beyond::LevelFloorTile,
         provenance,
     })
 }

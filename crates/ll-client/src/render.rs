@@ -46,6 +46,9 @@ pub struct Camera {
     /// pixels (the supersampling factor): texel edges then fall on output pixel edges at
     /// integer zoom, which keeps the downsampled image crisp.
     pub snap: f32,
+    /// How far the sky background drifts while the view crosses the whole level, in sky
+    /// tiles (parallax: the stars are far away, so they move only a little).
+    pub sky_drift: f32,
 }
 
 impl Camera {
@@ -61,6 +64,7 @@ impl Camera {
             floor_edges: 0,
             highlight: None,
             snap: 1.0,
+            sky_drift: 3.0,
         }
     }
     pub fn back(&self) -> Vec3 {
@@ -194,6 +198,8 @@ struct LevelGpu {
     world_count: u32,
     tex_group: wgpu::BindGroup,
     images: LevelImages,
+    /// The level's sky background, if it has one.
+    sky: Option<wgpu::BindGroup>,
 }
 
 pub struct Renderer {
@@ -216,6 +222,10 @@ pub struct Renderer {
     blit_pipeline: wgpu::RenderPipeline,
     blit_layout: wgpu::BindGroupLayout,
     blit_factor: wgpu::Buffer,
+    sky_pipeline: wgpu::RenderPipeline,
+    sky_layout: wgpu::BindGroupLayout,
+    sky_sampler: wgpu::Sampler,
+    sky_buf: wgpu::Buffer,
     /// Doors' shown open amount (object index → 0–1), easing towards the simulation's state.
     door_open: std::collections::HashMap<usize, f32>,
     door_clock: Option<(std::time::Instant, usize)>,
@@ -472,7 +482,82 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let sky_shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("sky"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("sky.wgsl").into()),
+        });
+        let sky_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("sky"),
+            entries: &[
+                tex_entry(0, wgpu::TextureViewDimension::D2),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let sky_pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("sky"),
+            bind_group_layouts: &[Some(&sky_layout)],
+            immediate_size: 0,
+        });
+        let sky_pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("sky"),
+            layout: Some(&sky_pl),
+            vertex: wgpu::VertexState {
+                module: &sky_shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            // behind everything, without touching the depth buffer
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &sky_shader,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &targets,
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let sky_sampler = d.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("sky"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            ..Default::default()
+        });
+        let sky_buf = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sky"),
+            size: 32,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         Ok(Renderer {
+            sky_pipeline,
+            sky_layout,
+            sky_sampler,
+            sky_buf,
             color_format: color,
             ssaa: 3,
             offscreen: None,
@@ -556,11 +641,13 @@ impl Renderer {
             return Ok(());
         }
         let images = assets::load_level(&self.data_dir, &world.data, world.level.index, variant)?;
+        let floor_layers =
+            (images.floors.rgba.len() / (images.floors.w * images.floors.h * 4) as usize) as u32;
         let floor_view = Self::texture_array(
             gpu,
             images.floors.w,
             images.floors.h,
-            3,
+            floor_layers,
             &images.floors.rgba,
             "floors",
         );
@@ -591,6 +678,36 @@ impl Renderer {
                 },
             ],
         });
+        let sky = match world
+            .data
+            .levels
+            .get(world.level.index)
+            .and_then(|lf| lf.sky.as_ref())
+        {
+            Some(rel) => {
+                let img = assets::load_png(&self.data_dir.join(rel))?;
+                let view = Self::texture_array(gpu, img.w, img.h, 1, &img.rgba, "sky");
+                Some(gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("sky"),
+                    layout: &self.sky_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(&self.sky_sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: self.sky_buf.as_entire_binding(),
+                        },
+                    ],
+                }))
+            }
+            None => None,
+        };
         let (verts, floor_count) = build_world_mesh(world, &images.wall_rows);
         let world_vb = gpu
             .device
@@ -608,6 +725,7 @@ impl Renderer {
             floor_count,
             tex_group,
             images,
+            sky,
         });
         Ok(())
     }
@@ -795,9 +913,47 @@ impl Renderer {
                 n += 1;
             }
         }
-        g.light_count = [n as u32, world.level.width as u32, 0, 0];
+        let ground = world
+            .data
+            .levels
+            .get(world.level.index)
+            .is_some_and(|l| l.ground.is_some());
+        g.light_count = [n as u32, world.level.width as u32, ground as u32, 0];
         gpu.queue
             .write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&g));
+        if lvl.sky.is_some() {
+            // Parallax: the sky moves by a small fraction of how far the world origin moves
+            // on screen, so crossing the whole level shifts it by `sky_drift` tiles. Measured
+            // in the unturned view; the shader turns the sky with the view about the screen
+            // centre, smoothly (by the yaw, in the direction the world turns on screen).
+            let mut flat = *cam;
+            flat.yaw = DEFAULT_YAW;
+            let o = flat.view_proj(w, h).project_point3(Vec3::ZERO);
+            let origin = [(o.x + 1.0) * 0.5 * w as f32, (1.0 - o.y) * 0.5 * h as f32];
+            let cells = world.level.width.max(world.level.height).max(1) as f32;
+            let f = cam.sky_drift / cells;
+            let turn = |c: &Camera| {
+                let vp = c.view_proj(w, h);
+                let (a, b) = (vp.project_point3(Vec3::ZERO), vp.project_point3(Vec3::X));
+                (-(b.y - a.y) * h as f32).atan2((b.x - a.x) * w as f32)
+            };
+            let mut probe = flat;
+            probe.yaw += 0.01;
+            let sign = (turn(&probe) - turn(&flat)).signum();
+            let angle = sign * (cam.yaw - DEFAULT_YAW);
+            let u = [
+                origin[0] * f,
+                origin[1] * f,
+                cam.zoom,
+                angle,
+                w as f32 / 2.0,
+                h as f32 / 2.0,
+                0.0,
+                0.0,
+            ];
+            gpu.queue
+                .write_buffer(&self.sky_buf, 0, bytemuck::cast_slice(&u));
+        }
 
         // sprites
         let sprites = build_sprites(world, cam, &lvl.images, &self.door_open);
@@ -841,6 +997,11 @@ impl Renderer {
                 }),
                 ..Default::default()
             });
+            if let Some(sky) = &lvl.sky {
+                pass.set_pipeline(&self.sky_pipeline);
+                pass.set_bind_group(0, sky, &[]);
+                pass.draw(0..3, 0..1);
+            }
             pass.set_bind_group(0, &self.globals_group, &[]);
             pass.set_bind_group(1, &lvl.tex_group, &[]);
             // (an empty mesh has an empty buffer, which can't be bound)
@@ -1040,15 +1201,38 @@ fn build_world_mesh(world: &World, wall_rows: &[u32; 16]) -> (Vec<WorldVertex>, 
             );
         }
     }
-    let outside = outside_cells(world);
-    let mut floors = Vec::with_capacity((lvl.width * lvl.height * 6) as usize);
+    let mut floors = Vec::with_capacity((lvl.width * lvl.height * 6 + 6) as usize);
+    // the ground around the level (Shadowlands' beyond tile): one large floor quad under
+    // everything, drawn first; the shader shows the ground where the level has no floor
+    if world
+        .data
+        .levels
+        .get(lvl.index)
+        .is_some_and(|l| l.ground.is_some())
+    {
+        let r = 96.0;
+        let (x0, z0, x1, z1) = (-r, -r, lvl.width as f32 + r, lvl.height as f32 + r);
+        quad(
+            &mut floors,
+            [
+                Vec3::new(x0, 0.0, z0),
+                Vec3::new(x1, 0.0, z0),
+                Vec3::new(x1, 0.0, z1),
+                Vec3::new(x0, 0.0, z1),
+            ],
+            [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, -1000.0, -1000.0],
+        );
+    }
     for y in 0..lvl.height {
         for x in 0..lvl.width {
             let t = lvl.tile(x, y).unwrap();
             let (fx, fz) = (x as f32, y as f32);
-            // A deliberate deviation: no floor outside the level's outer walls. The walls of
-            // those cells stay: the outer walls on the east and south edges are stored there.
-            if !outside[(y * lvl.width + x) as usize] {
+            // No floor outside the level or where the sky shows (decided by the bake); the
+            // walls of such cells stay: the outer walls on the east and south edges are
+            // stored there.
+            if let Some(floor) = t.floor {
                 let flag = stairs_cells.contains(&(x, y)) as u32 as f32;
                 quad(
                     &mut floors,
@@ -1059,7 +1243,7 @@ fn build_world_mesh(world: &World, wall_rows: &[u32; 16]) -> (Vec<WorldVertex>, 
                         Vec3::new(fx, 0.0, fz + 1.0),
                     ],
                     [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
-                    [t.floor as f32, 0.0, 0.0],
+                    [floor as f32, 0.0, 0.0],
                     [flag, 0.0, fx + 0.5, fz + 0.5],
                 );
             }
@@ -1894,55 +2078,6 @@ fn placement(o: &ll_sim::Object, h: u32) -> (u32, [f32; 3], f32) {
         return (10, [x, 0.0, y], 0.0);
     }
     (0, [x, 0.0, y], 0.02)
-}
-
-/// Cells outside the level's outer walls. The map stores only north and west walls per cell,
-/// so the outer walls on the east and south edges stand one cell inside the map, and the
-/// original draws the floor of the cells beyond them. That ring is never more than one cell
-/// deep, so a border cell is outside when a wall separates it from the map's inside:
-/// - last column / last row: a west / north wall on the cell itself (the outer wall);
-/// - first column / first row: a wall on the inner neighbour's west / north edge, and none on
-///   the cell's own outer edge (else it is an enclosed niche, like level 2's at (18, 0));
-/// - corners: when a neighbour along the border is outside.
-///
-/// A level without outer walls (14, an empty plain) has no ring. Matches a flood fill from
-/// beyond the map on all 14 levels.
-fn outside_cells(world: &World) -> Vec<bool> {
-    let lvl = &world.level;
-    let (w, h) = (lvl.width, lvl.height);
-    let north = |x: i32, y: i32| lvl.tile(x, y).is_some_and(|t| t.north.is_some());
-    let west = |x: i32, y: i32| lvl.tile(x, y).is_some_and(|t| t.west.is_some());
-    let mut out = vec![false; (w * h) as usize];
-    let idx = |x: i32, y: i32| (y * w + x) as usize;
-    for y in 0..h {
-        if w > 1 && west(1, y) && !west(0, y) {
-            out[idx(0, y)] = true;
-        }
-        if west(w - 1, y) {
-            out[idx(w - 1, y)] = true;
-        }
-    }
-    for x in 0..w {
-        if h > 1 && north(x, 1) && !north(x, 0) {
-            out[idx(x, 0)] = true;
-        }
-        if north(x, h - 1) {
-            out[idx(x, h - 1)] = true;
-        }
-    }
-    if w > 1 && h > 1 {
-        for (cx, cy, dx, dy) in [
-            (0, 0, 1, 1),
-            (w - 1, 0, -1, 1),
-            (0, h - 1, 1, -1),
-            (w - 1, h - 1, -1, -1),
-        ] {
-            if out[idx(cx + dx, cy)] || out[idx(cx, cy + dy)] {
-                out[idx(cx, cy)] = true;
-            }
-        }
-    }
-    out
 }
 
 /// Same test as `cut_away()` in the shader (keep in sync).

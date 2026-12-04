@@ -273,3 +273,27 @@ fn shadoworlds_amiga_sound() {
         &amiga::program_disk(&skr).unwrap().main
     ));
 }
+
+#[test]
+fn beyond_tiles() {
+    let colours = |t: &[u8]| {
+        t.iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<u8>>()
+    };
+    if let Some(adf) = load(SKR1) {
+        let t = amiga::beyond_tile(&amiga::program_disk(&adf).unwrap().main).unwrap();
+        // the "dirt" speckle: black (7) and colour 15, inside the diamond
+        assert_eq!(colours(&t), [0, 7, 15].into());
+        assert!(
+            t[..32].iter().all(|&c| c == 0),
+            "row 0 lies outside the diamond"
+        );
+    }
+    if let Some(adf) = load(SWA1) {
+        let t = amiga::beyond_tile(&amiga::program_disk(&adf).unwrap().main).unwrap();
+        // black with six stars
+        assert_eq!(colours(&t), [0, 6, 7, 13, 14].into());
+        assert_eq!(t.iter().filter(|&&c| c != 0 && c != 7).count(), 6);
+    }
+}

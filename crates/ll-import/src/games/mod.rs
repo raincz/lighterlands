@@ -64,12 +64,29 @@ pub struct Pieces {
     pub audio: crate::audio::AudioPieces,
     /// Which medium each piece came from: (piece, medium id).
     pub provenance: Vec<(String, String)>,
+    /// Floor tiles (`floorsc.huf` indices) that show the sky, not ground: the engine draws
+    /// a background there instead of a floor (Shadoworlds' starfield).
+    pub sky_floor_tiles: &'static [u8],
+    /// What the original draws on the map's edge ring and beyond (docs/levels.md). It shows
+    /// as endless ground around the level, or as the sky when it's a sky tile.
+    pub beyond: Beyond,
 }
 
 impl Pieces {
     pub fn type_entry(&self, kind: u16) -> Option<&TypeEntry> {
         self.types.get(kind as usize)
     }
+}
+
+/// Where a game's *beyond tile* comes from.
+pub enum Beyond {
+    /// Not available (the program that holds it is missing).
+    None,
+    /// One tile built into the program, 32×16 palette indices (Shadowlands).
+    Program(Vec<u8>),
+    /// A floor tile per level: the high byte of the level record's second `extra` word
+    /// (Shadoworlds).
+    LevelFloorTile,
 }
 
 /// The media available for one game, by role.

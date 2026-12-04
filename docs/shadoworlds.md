@@ -149,13 +149,12 @@ They lie in a walled-off region of 2,613 cells (nearly all starfield) that doesn
 **Furniture** is rebuilt as boxes (engine.md): type 10's desks, the desk with a computer and the beds (frames 0–3; frame 4, a wreck, stays a card), and type 7's filing cabinet (frames 7 and 8, the same box turned). Type 7 is a grab-bag otherwise: chairs in two orientations (frames 5 and 6), glass specimen tubes (9–11) and small items, which stay cards; the chairs are baked without their drawn shadow.
 
 ## Ideas
-- **Space as a background:** the starfield beyond the station is ordinary floor tiles. The profile could mark those floor slots as sky. The renderer would then draw a parallax star background instead of a lit floor plane. Whether the party can ever stand on those cells needs checking first.
+- ~~**Space as a background**~~ (done: tile 22 is sky; engine.md, Sky). Whether the party can ever stand on those cells is still to check.
 
 ## Open
 - **Sign panel style:** plaques still use Shadowlands' orange panel; what Shadoworlds shows (a terminal screen?) is to be checked against a capture.
 - **Roles still to confirm** from their module code: 66 and 81 (ammunition? a flashlight?), 76, how the stasis pods (78) open, and which weapon spawns which effect.
 - **Light in the engine:** only `torch` emits light so far; the light flag (class bit `0x0004`) could drive an "emits light" component (the wall lamps, light strips switched by gates, the recharge points).
 - **Unknown entries:** `G.BLK` 0, 5, 30 and 31; `I.BLK` 1, 4 and 5 (the `fe db` container).
-- **Floor:** the starfield beyond the station is floor tiles, so the debug light lights it (see Ideas).
 - **Verification:** compare levels against a walkthrough or longplay for missing objects.
 - **Level 5:** an orange floor strip along the right (east) edge of the map.

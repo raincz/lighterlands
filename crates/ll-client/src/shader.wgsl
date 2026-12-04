@@ -14,7 +14,8 @@ struct Globals {
     focus: vec4<f32>,
     // x: world units per screen pixel horizontally (1/S), y: vertical (1/(S·cos pitch)), z: ambient, w: time
     params: vec4<f32>,
-    // x: number of lights; y: level width in cells (floor image mapping)
+    // x: number of lights; y: level width in cells (floor image mapping); z: 1 = ground
+    // around the level (the floor image's last layer)
     light_count: vec4<u32>,
     lights: array<Light, 128>,
 };
@@ -100,7 +101,17 @@ fn fs_world(v: WorldOut, @builtin(front_facing) front: bool) -> @location(0) vec
         // pixel is whole, owned by the tile the original draws there.
         let p = vec2<f32>(16.0 * (v.world.x + v.world.z), 8.0 * (v.world.z - v.world.x + f32(g.light_count.y)));
         let ip = vec2<i32>(floor(p));
-        c = textureLoad(floor_tex, ip, i32(g.cam_back.w + 0.5), 0);
+        let dims = vec2<i32>(textureDimensions(floor_tex));
+        c = vec4<f32>(0.0);
+        if (all(ip >= vec2<i32>(0)) && all(ip < dims)) {
+            c = textureLoad(floor_tex, ip, i32(g.cam_back.w + 0.5), 0);
+        }
+        if (c.a < 0.5 && g.light_count.z == 1u) {
+            // the ground around the level: its seamless tile repeats on the diamond lattice
+            // (period 32×16; cells' tops sit 8 pixels off the lattice rows)
+            let t = vec2<i32>(((ip.x % 32) + 32) % 32, (((ip.y + 8) % 16) + 16) % 16);
+            c = textureLoad(floor_tex, t, i32(textureNumLayers(floor_tex)) - 1, 0);
+        }
         if (c.a < 0.5 || (v.aux.x > 0.5 && stairs_cut)) {
             c = vec4<f32>(0.0, 0.0, 0.0, 1.0);
         }

@@ -22,12 +22,14 @@
 //! usage: ll-client [--game shadowlands|shadoworlds] [--data <BAKE_DIR>] [--level N] [--focus X,Y] [--yaw DEG] [--zoom Z]
 //!                  [--lit] [--nocut] [--show-hidden] [--ssaa 1-4] [--variant 0-3] [--floor-edges 0-2] [--ticks N]
 //!                  [--size WxH] [--shot out.png] [--hover X,Y] [--use X,Y] [--door-open T] [--no-debug]
+//!                  [--sky-drift N]
 //!   --game G: play game G (sl/sw for short; default shadowlands) from assets/baked/G/,
 //!             baked or updated first from gamedata/G/ when needed (gamedata/README.md).
 //!             --data opens a bake directly, as it is; its bake.json names the game.
 //!   --hover X,Y (with --shot): highlight the object a cursor at that pixel would pick
 //!   --use X,Y: operate the object a cursor at that pixel would pick, before --ticks
 //!   --door-open T: show every door at open amount T (0–1), to inspect the door animation
+//!   --sky-drift N: sky tiles the background drifts while the view crosses the level (default 3)
 
 mod assets;
 mod render;
@@ -46,6 +48,7 @@ struct Args {
     focus: Option<(f32, f32)>,
     yaw: Option<f32>,
     zoom: Option<f32>,
+    sky_drift: Option<f32>,
     lit: bool,
     nocut: bool,
     show_hidden: bool,
@@ -68,6 +71,7 @@ fn parse_args() -> Result<Args> {
         focus: None,
         yaw: None,
         zoom: None,
+        sky_drift: None,
         lit: false,
         nocut: false,
         show_hidden: false,
@@ -102,6 +106,7 @@ fn parse_args() -> Result<Args> {
             }
             "--yaw" => a.yaw = Some(v()?.parse::<f32>()?.to_radians()),
             "--zoom" => a.zoom = Some(v()?.parse()?),
+            "--sky-drift" => a.sky_drift = Some(v()?.parse()?),
             "--lit" => a.lit = true,
             "--nocut" => a.nocut = true,
             "--show-hidden" => a.show_hidden = true,
@@ -169,6 +174,14 @@ fn parse_args() -> Result<Args> {
     Ok(a)
 }
 
+/// Keep the view's centre over the level proper: columns 1 to w−2, rows 0 to h−2 (the cells
+/// around them are the edge ring, which the original draws but never lets anyone enter).
+fn clamp_focus(cam: &mut Camera, world: &World) {
+    let (w, h) = (world.level.width as f32, world.level.height as f32);
+    cam.focus.x = cam.focus.x.clamp(1.0, (w - 1.0).max(1.0));
+    cam.focus.y = cam.focus.y.clamp(0.0, (h - 1.0).max(0.0));
+}
+
 fn initial_camera(a: &Args, world: &World) -> Camera {
     let mut cam = Camera::new();
     cam.focus = a
@@ -181,6 +194,9 @@ fn initial_camera(a: &Args, world: &World) -> Camera {
     if let Some(y) = a.yaw {
         cam.yaw = y;
     }
+    if let Some(d) = a.sky_drift {
+        cam.sky_drift = d;
+    }
     if let Some(z) = a.zoom {
         cam.zoom = z;
     }
@@ -189,6 +205,7 @@ fn initial_camera(a: &Args, world: &World) -> Camera {
     cam.variant = a.variant.min(3);
     cam.floor_edges = a.floor_edges.min(2);
     cam.show_hidden = a.show_hidden;
+    clamp_focus(&mut cam, world);
     cam
 }
 
@@ -518,6 +535,7 @@ impl App {
         if k(KeyCode::KeyX) {
             self.cam.zoom = (self.cam.zoom / (1.0 + 1.5 * dt)).max(0.5);
         }
+        clamp_focus(&mut self.cam, &self.world);
         // simulation at a fixed tick
         if !self.paused {
             self.acc += dt * if self.fast { 8.0 } else { 1.0 };

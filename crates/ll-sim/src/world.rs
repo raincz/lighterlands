@@ -10,8 +10,8 @@ use std::sync::Arc;
 /// One map cell.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Tile {
-    /// Local floor slot (→ `Level::floor_ids`).
-    pub floor: u8,
+    /// Local floor slot (→ `Level::floor_ids`); none outside the level and where the sky shows.
+    pub floor: Option<u8>,
     /// Wall face on the north / west edge: local wall slot.
     pub north: Option<u8>,
     pub west: Option<u8>,
@@ -246,7 +246,7 @@ impl World {
         let slot = |v: i8| (v >= 0).then_some(v as u8);
         let tiles = (0..(w * h) as usize)
             .map(|i| Tile {
-                floor: lf.floor[i],
+                floor: u8::try_from(lf.floor[i]).ok(),
                 north: slot(lf.north[i]),
                 west: slot(lf.west[i]),
                 block_north: lf.north[i] >= 0,

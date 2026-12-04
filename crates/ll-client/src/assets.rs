@@ -62,7 +62,7 @@ pub enum Variant {
 
 pub struct LevelImages {
     /// The whole level's floor in original screen pixels, one layer per floor edge mode
-    /// (see `floor_canvas`).
+    /// (see `floor_canvas`), plus the ground tile as a last layer when the level has ground.
     pub floors: Image,
     /// 16 layers of 16×48 (top-aligned), plus the real row count per layer.
     pub walls: Vec<u8>,
@@ -82,7 +82,18 @@ pub fn load_level(dir: &Path, data: &GameData, level: usize, variant: u32) -> Re
             &dir.join(format!("tiles/floor/{id:02}.p{pal}.l{variant}.png")),
         )?);
     }
-    let floors = floor_canvas(lf, &tiles);
+    let mut floors = floor_canvas(lf, &tiles);
+    // the ground around the level: one more layer, the seamless tile at its top left
+    if let Some(rel) = &lf.ground {
+        let g = load_png(&dir.join(rel))?;
+        let mut layer = vec![0u8; (floors.w * floors.h * 4) as usize];
+        for y in 0..g.h.min(floors.h) {
+            let (s, d) = ((y * g.w * 4) as usize, (y * floors.w * 4) as usize);
+            let n = (g.w.min(floors.w) * 4) as usize;
+            layer[d..d + n].copy_from_slice(&g.rgba[s..s + n]);
+        }
+        floors.rgba.extend(layer);
+    }
     let mut walls = vec![0u8; (WALL_W * WALL_H * 4 * 16) as usize];
     let mut wall_rows = [32u32; 16];
     for (slot, &id) in lf.wall_ids.iter().enumerate() {
@@ -233,7 +244,8 @@ pub fn floor_canvas(lf: &ll_sim::data::LevelFile, tiles: &[Image]) -> Image {
     let mut c = vec![0u8; (cw * ch * 4) as usize];
     for cz in 0..mh {
         for cx in 0..mw {
-            let Some(t) = tiles.get(lf.floor[(cz * mw + cx) as usize] as usize) else {
+            let slot = lf.floor[(cz * mw + cx) as usize];
+            let Some(t) = usize::try_from(slot).ok().and_then(|s| tiles.get(s)) else {
                 continue;
             };
             let (ox, oy) = ((fw / 2) * (cx + cz), (fh / 2) * (cz - cx + mw) - fh / 2);

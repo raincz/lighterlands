@@ -250,3 +250,21 @@ pub fn effects(main: &[u8]) -> Result<Effects> {
 pub fn is_shadoworlds(main_or_names: &[u8]) -> bool {
     main_or_names.windows(11).any(|w| w == b"talien2.obj")
 }
+
+/// The *beyond tile* in an Amiga main program (loaded at `$1000`): the floor tile Shadowlands'
+/// engine draws on the map's edge ring and everything beyond it (docs/levels.md; Shadoworlds'
+/// program holds one too but draws a per-level floor tile instead). It is stored in
+/// Atari ST format and converted at startup by a routine that names it
+/// (`lea tile,a0; move.w #15,d7; move.l (a0)+,d0` …). Returns 32×16 palette indices.
+pub fn beyond_tile(main: &[u8]) -> Option<Vec<u8>> {
+    const SIG: [u8; 14] = [
+        0x3e, 0x3c, 0x00, 0x0f, 0x20, 0x18, 0x22, 0x18, 0x24, 0x18, 0x26, 0x18, 0x41, 0xe8,
+    ];
+    let at = main.windows(SIG.len()).position(|w| w == SIG)?;
+    if at < 6 || main[at - 6..at - 4] != [0x41, 0xf9] {
+        return None;
+    }
+    let addr = u32::from_be_bytes(main[at - 4..at].try_into().ok()?) as usize;
+    let tile = main.get(addr.checked_sub(0x1000)?..)?.get(..256)?;
+    Some(crate::st::interleaved(tile, 32, 16, 4))
+}

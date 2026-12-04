@@ -49,8 +49,10 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// (Shadoworlds' chairs); 16 = box sides inset under the top (`inset`, table legs), shadows'
 /// soft edge; 17 = box sides split into slab (on the top's edge, `.slabz`/`.slabx`) and legs
 /// (inset), short dark bridges kept out of shadows; 18 = box top as a rectangle over the
-/// footprint, box fit with the legs' inset; 19 = box fit from the legs' feet, inset per axis.
-pub const BAKE_FORMAT: u32 = 19;
+/// footprint, box fit with the legs' inset; 19 = box fit from the legs' feet, inset per axis;
+/// 20 = levels' `floor` -1 for no floor (outside cells, sky), `sky` backgrounds; 21 = the beyond
+/// tile: levels' `ground` (Shadowlands), the sky (Shadoworlds).
+pub const BAKE_FORMAT: u32 = 21;
 
 pub(crate) fn be32(d: &[u8], off: usize) -> Result<u32> {
     d.get(off..off + 4)

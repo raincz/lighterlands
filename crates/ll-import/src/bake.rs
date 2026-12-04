@@ -7,7 +7,11 @@
 //!   tiles/wall/NN.pP.lL.png   wall face, unsheared to a 16-wide rectangle, RGBA
 //!       P = palette (only those a level actually pairs with the tile)
 //!       L = 0: source colours; 1..3: the game's three colour-remap tables (light levels)
-//!   levels/NN.json          dimensions, tile-slot tables, per-cell floor / north / west walls
+//!   levels/NN.json          dimensions, tile-slot tables, per-cell floor (-1: none) / north /
+//!                           west walls, the sky background or the ground around it, if any
+//!   tiles/sky/NN.pP.png     a sky floor tile as a seamless rectangle (Shadoworlds' starfield)
+//!   tiles/beyond.pP.png     a program's beyond tile, seamless (Shadowlands' ground)
+//!   tiles/ground/NN.pP.png  a level's beyond floor tile as ground, seamless (Shadoworlds)
 //!   sprites/<type>/F_NN.pP.png  object sprite frames (facing F, frame NN), RGBA, per level palette
 //!   sprites.json            frame anchors (x_off, y_off) and sizes per type and facing
 //!   objects/NN.json         per-level objects: decoded fields + raw 48-byte record
@@ -17,7 +21,7 @@
 //!   audio/                  music and effects as FLAC, with audio.json (see audio.rs)
 //!   bake.json               what was baked, from which source
 
-use crate::games::Pieces;
+use crate::games::{self, Pieces};
 use anyhow::{Context, Result};
 use ll_formats::{huf::HufArchive, iso, level, logic, module, st, text};
 use serde::Serialize;
@@ -79,12 +83,50 @@ struct LevelJson<'a> {
     floor_ids: &'a [u8; 16],
     wall_ids: &'a [u8; 16],
     extra: &'a [u16; 2],
-    /// Row-major, `width*height` entries each: local floor slot.
-    floor: Vec<u8>,
+    /// Row-major, `width*height` entries each: local floor slot, or -1 for no floor: the
+    /// cells outside the level (see `outside`) and sky cells.
+    floor: Vec<i8>,
     /// Local wall slot on the north edge, or -1.
     north: Vec<i8>,
     /// Local wall slot on the west edge, or -1.
     west: Vec<i8>,
+    /// The background where there's no floor: a seamless image to repeat behind the level
+    /// (`tiles/sky/…`, `tiles/beyond.pP.png`), or absent for none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sky: Option<String>,
+    /// Endless ground around the level and on its cells without floor: a seamless image on
+    /// the floor's diamond lattice (`tiles/beyond.pP.png`), or absent for none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ground: Option<String>,
+}
+
+/// Cells outside the level. The map stores only north and west walls per cell, so the outer
+/// walls on the east and south edges stand on the last column's / last row's inner edges, and
+/// those cells lie beyond them; the first column never has a wall at all. In both games no
+/// level has a wall or an object in them (save Shadowlands level 1's two signs, placed beyond
+/// the map). The originals draw their floor (Shadoworlds: a strip of station floor around
+/// space); the engine leaves them out. The walls stored in them stay.
+fn outside(w: usize, h: usize, x: usize, y: usize) -> bool {
+    x == 0 || x + 1 == w || y + 1 == h
+}
+
+/// A floor tile as a seamless rectangle: the diamond tiles the plane on a 32×16 lattice, so
+/// each pixel outside the diamond comes from the neighbouring diamond, half a period away.
+fn seamless_floor(rgba: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let mut out = vec![0u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * w + x) * 4;
+            let src = if rgba[i + 3] > 127 {
+                i
+            } else {
+                (((y + h / 2) % h) * w + (x + w / 2) % w) * 4
+            };
+            out[i..i + 4].copy_from_slice(&rgba[src..src + 4]);
+            out[i + 3] = 255;
+        }
+    }
+    out
 }
 
 #[derive(Serialize)]
@@ -200,13 +242,67 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
     // Levels
     let ldir = out.join("levels");
     fs::create_dir_all(&ldir)?;
+    let mut sky_images = std::collections::BTreeSet::new();
+    let mut beyond_images = std::collections::BTreeSet::new();
+    let mut ground_images = std::collections::BTreeSet::new();
     for (i, l) in levels.iter().enumerate() {
         let mp = pc
             .maps
             .get(i)
             .with_context(|| format!("no map for level {}", i + 1))?;
-        let m = level::Map::parse(mp, l.width as usize, l.height as usize)?;
+        let (w, h) = (l.width as usize, l.height as usize);
+        let m = level::Map::parse(mp, w, h)?;
         let slot = |o: Option<u8>| o.map_or(-1, |v| v as i8);
+        let is_sky = |c: &level::Cell| {
+            pc.sky_floor_tiles
+                .contains(&l.floor_ids[c.floor as usize & 15])
+        };
+        let floor: Vec<i8> = m
+            .cells
+            .iter()
+            .enumerate()
+            .map(|(k, c)| {
+                if outside(w, h, k % w, k / w) || is_sky(c) {
+                    -1
+                } else {
+                    c.floor as i8
+                }
+            })
+            .collect();
+        // What shows where the level has no floor (docs/levels.md): the beyond tile, as
+        // endless ground, or as the sky when it is a sky tile; a level with sky cells shows
+        // the sky in any case.
+        let p = l.extra[0];
+        let mut sky = None;
+        let mut ground = None;
+        let sky_tile = |t: u8, sky_images: &mut std::collections::BTreeSet<(u8, u16)>| {
+            sky_images.insert((t, p));
+            format!("tiles/sky/{t:02}.p{p}.png")
+        };
+        match &pc.beyond {
+            games::Beyond::Program(_) => {
+                beyond_images.insert(p);
+                ground = Some(format!("tiles/beyond.p{p}.png"));
+            }
+            games::Beyond::LevelFloorTile => {
+                let t = (l.extra[1] >> 8) as u8;
+                if pc.sky_floor_tiles.contains(&t) {
+                    sky = Some(sky_tile(t, &mut sky_images));
+                } else {
+                    ground_images.insert((t, p));
+                    ground = Some(format!("tiles/ground/{t:02}.p{p}.png"));
+                }
+            }
+            games::Beyond::None => {}
+        }
+        if sky.is_none()
+            && let Some(c) = m.cells.iter().find(|c| is_sky(c))
+        {
+            sky = Some(sky_tile(
+                l.floor_ids[c.floor as usize & 15],
+                &mut sky_images,
+            ));
+        }
         let j = LevelJson {
             palette: l.extra[0],
             width: l.width,
@@ -214,14 +310,53 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
             floor_ids: &l.floor_ids,
             wall_ids: &l.wall_ids,
             extra: &l.extra,
-            floor: m.cells.iter().map(|c| c.floor).collect(),
+            floor,
             north: m.cells.iter().map(|c| slot(c.north)).collect(),
             west: m.cells.iter().map(|c| slot(c.west)).collect(),
+            sky,
+            ground,
         };
         fs::write(
             ldir.join(format!("{:02}.json", i + 1)),
             serde_json::to_string(&j)?,
         )?;
+    }
+
+    // Sky backgrounds and ground: a floor tile at full light (the engine's base variant,
+    // `l3`), as a seamless rectangle
+    let arc = HufArchive::parse(&pc.floor_tiles)?;
+    for (kind, set) in [("sky", sky_images), ("ground", ground_images)] {
+        if set.is_empty() {
+            continue;
+        }
+        let dir = out.join("tiles").join(kind);
+        fs::create_dir_all(&dir)?;
+        for (t, p) in set {
+            let px = arc.decode_pixels(t as usize)?;
+            let lit: Vec<u8> = px.iter().map(|&c| LIGHT_LUTS[2][c as usize]).collect();
+            let pal = palettes
+                .get(p as usize)
+                .with_context(|| format!("palette {p}"))?;
+            let rgba = seamless_floor(&to_rgba(&lit, pal), 32, px.len() / 32);
+            write_png(
+                &dir.join(format!("{t:02}.p{p}.png")),
+                32,
+                (px.len() / 32) as u32,
+                &rgba,
+            )?;
+        }
+    }
+
+    // A program's beyond tile, per level palette, in its source colours (the original draws
+    // it without the light remap), as a seamless rectangle
+    if let games::Beyond::Program(px) = &pc.beyond {
+        for p in beyond_images {
+            let pal = palettes
+                .get(p as usize)
+                .with_context(|| format!("palette {p}"))?;
+            let rgba = seamless_floor(&to_rgba(px, pal), 32, 16);
+            write_png(&out.join(format!("tiles/beyond.p{p}.png")), 32, 16, &rgba)?;
+        }
     }
 
     // Sprites (type modules)

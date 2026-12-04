@@ -17,9 +17,17 @@ pub struct LevelFile {
     pub height: u16,
     pub floor_ids: [u8; 16],
     pub wall_ids: [u8; 16],
-    pub floor: Vec<u8>,
+    /// Local floor slot per cell, -1 for no floor (outside the level, or sky).
+    pub floor: Vec<i8>,
     pub north: Vec<i8>,
     pub west: Vec<i8>,
+    /// Background image where there's no floor (relative to the bake), if any.
+    #[serde(default)]
+    pub sky: Option<String>,
+    /// Endless ground around the level (relative to the bake), if any: a seamless image on
+    /// the floor's diamond lattice.
+    #[serde(default)]
+    pub ground: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

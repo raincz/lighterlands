@@ -79,3 +79,13 @@ Records: `u16 id` (10000+, not contiguous), text with `0x01` as the line separat
 
 ## Party portraits: `faces.dat` (Amiga) == `PFACES.CRU` (DOS)
 Four 48×60 images, ST word-interleaved 4 planes, stacked vertically (1440 bytes each). They don't use palettes.dat palette 0; the right palette is TBD.
+
+## The map's real extent
+In both games the level proper is columns 1 to w−2 and rows 0 to h−2. Walls are stored as north and west edges per cell, so the east and south outer walls lie on the last column's and row's inner edges; the first column never holds a wall. No level has a wall or an object outside that area, save Shadowlands level 1's two signs (placed beyond the map). The cells around it hold filler floor (a ring of the level's floor in Shadowlands, station floor around Shadoworlds' starfield), which the original never shows:
+
+- **The engine knows the extent** (Amiga SKR addresses). In memory the map is three byte planes, each 64 cells wide whatever the level's width, times its height (`$34B4C` walls and light, `$34B50` floor slot, `$34B54`). Before drawing, `$9D90` classes the 315 cells in view into a table at `$279FA`: 0 beyond the map, 1 the edge (column 0, the last column, the last row), `$FF` inside.
+- **Drawing** (`$9FB4`): an inside cell draws its floor slot's resident tile; edge and beyond cells all draw one tile, the *beyond tile*. So the extent is the engine's, not the data's.
+- **Movement** (`$CD5A`): anything not inside blocks, so the edge ring is solid.
+- **Shadowlands' beyond tile** is one tile in the program, stored in Atari ST format (each 16-pixel half of a row is four plane words; 16 rows, 256 bytes) and converted to the Amiga's row-interleaved planes at startup (`$184E4`): Amiga SKR `$26B12` (VF `$26850`), DOS `MAIN.EXE` 0x10240. A two-colour speckle of colours 7 (black) and 15, the "dirt" around every level, recoloured by each level's palette. Drawn without the light remap.
+- **Shadoworlds' beyond tile is chosen per level** (Amiga `$44AA`, `$4562`): the high byte of the level record's second `extra` word (+0x26) is a floor tile id. The loader fetches it from `floorsc.huf` as a 17th resident floor tile, lit like the others, and the floor loop draws it through a pointer (`$3FF6`). Stations 1–6 and 12: 22, the map's star tile; 7: 24, 8: 20, 9: 21 (their own floors); 10: 6 and 11: 8, each the other level's floor; 13, 14: 0. (In Shadowlands that word repeats the palette.)
+  - Shadoworlds' program still holds a starfield beyond tile of the Shadowlands kind (Amiga `$28F68`: black with six single stars, colours 6, 13, 14) and converts it at startup, but nothing draws it: a leftover. `SW.EXE` doesn't hold it in this format.

@@ -1,7 +1,7 @@
 //! Shadowlands (1992): its files (DOS install or Amiga data disk) and its retail type ids
 //! (`ll_formats::module::TYPE_NAMES`) → engine archetypes.
 
-use super::{Pieces, Sources, TypeEntry, TypeInfo};
+use super::{Beyond, Pieces, Sources, TypeEntry, TypeInfo};
 use crate::audio::AudioPieces;
 use anyhow::{Context, Result};
 use ll_formats::{level, module};
@@ -102,6 +102,8 @@ pub fn load(s: &Sources) -> Result<Pieces> {
         text: get("text.dat", false)?,
         font,
         audio,
+        sky_floor_tiles: &[],
+        beyond: beyond_tile(s, &mut provenance).map_or(Beyond::None, Beyond::Program),
         provenance,
     })
 }
@@ -125,4 +127,19 @@ fn font(s: &Sources) -> (Option<Vec<u8>>, Option<String>) {
         return (cut(exe, 0x11108), Some(m.id.clone()));
     }
     (None, None)
+}
+
+/// The beyond tile, the "dirt" speckle around every level: from the Amiga program, else from
+/// DOS `MAIN.EXE` (0x10240, the same Atari ST format).
+fn beyond_tile(s: &Sources, provenance: &mut Vec<(String, String)>) -> Option<Vec<u8>> {
+    if let Some((m, main)) = s.amiga_main()
+        && let Some(t) = ll_formats::amiga::beyond_tile(main)
+    {
+        provenance.push(("beyond tile".into(), m.id.clone()));
+        return Some(t);
+    }
+    let m = s.dos.as_ref()?;
+    let tile = m.files.get("MAIN.EXE")?.get(0x10240..0x10240 + 256)?;
+    provenance.push(("beyond tile".into(), m.id.clone()));
+    Some(ll_formats::st::interleaved(tile, 32, 16, 4))
 }
