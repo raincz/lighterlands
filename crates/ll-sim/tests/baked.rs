@@ -1,16 +1,36 @@
-//! Runs the simulation over the baked assets (skipped when `assets/baked` is absent).
+//! Runs the simulation over the Shadowlands bake, made from `gamedata/` first if needed
+//! (skipped when there's no Shadowlands data).
 
 use ll_sim::{Archetype, CELL, World, data::GameData};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-fn data() -> Option<Arc<GameData>> {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../assets/baked/shadowlands/dos-781cdbb1");
-    if !p.exists() {
-        eprintln!("skipping: no baked assets");
-        return None;
+/// The game's bake, made or updated from `gamedata/` first (skipped when there's no data).
+fn bake(game: &str) -> Option<PathBuf> {
+    use ll_import::pipeline::{Outcome, ensure_baked};
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // tests run in parallel: one bake at a time
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tracker = ll_import::audio::Tracker::Builtin;
+    match ensure_baked(
+        &root.join("gamedata"),
+        &root.join("assets/baked"),
+        game,
+        tracker,
+        false,
+    ) {
+        Ok(Outcome::NoData) => {
+            eprintln!("skipping: no {game} data in gamedata/");
+            None
+        }
+        Ok(Outcome::UpToDate(d) | Outcome::Baked(d)) => Some(d),
+        Err(e) => panic!("baking {game}: {e:#}"),
     }
+}
+
+fn data() -> Option<Arc<GameData>> {
+    let p = bake("shadowlands")?;
     Some(Arc::new(GameData::load(&p).unwrap()))
 }
 

@@ -5,3 +5,6 @@ __pycache__/
 /reference
 # Importer output (derived from original game media)
 /assets
+# Retail game data: never commit (bring-your-own-data); only the README is tracked
+/gamedata/*
+!/gamedata/README.md

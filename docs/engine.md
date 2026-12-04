@@ -1,19 +1,16 @@
 # Engine (first milestone: debug world viewer)
 
 ```
-cargo import extract --out assets reference/shadowlands/amiga/*.adf reference/shadowlands/dos reference/shadoworlds/gog/setup_shadoworlds_*.exe
-cargo import bake assets/dos-781cdbb1
-cargo import bake assets/sw-dos-5c7f8342
-cargo sl --level 3                                     # Shadowlands, window
+cargo sl --level 3                                     # Shadowlands, window (bakes from gamedata/ first if needed)
 cargo sw --level 5                                     # Shadoworlds, window
 cargo sl --level 3 --focus 38,44 --lit --shot out.png  # headless PNG
 ```
 - **Aliases** (`.cargo/config.toml`): `cargo sl` / `cargo sw` run the client with `--game shadowlands` / `--game shadoworlds`, and `cargo import` runs the importer.
-- **Choosing the game:** `--game G` (`sl`/`sw` for short; default Shadowlands) picks a bake under `assets/baked/G/`, preferring a DOS source.
-- **Choosing a bake:** `--data DIR` picks one directly. Its `bake.json` names the game, and the engine reads the game from there, never from the flag.
+- **Choosing the game:** `--game G` (`sl`/`sw` for short; default Shadowlands) opens `assets/baked/G/`, baked or updated from `gamedata/G/` first when its fingerprint doesn't match (importer.md).
+- **Choosing a bake:** `--data DIR` opens one directly, as it is. Its `bake.json` names the game, and the engine reads the game from there, never from the flag.
 - `--help` lists all options.
 
-The client checks `bake.json` → `format` against `BAKE_FORMAT` and refuses stale bakes with a "re-run `ll-import bake`" message. Re-bake after pulling changes to the importer.
+Rebaking is automatic. With `--data`, the client still checks `bake.json` → `format` against `BAKE_FORMAT` and refuses an older bake.
 
 ## Crates
 - **`ll-sim`**: deterministic world simulation, built only from the baked format.

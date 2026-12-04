@@ -10,3 +10,11 @@ license = "GPL-3.0-or-later"
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+# The bake runs in tests and debug viewers too: keep it fast there.
+[profile.dev.package.ll-formats]
+opt-level = 3
+[profile.dev.package.ll-import]
+opt-level = 3
+[profile.dev.package.flacenc]
+opt-level = 3

@@ -1,4 +1,4 @@
-//! Stage 2: turn one stage-1 source directory into engine-ready assets.
+//! The bake: turn a game's composed pieces (`games::Pieces`) into engine-ready assets.
 //!
 //! Conventions (docs/importer.md): no palettes past this point, all images are RGBA8.
 //!
@@ -17,7 +17,7 @@
 //!   audio/                  music and effects as FLAC, with audio.json (see audio.rs)
 //!   bake.json               what was baked, from which source
 
-use crate::games::{self, Pieces};
+use crate::games::Pieces;
 use anyhow::{Context, Result};
 use ll_formats::{huf::HufArchive, iso, level, logic, module, st, text};
 use serde::Serialize;
@@ -93,25 +93,29 @@ struct BakeJson {
     /// Game id (`ll_sim::Game`): "shadowlands" or "shadoworlds".
     game: &'static str,
     importer: &'static str,
-    source: String,
+    /// Inputs and code this bake was made from (`pipeline::fingerprint`); a mismatch triggers
+    /// a rebake.
+    fingerprint: String,
+    /// Which medium each piece came from (piece → medium id).
+    sources: serde_json::Map<String, serde_json::Value>,
     palettes: usize,
     tile_images: usize,
     levels: usize,
     object_lists: usize,
 }
 
-/// Which game a stage-1 source holds: the game id used for `baked/<game>/`.
-pub fn detect_game(src: &Path) -> Result<&'static str> {
-    games::detect(src)
+/// Bakes a game's composed pieces into `out` (which should be empty).
+pub fn bake(
+    pc: &Pieces,
+    out: &Path,
+    tracker: crate::audio::Tracker,
+    fingerprint: &str,
+) -> Result<()> {
+    bake_pieces(pc, out, fingerprint)?;
+    crate::audio::bake(&pc.audio, tracker, out)
 }
 
-pub fn bake(src: &Path, out: &Path, tracker: crate::audio::Tracker) -> Result<()> {
-    let pieces = games::load(src)?;
-    bake_pieces(&pieces, &src.display().to_string(), out)?;
-    crate::audio::bake(&pieces.audio, tracker, out)
-}
-
-fn bake_pieces(pc: &Pieces, source: &str, out: &Path) -> Result<()> {
+fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
     let palettes: Vec<Vec<st::Rgb>> = pc
         .palettes
         .as_chunks::<32>()
@@ -640,7 +644,12 @@ fn bake_pieces(pc: &Pieces, source: &str, out: &Path) -> Result<()> {
         format: ll_formats::BAKE_FORMAT,
         game: pc.game,
         importer: concat!("ll-import ", env!("CARGO_PKG_VERSION")),
-        source: source.to_string(),
+        fingerprint: fingerprint.to_string(),
+        sources: pc
+            .provenance
+            .iter()
+            .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
+            .collect(),
         palettes: real_palettes,
         tile_images: tiles_written,
         levels: levels.len(),

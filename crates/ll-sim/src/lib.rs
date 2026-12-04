@@ -11,7 +11,6 @@ pub mod logic;
 pub mod monster;
 pub mod world;
 
-pub use data::find_bake;
 pub use world::{Object, Tile, World};
 
 /// Simulation ticks per second. The original's game-tick rate is not established yet

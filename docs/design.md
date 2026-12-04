@@ -24,7 +24,7 @@ The aim is an engine that could also run Shadoworlds (the sci-fi sequel by the s
   - **the gate/event wiring.**
 - **The engine (simulation and renderer) consumes only the contract**, with no retail type ids or kinds. Game rules that don't reduce to data (combat, spells, AI) plug in per game behind a common interface.
 - **Two games side by side:**
-  - **Layout:** bakes live under `assets/baked/<game>/<source>/`, and `bake.json` names the game.
+  - **Layout:** one bake per game under `assets/baked/<game>/`, composed from `gamedata/<game>/`; `bake.json` names the game and the medium of each piece.
   - **Launch:** the client takes `--game` (`cargo sl` / `cargo sw`). The engine learns the game from the bake, so game rules can plug in per game without the data being told apart anywhere else.
   - **Profiles:** each game has a profile in `ll-import/src/games/`. It says which file holds what, and what each retail type is to the engine:
     - **archetype:** the engine's word for what the object is (`door_slide`, `lever`, `teleporter`, `monster`, `prop`…);
@@ -50,10 +50,10 @@ As released, Shadoworlds has no spells (a tech stat with nothing using it) and n
 - **Lighting:** occlusion by walls.
 - **Assets:**
   - full screens, portraits and the ending animation;
-  - `tplayer` from the Amiga main program;
   - the original sign/scroll panel art;
   - sound (inventory in sound.md): the Amiga title module and Shadoworlds' digitised effects first; DOS FM/MT-32 needs the sequencer format decoded.
-- **Data layout:** a documented `gamedata/` layout with hash-checked retail copies (importer.md).
+- ~~**Data layout:** a documented `gamedata/` layout with hash-checked retail copies~~ (done: `gamedata/README.md`, automatic bake, importer.md).
+- **Party sprites from the Amiga program** (`tplayer`), so an Amiga-only copy bakes completely.
 
 ## Direction: engine-drawn shadows and sky
 Both games paint lighting into the art. A real 3D world can do these itself, and better.

@@ -19,11 +19,12 @@
 //!
 //! Headless: `--shot out.png` renders one frame after `--ticks N` (no window needed).
 //!
-//! usage: ll-client [--game shadowlands|shadoworlds] [--data assets/baked/<game>/<src>] [--level N] [--focus X,Y] [--yaw DEG] [--zoom Z]
+//! usage: ll-client [--game shadowlands|shadoworlds] [--data <BAKE_DIR>] [--level N] [--focus X,Y] [--yaw DEG] [--zoom Z]
 //!                  [--lit] [--nocut] [--show-hidden] [--ssaa 1-4] [--variant 0-3] [--floor-edges 0-2] [--ticks N]
 //!                  [--size WxH] [--shot out.png] [--hover X,Y] [--use X,Y] [--door-open T] [--no-debug]
-//!   --game G: play the bake of game G (sl/sw for short) found under assets/baked/G/;
-//!             default shadowlands. --data picks a bake directly; its bake.json names the game.
+//!   --game G: play game G (sl/sw for short; default shadowlands) from assets/baked/G/,
+//!             baked or updated first from gamedata/G/ when needed (gamedata/README.md).
+//!             --data opens a bake directly, as it is; its bake.json names the game.
 //!   --hover X,Y (with --shot): highlight the object a cursor at that pixel would pick
 //!   --use X,Y: operate the object a cursor at that pixel would pick, before --ticks
 //!   --door-open T: show every door at open amount T (0–1), to inspect the door animation
@@ -145,9 +146,24 @@ fn parse_args() -> Result<Args> {
     a.data = match data {
         Some(d) => d,
         None => {
-            let dir = ll_sim::find_bake(std::path::Path::new("assets/baked"), game)?;
-            eprintln!("{}: {}", game.title(), dir.display());
-            dir
+            // bake or update from gamedata/ first, if needed
+            use ll_import::pipeline::{Outcome, ensure_baked};
+            let tracker = ll_import::audio::Tracker::Builtin;
+            let (gamedata, baked) = (
+                std::path::Path::new("gamedata"),
+                std::path::Path::new("assets/baked"),
+            );
+            match ensure_baked(gamedata, baked, game.id(), tracker, false)? {
+                Outcome::NoData => bail!(
+                    "{}: no retail data in {}; see gamedata/README.md",
+                    game.title(),
+                    gamedata.join(game.id()).display()
+                ),
+                Outcome::UpToDate(dir) | Outcome::Baked(dir) => {
+                    eprintln!("{}: {}", game.title(), dir.display());
+                    dir
+                }
+            }
         }
     };
     Ok(a)

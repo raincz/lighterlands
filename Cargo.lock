@@ -1094,6 +1094,7 @@ dependencies = [
  "bytemuck",
  "glam",
  "image",
+ "ll-import",
  "ll-sim",
  "pollster",
  "serde_json",
@@ -1129,6 +1130,7 @@ name = "ll-sim"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "ll-import",
  "serde",
  "serde_json",
 ]

@@ -1,15 +1,15 @@
-//! Per-game knowledge. Each game's profile gathers its raw pieces from a stage-1 source (which
-//! file holds what) and says what each retail type is to the engine: the canonical archetypes
-//! and mounts of the bake format (`ll_sim::Archetype`, `ll_sim::Mount`, snake_case). The bake
-//! itself (`crate::bake`) is shared.
+//! Per-game knowledge. Each game's profile composes its raw pieces from the media available
+//! (which file holds what, and which medium is preferred: Amiga, then Atari ST, then DOS) and
+//! says what each retail type is to the engine: the canonical archetypes and mounts of the
+//! bake format (`ll_sim::Archetype`, `ll_sim::Mount`, snake_case). The bake itself
+//! (`crate::bake`) is shared.
 
 pub mod shadowlands;
 pub mod shadoworlds;
 
-use anyhow::{Context, Result, bail};
+use crate::media::Medium;
+use anyhow::{Result, bail};
 use ll_formats::level::RecordLayout;
-use std::fs;
-use std::path::{Path, PathBuf};
 
 /// Engine-facing description of one retail object type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,7 +42,7 @@ pub struct TypeEntry {
     pub info: TypeInfo,
 }
 
-/// Everything the bake reads from one source, in the formats both games share.
+/// Everything the bake reads, in the formats both games share.
 pub struct Pieces {
     /// Game id (`ll_sim::Game`): "shadowlands" or "shadoworlds".
     pub game: &'static str,
@@ -62,6 +62,8 @@ pub struct Pieces {
     /// The UI font's glyph bytes, '!'..'z', 8 bytes each.
     pub font: Option<Vec<u8>>,
     pub audio: crate::audio::AudioPieces,
+    /// Which medium each piece came from: (piece, medium id).
+    pub provenance: Vec<(String, String)>,
 }
 
 impl Pieces {
@@ -70,85 +72,49 @@ impl Pieces {
     }
 }
 
-/// Which game a stage-1 source holds.
-pub fn detect(src: &Path) -> Result<&'static str> {
-    if find(src, "llist.obj", false).is_ok() {
-        // Shadoworlds' Amiga data disk has the same layout, with its own type modules
-        if find(src, "talien2.obj", false).is_ok() {
-            return Ok("shadoworlds");
-        }
-        return Ok("shadowlands");
-    }
-    if src.join("SW.EXE").is_file() && src.join("G").is_dir() {
-        return Ok("shadoworlds");
-    }
-    bail!(
-        "{}: not a recognised source (neither Shadowlands nor Shadoworlds data)",
-        src.display()
-    )
+/// The media available for one game, by role.
+#[derive(Default)]
+pub struct Sources {
+    pub amiga_program: Option<Medium>,
+    pub amiga_data: Option<Medium>,
+    pub atari_data: Option<Medium>,
+    pub dos: Option<Medium>,
 }
 
-/// The raw pieces of a stage-1 source, through its game's profile.
-pub fn load(src: &Path) -> Result<Pieces> {
-    match detect(src)? {
-        "shadowlands" => shadowlands::load(src),
-        _ => shadoworlds::load(src),
+impl Sources {
+    /// The media holding the game's data files, preferred first: Amiga, Atari ST, DOS.
+    pub fn data(&self) -> impl Iterator<Item = &Medium> {
+        [&self.amiga_data, &self.atari_data, &self.dos]
+            .into_iter()
+            .flatten()
     }
-}
 
-/// Find a file in a stage-1 source dir by case-insensitive base name, searching subdirectories.
-/// `stem_only` matches regardless of extension (maps are .pak on Amiga, .CRU on DOS).
-pub fn find(dir: &Path, name: &str, stem_only: bool) -> Result<PathBuf> {
-    let want = name.to_ascii_lowercase();
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        for e in fs::read_dir(&d)? {
-            let p = e?.path();
-            if p.is_dir() {
-                stack.push(p);
-                continue;
-            }
-            let f = p
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .to_ascii_lowercase();
-            let key = if stem_only {
-                f.split('.').next().unwrap_or("").to_string()
-            } else {
-                f
-            };
-            if key == want {
-                return Ok(p);
+    /// The Amiga main program, if the program disk is present.
+    pub fn amiga_main(&self) -> Option<(&Medium, &[u8])> {
+        let m = self.amiga_program.as_ref()?;
+        Some((m, m.files.get("main.bin")?))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.amiga_program.is_none() && self.data().next().is_none()
+    }
+
+    /// The preferred data medium, or an error naming what's missing.
+    pub fn primary(&self, game: &str) -> Result<&Medium> {
+        match self.data().next() {
+            Some(m) => Ok(m),
+            None => {
+                bail!("{game}: no data disk or DOS copy (an Amiga program disk alone isn't enough)")
             }
         }
     }
-    bail!("{}: no {name} in this source", dir.display())
 }
 
-pub fn read(dir: &Path, name: &str) -> Result<Vec<u8>> {
-    let p = find(dir, name, false)?;
-    fs::read(&p).with_context(|| p.display().to_string())
-}
-
-/// An Amiga main program for this source: the source's own `main.bin`, or that of a sibling
-/// extract whose id starts with `prefix` (`amiga-prog-` for Shadowlands, `sw-amiga-prog-` for
-/// Shadoworlds). The extract puts a program disk there; a data disk or a DOS copy has none.
-pub fn amiga_main(src: &Path, prefix: &str) -> Option<Vec<u8>> {
-    if let Ok(d) = read(src, "main.bin") {
-        return Some(d);
+/// The raw pieces of a game, composed by its profile.
+pub fn load(game: &str, s: &Sources) -> Result<Pieces> {
+    match game {
+        "shadowlands" => shadowlands::load(s),
+        "shadoworlds" => shadoworlds::load(s),
+        _ => bail!("unknown game {game}"),
     }
-    let mut progs: Vec<_> = std::fs::read_dir(src.parent()?)
-        .ok()?
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .is_some_and(|n| n.to_string_lossy().starts_with(prefix))
-        })
-        .collect();
-    progs.sort();
-    progs
-        .iter()
-        .find_map(|p| std::fs::read(p.join("main.bin")).ok())
 }

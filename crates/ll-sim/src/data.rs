@@ -5,7 +5,7 @@ use crate::{Archetype, Game, Mount};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Minimum bake format this build reads (must match `ll_formats::BAKE_FORMAT`).
 pub const BAKE_FORMAT: u32 = 19;
@@ -259,35 +259,4 @@ impl GameData {
             text,
         })
     }
-}
-
-/// Picks a bake of `game` under `root` (normally `assets/baked`): `root/<game>/<source>/`.
-/// With several sources, a DOS one is preferred (the reference port), then the first by name.
-pub fn find_bake(root: &Path, game: Game) -> Result<PathBuf> {
-    let dir = root.join(game.id());
-    let mut found: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .with_context(|| {
-            format!(
-                "{}: no {} bakes; run `ll-import extract` and `ll-import bake` first",
-                dir.display(),
-                game.title()
-            )
-        })?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.join("bake.json").is_file())
-        .collect();
-    found.sort();
-    let pick = found
-        .iter()
-        .find(|p| {
-            p.file_name()
-                // the DOS bakes carry the party's sprites (on the Amiga they're in the program)
-                .is_some_and(|n| {
-                    let n = n.to_string_lossy();
-                    n.starts_with("dos-") || n.starts_with("sw-dos-")
-                })
-        })
-        .or(found.first())
-        .with_context(|| format!("{}: no bake.json in any subdirectory", dir.display()))?;
-    Ok(pick.clone())
 }

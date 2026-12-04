@@ -8,12 +8,12 @@
 //! table; archetypes and record layouts are taken from there where the module's class flags
 //! and use agree, and from the class flags for the new types.
 
-use super::{Pieces, TypeEntry, TypeInfo, find, read};
+use super::{Pieces, Sources, TypeEntry, TypeInfo};
+use crate::audio::AudioPieces;
+use crate::media::Kind;
 use anyhow::{Context, Result};
 use ll_formats::level::{self, ParamKind, RecordLayout};
 use ll_formats::module::{self, SW_TYPE_NAMES};
-use std::fs;
-use std::path::Path;
 
 /// `G.BLK` entries, by what they hold (the Shadowlands file of the same format).
 mod g {
@@ -89,118 +89,110 @@ pub fn type_info(kind: u16, class: u16) -> TypeInfo {
     }
 }
 
-pub fn load(src: &Path) -> Result<Pieces> {
-    if src.join("llist.obj").is_file() {
-        return load_amiga(src);
-    }
-    let entry = |arc: &str, i: usize| -> Result<Vec<u8>> {
-        let p = src.join(arc).join(format!("{i:02}.bin"));
-        fs::read(&p).with_context(|| p.display().to_string())
+pub fn load(s: &Sources) -> Result<Pieces> {
+    let data = s.primary("Shadoworlds")?;
+    let dos_layout = data.kind == Kind::Install;
+    let mut provenance = vec![("data".to_string(), data.id.clone())];
+    // a data piece: a named file on the Amiga data disk, a `G.BLK` entry on DOS (identical
+    // contents, except the Amiga's `express.pak`, zero-padded to 8 KB)
+    let get = |amiga: &str, g: usize| -> Result<Vec<u8>> {
+        let d = if dos_layout {
+            data.files.get(&format!("G/{g:02}.bin"))
+        } else {
+            data.files.find(amiga, false)
+        };
+        d.map(<[u8]>::to_vec)
+            .with_context(|| format!("{}: no {amiga} (G.BLK {g})", data.id))
     };
-    let level_table = entry("G", g::LEVELS)?;
+    let level_table = get("llist.obj", g::LEVELS)?;
     let n = level::level_table(&level_table)?.len();
     let maps = (0..n)
-        .map(|i| entry("G", g::MAP_FIRST + i))
+        .map(|i| get(&format!("mmap{:03}.pak", i + 1), g::MAP_FIRST + i))
         .collect::<Result<Vec<_>>>()?;
+    // a type's module from the preferred medium that has it: `<name>.obj` on the Amiga disk,
+    // `T.BLK` entry k on DOS (the same modules by id); the party's is only on DOS
     let mut types = Vec::new();
-    for k in 0u16.. {
-        let p = src.join("T").join(format!("{k:02}.bin"));
-        if !p.exists() {
-            break;
+    for (k, &name) in SW_TYPE_NAMES.iter().enumerate() {
+        let found = s.data().find_map(|m| {
+            let d = if m.kind == Kind::Install {
+                m.files.get(&format!("T/{k:02}.bin"))
+            } else {
+                m.files.find(&format!("{name}.obj"), false)
+            };
+            d.map(|d| (m, d.to_vec()))
+        });
+        if let Some((m, _)) = &found
+            && m.id != data.id
+        {
+            provenance.push((format!("type {name}"), m.id.clone()));
         }
-        let module = fs::read(&p)?;
-        let class = module::parse(&module).map_or(0, |m| m.class);
+        let module = found.map(|(_, d)| d);
+        let class = module
+            .as_deref()
+            .and_then(|m| module::parse(m).ok())
+            .map_or(0, |m| m.class);
         types.push(TypeEntry {
-            name: type_name(k as usize),
-            module: Some(module),
-            info: type_info(k, class),
+            name: name.to_string(),
+            module,
+            info: type_info(k as u16, class),
         });
     }
+    let (font, font_src) = font(s);
+    if let Some(f) = font_src {
+        provenance.push(("font".into(), f));
+    }
+    let audio = audio(s, &mut provenance)?;
     Ok(Pieces {
         game: "shadoworlds",
-        palettes: entry("G", g::PALETTES)?,
+        palettes: get("palettes.dat", g::PALETTES)?,
         level_table,
         maps,
-        floor_tiles: entry("G", g::FLOOR)?,
-        wall_tiles: entry("G", g::WALL)?,
+        floor_tiles: get("floorsc.huf", g::FLOOR)?,
+        wall_tiles: get("wallsc.huf", g::WALL)?,
         types,
-        object_lists: entry("G", g::OBJECTS)?,
-        logic: entry("G", g::LOGIC)?,
-        text: entry("G", g::TEXT_EN)?,
-        font: font(src),
-        audio: audio(src)?,
+        object_lists: get("sprites.pak", g::OBJECTS)?,
+        logic: get("express.pak", g::LOGIC)?,
+        text: get("text.dat", g::TEXT_EN)?,
+        font,
+        audio,
+        provenance,
     })
 }
 
-/// The UI font: glyphs '!'..'z', 8×8, 1 bit per pixel, in `SW.EXE` at 0x10BA8 (the same layout
-/// as Shadowlands' font in its `MAIN.EXE`, with a squarer, sci-fi typeface).
-fn font(src: &Path) -> Option<Vec<u8>> {
-    const OFFSET: usize = 0x10ba8;
+/// The UI font: glyphs '!'..'z', 8×8, 1 bit per pixel: in the Amiga program at 0x27D4, or in
+/// `SW.EXE` at 0x10BA8 (the same glyphs; the layout of Shadowlands' font, with a squarer,
+/// sci-fi typeface). Returns the glyphs and the medium they came from.
+fn font(s: &Sources) -> (Option<Vec<u8>>, Option<String>) {
     const GLYPHS: usize = 0x7a - 0x21 + 1;
-    let exe = fs::read(src.join("SW.EXE")).ok()?;
-    exe.get(OFFSET..OFFSET + GLYPHS * 8).map(<[u8]>::to_vec)
+    let cut = |d: &[u8], off: usize| d.get(off..off + GLYPHS * 8).map(<[u8]>::to_vec);
+    if let Some((m, main)) = s.amiga_main() {
+        return (cut(main, 0x27d4), Some(m.id.clone()));
+    }
+    if let Some(m) = &s.dos
+        && let Some(exe) = m.files.get("SW.EXE")
+    {
+        return (cut(exe, 0x10ba8), Some(m.id.clone()));
+    }
+    (None, None)
 }
 
 /// Sound: the Amiga version's (its tracker intro and sampled effects, canon like Shadowlands'
-/// Amiga sound) when its program disk is extracted next to this source; otherwise the DOS
-/// version's Sound Blaster effects (`M.BLK` 5). The DOS FM music and effects aren't decoded.
-fn audio(src: &Path) -> Result<crate::audio::AudioPieces> {
-    if let Some(main) = super::amiga_main(src, "sw-amiga-prog-") {
-        return Ok(crate::audio::amiga_pieces(&main, "title"));
+/// Amiga sound) when its program disk is present; otherwise the DOS version's Sound Blaster
+/// effects (`M.BLK` 5). The DOS FM music and effects aren't decoded.
+fn audio(s: &Sources, provenance: &mut Vec<(String, String)>) -> Result<AudioPieces> {
+    if let Some((m, main)) = s.amiga_main() {
+        provenance.push(("audio".into(), m.id.clone()));
+        return Ok(crate::audio::amiga_pieces(main, "title"));
     }
-    Ok(crate::audio::AudioPieces {
-        effects: match fs::read(src.join("M").join("05.bin")) {
-            Ok(d) => crate::audio::voc_effects(&d, "M.BLK")?,
-            Err(_) => vec![],
-        },
+    let Some(m) = &s.dos else {
+        return Ok(AudioPieces::default());
+    };
+    let Some(bank) = m.files.get("M/05.bin") else {
+        return Ok(AudioPieces::default());
+    };
+    provenance.push(("audio".into(), m.id.clone()));
+    Ok(AudioPieces {
+        effects: crate::audio::voc_effects(bank, "M.BLK")?,
         ..Default::default()
-    })
-}
-
-fn type_name(k: usize) -> String {
-    SW_TYPE_NAMES
-        .get(k)
-        .map_or_else(|| format!("type{k:02}"), |n| n.to_string())
-}
-
-/// The Amiga data disk: Shadowlands' file names (identical contents to the DOS `G.BLK`
-/// entries, except `express.pak`, zero-padded to 8 KB), type modules by name.
-fn load_amiga(src: &Path) -> Result<Pieces> {
-    let level_table = read(src, "llist.obj")?;
-    let n = level::level_table(&level_table)?.len();
-    let maps = (1..=n)
-        .map(|i| Ok(fs::read(find(src, &format!("mmap{i:03}"), true)?)?))
-        .collect::<Result<Vec<_>>>()?;
-    let types = (0..SW_TYPE_NAMES.len())
-        .map(|k| {
-            let module = fs::read(src.join(format!("{}.obj", SW_TYPE_NAMES[k]))).ok();
-            let class = module
-                .as_deref()
-                .and_then(|m| module::parse(m).ok())
-                .map_or(0, |m| m.class);
-            TypeEntry {
-                name: type_name(k),
-                module,
-                info: type_info(k as u16, class),
-            }
-        })
-        .collect();
-    // the UI font sits in the program (main+0x27D4), the same glyphs as SW.EXE's
-    const GLYPHS: usize = 0x7a - 0x21 + 1;
-    let font = super::amiga_main(src, "sw-amiga-prog-")
-        .and_then(|m| m.get(0x27d4..0x27d4 + GLYPHS * 8).map(<[u8]>::to_vec));
-    Ok(Pieces {
-        game: "shadoworlds",
-        palettes: read(src, "palettes.dat")?,
-        level_table,
-        maps,
-        floor_tiles: read(src, "floorsc.huf")?,
-        wall_tiles: read(src, "wallsc.huf")?,
-        types,
-        object_lists: read(src, "sprites.pak")?,
-        logic: read(src, "express.pak")?,
-        text: read(src, "text.dat")?,
-        font,
-        audio: audio(src)?,
     })
 }

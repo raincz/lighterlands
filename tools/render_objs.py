@@ -2,7 +2,8 @@
 # NOTE: uses the superseded projection (map x down-right). The original is ((x+y)*16, (y-x)*8);
 # use `ll-client --shot` for previews.
 """Hypothesis renderer: level map + objects. usage: render_objs.py LEVEL OUT.png [crop x0 y0 x1 y1]
-Needs reference/shadowlands/dos and assets/ (stage-1 extract + bake)."""
+Needs reference/shadowlands/dos and an exploration extract in assets/extract/:
+    cargo import extract --out assets/extract reference/shadowlands/amiga/*SKR*.adf"""
 import sys, struct, json, os
 sys.path.insert(0, os.path.dirname(__file__))
 import rendermap as R, unice, unhuf, stimg
@@ -16,10 +17,10 @@ def img(d, i, w):
     for b in unhuf.decode(d, i): px += [b >> 4, b & 15]
     return px, w, len(px)//w
 floors = {i: img(fh, i, 32) for i in set(L['floors'])}; walls = {i: img(wh, i, 16) for i in set(L['walls'])}
-d0 = open('assets/amiga-prog-4c42ea3d/main.bin', 'rb').read()
+d0 = open('assets/extract/amiga-prog-4c42ea3d/main.bin', 'rb').read()
 names = [d0[0x2f7a+12*i:0x2f7a+12*i+12].decode().strip('\0 ') for i in range(61)]
 mods = {}
-recs = [bytes.fromhex(h) for h in json.load(open(f'assets/baked/shadowlands/dos-781cdbb1/objects/{n:02}.json'))['records']] if n <= 13 else []
+recs = [bytes.fromhex(h) for h in json.load(open(f'assets/baked/shadowlands/objects/{n:02}.json'))['records']] if n <= 13 else []
 SW, SH = (W+H)*16+64, (W+H)*8+128; ox, oy = H*16+16, 96
 cv = bytearray([16]*(SW*SH))
 def blit(t, sx, sy, mirror=False):
@@ -44,7 +45,7 @@ for s in range(W+H):
         if a & 0x20: blit(walls[L['walls'][b >> 4]], sx+16, sy-32)
     for (t, x, y, fr) in sorted(objs.get(s, []), key=lambda o: o[1]+o[2]):
         nm = names[t-1]
-        if nm not in mods: mods[nm] = R.module_frames('assets/amiga-data-47589f96/'+nm)
+        if nm not in mods: mods[nm] = R.module_frames('assets/extract/amiga-data-47589f96/'+nm)
         F = mods[nm]
         f = F[min(fr, len(F)-1)] if F else None
         if not f: continue

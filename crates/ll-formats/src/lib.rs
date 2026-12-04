@@ -6,6 +6,7 @@
 //! Format documentation lives in `docs/` at the repository root.
 
 pub mod amiga;
+pub mod atari;
 pub mod blk;
 pub mod bytekiller;
 pub mod cdimage;

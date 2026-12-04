@@ -1,12 +1,10 @@
 //! Shadowlands (1992): its files (DOS install or Amiga data disk) and its retail type ids
 //! (`ll_formats::module::TYPE_NAMES`) → engine archetypes.
 
-use super::{Pieces, TypeEntry, TypeInfo, find, read};
+use super::{Pieces, Sources, TypeEntry, TypeInfo};
 use crate::audio::AudioPieces;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use ll_formats::{level, module};
-use std::fs;
-use std::path::Path;
 
 /// What retail type `kind` is to the engine. Types without engine behaviour yet are props.
 pub fn type_info(kind: u16) -> TypeInfo {
@@ -44,59 +42,87 @@ pub fn type_info(kind: u16) -> TypeInfo {
     }
 }
 
-pub fn load(src: &Path) -> Result<Pieces> {
-    let level_table = read(src, "llist.obj")?;
+pub fn load(s: &Sources) -> Result<Pieces> {
+    let data = s.primary("Shadowlands")?;
+    let mut provenance = vec![("data".to_string(), data.id.clone())];
+    let get = |name: &str, stem: bool| -> Result<Vec<u8>> {
+        data.files
+            .find(name, stem)
+            .map(<[u8]>::to_vec)
+            .with_context(|| format!("{}: no {name}", data.id))
+    };
+    let level_table = get("llist.obj", false)?;
     let n = level::level_table(&level_table)?.len();
     let maps = (1..=n)
-        .map(|i| Ok(fs::read(find(src, &format!("mmap{i:03}"), true)?)?))
+        .map(|i| get(&format!("mmap{i:03}"), true))
         .collect::<Result<Vec<_>>>()?;
-    let types = module::TYPE_NAMES
-        .iter()
-        .enumerate()
-        .map(|(k, &name)| {
-            let path = find(src, name, true).or_else(|_| find(src, &module::dos_stem(name), true));
-            TypeEntry {
-                name: name.into(),
-                module: path.ok().and_then(|p| fs::read(p).ok()),
-                info: type_info(k as u16),
-            }
-        })
-        .collect();
+    // A type's module: from the preferred medium that has it (Amiga `tname.obj`, DOS
+    // `TYPES/TNAME.OVR`); the party's module isn't on the Amiga or ST data disk, only in DOS.
+    let mut types = Vec::new();
+    for (k, &name) in module::TYPE_NAMES.iter().enumerate() {
+        let found = s.data().find_map(|m| {
+            m.files
+                .find(name, true)
+                .or_else(|| m.files.find(&module::dos_stem(name), true))
+                .map(|d| (m, d.to_vec()))
+        });
+        if let Some((m, _)) = &found
+            && m.id != data.id
+        {
+            provenance.push((format!("type {name}"), m.id.clone()));
+        }
+        types.push(TypeEntry {
+            name: name.into(),
+            module: found.map(|(_, d)| d),
+            info: type_info(k as u16),
+        });
+    }
+    let (font, font_src) = font(s);
+    if let Some(f) = font_src {
+        provenance.push(("font".into(), f));
+    }
+    let audio = match s.amiga_main() {
+        Some((m, main)) => {
+            provenance.push(("audio".into(), m.id.clone()));
+            crate::audio::amiga_pieces(main, "title")
+        }
+        // the DOS AdLib/MT-32 versions (`TUNE`/`FX` `.CAL`/`.CRL`) aren't decoded
+        None => AudioPieces::default(),
+    };
     Ok(Pieces {
         game: "shadowlands",
-        palettes: read(src, "palettes.dat")?,
+        palettes: get("palettes.dat", false)?,
         level_table,
         maps,
-        floor_tiles: read(src, "floorsc.huf")?,
-        wall_tiles: read(src, "wallsc.huf")?,
+        floor_tiles: get("floorsc.huf", false)?,
+        wall_tiles: get("wallsc.huf", false)?,
         types,
-        object_lists: read(src, "sprites.pak")?,
-        logic: read(src, "express.pak")?,
-        text: read(src, "text.dat")?,
-        font: font(src),
-        audio: audio(src),
+        object_lists: get("sprites.pak", false)?,
+        logic: get("express.pak", false)?,
+        text: get("text.dat", false)?,
+        font,
+        audio,
+        provenance,
     })
 }
 
-/// The UI font's glyph bytes from the source's main program.
-fn font(src: &Path) -> Option<Vec<u8>> {
+/// The UI font's glyph bytes, from a main program: the Amiga's (SKR `$3018`, file offset
+/// 0x2018; VF 0x1FF8) or DOS `MAIN.EXE` (0x11108). Returns the glyphs and the medium they came from.
+fn font(s: &Sources) -> (Option<Vec<u8>>, Option<String>) {
     const GLYPHS: usize = 0x7a - 0x21 + 1;
-    let cut = |d: Vec<u8>, off: usize| d.get(off..off + GLYPHS * 8).map(<[u8]>::to_vec);
-    if let Ok(d) = read(src, "main.exe") {
-        return cut(d, 0x11108);
+    let cut = |d: &[u8], off: usize| d.get(off..off + GLYPHS * 8).map(<[u8]>::to_vec);
+    if let Some((m, main)) = s.amiga_main() {
+        // SKR's program has it at 0x2018; the VF builds' (relocated code) 32 bytes earlier
+        let off = match m.id.as_str() {
+            "amiga-prog-b1df4d90" | "amiga-prog-0d3340e0" => 0x1ff8,
+            _ => 0x2018,
+        };
+        return (cut(main, off), Some(m.id.clone()));
     }
-    cut(super::amiga_main(src, "amiga-prog-")?, 0x2018)
-}
-
-/// The Amiga main program's sound (the same in every Amiga build): the title music and the
-/// sampled effects. The DOS AdLib/MT-32 versions (`TUNE`/`FX` `.CAL`/`.CRL`) aren't decoded,
-/// so every Shadowlands bake takes the Amiga sound when an Amiga program is present.
-fn audio(src: &Path) -> AudioPieces {
-    match super::amiga_main(src, "amiga-prog-") {
-        Some(main) => crate::audio::amiga_pieces(&main, "title"),
-        None => {
-            eprintln!("warning: no Amiga main program next to this source; no sound baked");
-            AudioPieces::default()
-        }
+    if let Some(m) = &s.dos
+        && let Some(exe) = m.files.get("MAIN.EXE")
+    {
+        return (cut(exe, 0x11108), Some(m.id.clone()));
     }
+    (None, None)
 }
