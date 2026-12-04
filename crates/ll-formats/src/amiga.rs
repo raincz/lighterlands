@@ -143,3 +143,110 @@ pub fn program_disk(adf: &[u8]) -> Result<ProgramDisk> {
         main_load: *main,
     })
 }
+
+/// The main program's sampled sound effects (docs/sound.md): signed 8-bit PCM, played on two
+/// channels at once by a routine both games share (Shadowlands VF `$28198`).
+#[derive(Debug, Clone)]
+pub struct Effects {
+    /// Effect numbers 0..n−1 index these directly.
+    pub samples: Vec<Vec<i8>>,
+    /// Paula periods the caller picks by "pitch slot"; slot 0 (period 700) is the usual one.
+    pub periods: Vec<u16>,
+    /// Effect numbers n, n+1, …: (sample, pitch slot).
+    pub variants: Vec<(u16, u16)>,
+    /// Effect numbers the player refuses to play (Shadoworlds masks some out); empty if all play.
+    pub disabled: Vec<u16>,
+}
+
+/// Finds the effect player in an Amiga main program (loaded at `$1000`) and reads its tables.
+/// The player is found by its code (`lea $DFF000,a2; lsl.w #2,d0; lea table(pc),a0`); every
+/// table is then reached through the code's own references, so the reader works on both games'
+/// builds, whose layouts differ.
+pub fn effects(main: &[u8]) -> Result<Effects> {
+    const SIG: [u8; 10] = [0x45, 0xf9, 0x00, 0xdf, 0xf0, 0x00, 0xe5, 0x48, 0x41, 0xfa];
+    let corrupt = || Error::Corrupt("effect player tables");
+    let find_in = |from: usize, to: usize, pat: &[u8]| -> Option<usize> {
+        main.get(from..to.min(main.len()))?
+            .windows(pat.len())
+            .position(|w| w == pat)
+            .map(|i| from + i)
+    };
+    let at = find_in(0, main.len(), &SIG)
+        .ok_or(Error::Corrupt("no effect player in the main program"))?;
+    // pc-relative operand: the extension word's own address plus its displacement
+    let rel16 = |ext: usize| -> Result<usize> {
+        Ok((ext as isize + be16(main, ext)? as i16 as isize) as usize)
+    };
+    let rel8 = |ext: usize| -> Result<usize> {
+        Ok((ext as isize + main[ext + 1] as i8 as isize) as usize)
+    };
+    // entry: `cmpi.w #last, d0`; effects above `last` are variants
+    let cmpi = find_in(at.saturating_sub(0x40), at, &[0x0c, 0x40, 0x00]).ok_or_else(corrupt)?;
+    let count = be16(main, cmpi + 2)? as usize + 1;
+    // Shadoworlds: `move.l #mask, d2; btst d0, d2; beq skip`
+    let disabled = match find_in(cmpi, at, &[0x24, 0x3c]) {
+        Some(m) if main.get(m + 6..m + 8) == Some(&[0x01, 0x02]) => {
+            let mask = be32(main, m + 2)?;
+            (0..count as u16)
+                .filter(|&e| mask & (1 << e) == 0)
+                .collect()
+        }
+        _ => vec![],
+    };
+    let table = rel16(at + 10)?;
+    let ptrs = (0..=count)
+        .map(|i| Ok(be32(main, table + i * 4)? as usize))
+        .collect::<Result<Vec<_>>>()?;
+    let mut samples = Vec::with_capacity(count);
+    for w in ptrs.windows(2) {
+        let (a, b) = (w[0].wrapping_sub(0x1000), w[1].wrapping_sub(0x1000));
+        let s = main
+            .get(a..b)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(corrupt)?;
+        samples.push(s.iter().map(|&v| v as i8).collect());
+    }
+    // `add.w d1,d1; move.w periods(pc,d1.w),d0`
+    let pm = find_in(at, at + 0x40, &[0xd2, 0x41, 0x30, 0x3b]).ok_or_else(corrupt)?;
+    let periods_at = rel8(pm + 4)?;
+    // variants: `subi.w #count,d0; lsl.w #2,d0; move.w pitch(pc,d0.w),d1; move.w sample(pc,d0.w),d0`
+    let vm = find_in(
+        at,
+        at + 0x80,
+        &[0x04, 0x40, 0x00, count as u8, 0xe5, 0x48, 0x32, 0x3b],
+    )
+    .ok_or_else(corrupt)?;
+    let var_at = rel8(vm + 12)?;
+    // the variant table ends where the second channel pair's code starts (`bne.b` target)
+    let bne = find_in(at, at + 0x40, &[0x08, 0x3a, 0x00, 0x00]).ok_or_else(corrupt)? + 6;
+    if main.get(bne) != Some(&0x66) {
+        return Err(corrupt());
+    }
+    let var_end = bne + 2 + main[bne + 1] as i8 as isize as usize;
+    let periods = (0..(var_at.saturating_sub(periods_at) / 2))
+        .map(|i| be16(main, periods_at + i * 2))
+        .collect::<Result<Vec<_>>>()?;
+    let variants = (0..(var_end.saturating_sub(var_at) / 4))
+        .map(|i| Ok((be16(main, var_at + i * 4)?, be16(main, var_at + i * 4 + 2)?)))
+        .collect::<Result<Vec<_>>>()?;
+    let sane = !periods.is_empty()
+        && periods.iter().all(|&p| (100..4000).contains(&p))
+        && variants
+            .iter()
+            .all(|&(s, p)| (s as usize) < count && (p as usize) < periods.len());
+    if !sane {
+        return Err(corrupt());
+    }
+    Ok(Effects {
+        samples,
+        periods,
+        variants,
+        disabled,
+    })
+}
+
+/// Which game an Amiga main program or data disk belongs to: Shadoworlds' carry the
+/// `talien2.obj` type module (in the program's file-name table, on the data disk as a file).
+pub fn is_shadoworlds(main_or_names: &[u8]) -> bool {
+    main_or_names.windows(11).any(|w| w == b"talien2.obj")
+}

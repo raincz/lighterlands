@@ -219,6 +219,23 @@ pub const TYPE_NAMES: [&str; 62] = [
     "tdagger", "tstaff", "tstick", "tmummy", "trat", "tfireman", "tvalk", "tanubis", "tlyncher",
 ];
 
+/// Shadoworlds' type names by type id: Shadowlands' 62, then 20 of its own. From the Amiga
+/// main program's module file table (`ttorch.obj` … `tbattery.obj`, ids 1–81; type 0 lives in
+/// the program). The DOS version has no such table, but its `T.BLK` entries are the same
+/// modules by id (79 of 81 decode pixel-identical; `tunlock` and `tnonmat` differ).
+pub const SW_TYPE_NAMES: [&str; 82] = [
+    "tplayer", "ttorch", "tchest", "tdoor", "tkey", "tstairs", "tlever", "tcolumn", "tbrick",
+    "tlock", "ttable", "tsword", "tbones", "texit", "tsign", "tbook", "tscroll", "tfireb",
+    "tlswitch", "tfswitch", "ttele", "tslot", "tcoin", "tpit", "tsdoor", "tsdoor1", "tnsdoor",
+    "tfood", "tmissile", "tbow", "tflask", "monster1", "monster2", "monster3", "monster4",
+    "monster5", "monster6", "monster7", "fountain", "destroy", "shield", "altar", "mine", "freeze",
+    "twaterb", "tlightin", "tpcloud", "tunlock", "tnonmat", "taxe", "tdaxe", "thammer", "ttree",
+    "tdagger", "tstaff", "tstick", "tmummy", "trat", "tfireman", "tvalk", "tanubis", "tlyncher",
+    "tstrip", "tvisor", "tsoft", "tstock", "tbarrel", "tflame", "tmiss1", "tlaser", "tlaser1",
+    "tflame1", "tfraz", "tfraz1", "tgrenade", "tnumbers", "twcharge", "tpipes", "teggs", "talien2",
+    "talien3", "tbattery",
+];
+
 /// DOS file stem for a type name (the DOS table stores 8-byte names; `fountain` → `TFOUNT`).
 pub fn dos_stem(name: &str) -> String {
     match name {

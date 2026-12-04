@@ -52,10 +52,7 @@ As released, Shadoworlds has no spells (a tech stat with nothing using it) and n
   - full screens, portraits and the ending animation;
   - `tplayer` from the Amiga main program;
   - the original sign/scroll panel art;
-  - sound, its own topic, last (nothing decoded yet):
-    - DOS Shadowlands: `ADLIB.OVR` and `ROLAND.OVR` drivers (AdLib FM, Roland MT-32), `TUNE.CAL`/`TUNE.CRL` and `FX.CAL`/`FX.CRL`, probably music and effects for each device. Playing them needs an OPL2 emulator (several open-source ones) or Munt for the MT-32 (GPL).
-    - Shadoworlds: `M.BLK`, six unpacked entries, probably the same split.
-    - Amiga: Paula plays plain samples, so the effects are likely raw sample data playable without any chip emulation, and the music a tracker-like format. Likely the cheapest start.
+  - sound (inventory in sound.md): the Amiga title module and Shadoworlds' digitised effects first; DOS FM/MT-32 needs the sequencer format decoded.
 - **Data layout:** a documented `gamedata/` layout with hash-checked retail copies (importer.md).
 
 ## Direction: engine-drawn shadows and sky

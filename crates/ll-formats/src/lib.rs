@@ -15,8 +15,10 @@ pub mod iso;
 pub mod level;
 pub mod logic;
 pub mod module;
+pub mod protracker;
 pub mod st;
 pub mod text;
+pub mod voc;
 
 /// Errors produced while decoding original data.
 #[derive(Debug, thiserror::Error)]

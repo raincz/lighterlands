@@ -2,11 +2,11 @@
 # NOTE: uses the superseded projection (map x down-right). The original is ((x+y)*16, (y-x)*8);
 # use `ll-client --shot` for previews.
 """Hypothesis renderer: level map + objects. usage: render_objs.py LEVEL OUT.png [crop x0 y0 x1 y1]
-Needs reference/dos and assets/ (stage-1 extract + bake)."""
+Needs reference/shadowlands/dos and assets/ (stage-1 extract + bake)."""
 import sys, struct, json, os
 sys.path.insert(0, os.path.dirname(__file__))
 import rendermap as R, unice, unhuf, stimg
-dos = 'reference/dos'; n = int(sys.argv[1]); out = sys.argv[2]
+dos = 'reference/shadowlands/dos'; n = int(sys.argv[1]); out = sys.argv[2]
 L = R.level(dos, n)
 m = unice.unice(open(f'{dos}/GRA/MMAP{n:03}.CRU', 'rb').read())
 W, H = L['w'], L['h']; A, B = m[:W*H], m[W*H:2*W*H]

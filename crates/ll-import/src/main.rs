@@ -5,7 +5,7 @@
 //! * `bake` (stage 2): turns one extracted source into engine-ready assets (RGBA tiles, levels…).
 //!
 //! usage: ll-import extract --out <DIR> <INPUT>...
-//!        ll-import bake <SOURCE_DIR> [--out <DIR>]   (default: <SOURCE_DIR>/../baked/<game>/<source>)
+//!        ll-import bake <SOURCE_DIR> [--out <DIR>] [--tracker builtin]   (default: <SOURCE_DIR>/../baked/<game>/<source>)
 
 use anyhow::{Context, Result, bail};
 use ll_formats::{amiga, blk, bytekiller, cdimage, ice};
@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+mod audio;
 mod bake;
 mod games;
 mod gog;
@@ -133,11 +134,23 @@ fn import_adf(out: &Out, path: &Path) -> Result<Source> {
                 h.update(n.as_bytes());
                 h.update(live);
             }
-            let id = format!("amiga-data-{}", short(&format!("{:x}", h.finalize())));
+            // Shadoworlds' data disk has the same layout, with its own type modules
+            let sw = files
+                .iter()
+                .any(|(n, _)| amiga::is_shadoworlds(n.as_bytes()));
+            let (prefix, game) = if sw {
+                ("sw-", "shadoworlds")
+            } else {
+                ("", "shadowlands")
+            };
+            let id = format!(
+                "{prefix}amiga-data-{}",
+                short(&format!("{:x}", h.finalize()))
+            );
             let src = Source {
                 id,
                 platform: "amiga".into(),
-                game: "shadowlands".into(),
+                game: game.into(),
                 kind: "data-disk".into(),
                 input,
                 input_sha256,
@@ -147,11 +160,16 @@ fn import_adf(out: &Out, path: &Path) -> Result<Source> {
         }
         Some(amiga::DiskKind::Program) => {
             let p = amiga::program_disk(&adf)?;
-            let id = format!("amiga-prog-{}", short(&sha(&p.main)));
+            let (prefix, game) = if amiga::is_shadoworlds(&p.main) {
+                ("sw-", "shadoworlds")
+            } else {
+                ("", "shadowlands")
+            };
+            let id = format!("{prefix}amiga-prog-{}", short(&sha(&p.main)));
             let src = Source {
                 id,
                 platform: "amiga".into(),
-                game: "shadowlands".into(),
+                game: game.into(),
                 kind: "program-disk".into(),
                 input,
                 input_sha256,
@@ -163,7 +181,7 @@ fn import_adf(out: &Out, path: &Path) -> Result<Source> {
             )
         }
         None => bail!(
-            "{}: not a recognised Shadowlands Amiga disk",
+            "{}: not a recognised Shadowlands or Shadoworlds Amiga disk",
             path.display()
         ),
     }
@@ -313,7 +331,8 @@ fn has_file(dir: &Path, name: &str) -> bool {
 
 const USAGE: &str =
     "usage: ll-import extract --out <DIR> <INPUT>...   (INPUT: see extract --help)
-       ll-import bake <SOURCE_DIR> [--out <DIR>]    (SOURCE_DIR: one source from extract;
+       ll-import bake <SOURCE_DIR> [--out <DIR>] [--tracker builtin]
+                                                     (SOURCE_DIR: one source from extract;
                                                       default out: <SOURCE_DIR>/../baked/<game>/<source>)";
 
 fn main() -> Result<()> {
@@ -321,11 +340,15 @@ fn main() -> Result<()> {
     match args.next().as_deref() {
         Some("extract") => extract(args),
         Some("bake") => {
-            let (mut src, mut out) = (None, None);
+            let (mut src, mut out, mut tracker) = (None, None, audio::Tracker::Builtin);
             while let Some(a) = args.next() {
                 match a.as_str() {
                     "--out" | "-o" => {
                         out = Some(PathBuf::from(args.next().context("--out needs a value")?))
+                    }
+                    "--tracker" => {
+                        tracker =
+                            audio::Tracker::parse(&args.next().context("--tracker needs a value")?)?
                     }
                     _ => src = Some(PathBuf::from(a)),
                 }
@@ -340,7 +363,7 @@ fn main() -> Result<()> {
                     root.join("baked").join(game).join(name)
                 }
             };
-            bake::bake(&src, &out)
+            bake::bake(&src, &out, tracker)
         }
         _ => {
             eprintln!("{USAGE}");
@@ -361,7 +384,8 @@ fn extract(mut args: impl Iterator<Item = String>) -> Result<()> {
                 eprintln!(
                     "usage: ll-import extract --out <DIR> <INPUT>...
   INPUT, Shadowlands: Amiga .adf (program or data disk), DOS game directory
-  INPUT, Shadoworlds: GOG installer (setup_shadoworlds_*.exe), its CD image (.img/.iso/.bin),
+  INPUT, Shadoworlds: Amiga .adf (program or data disk),
+                      GOG installer (setup_shadoworlds_*.exe), its CD image (.img/.iso/.bin),
                       or a directory with SW.EXE and the .BLK archives"
                 );
                 return Ok(());

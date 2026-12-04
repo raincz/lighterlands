@@ -68,3 +68,8 @@ Module `+0x02` holds the offset of a table of up to 7 word offsets (script per a
 - **8 image sets:** used only by the projectiles and spell effects (`tfireb`, `tmissile`, `twaterb`, `tnonmat`, `tunlock`) and `tplayer`.
 - **4 image sets:** all monsters, crows included. Their 12 frames per set are a flap cycle, an attack and gliding poses; the banking can look like a diagonal turn.
 - **Crow shadow:** crow frames include the bird's ground shadow, far below it. That matters once monsters get real heights.
+
+## Port differences in the scripts (open)
+The DOS modules' script blocks differ from the Amiga ones in a few bytes beyond the word table (which is little-endian on DOS), in both games:
+- most monsters' first `8A 80 d` has d = 3 on DOS and 4 on the Amiga (monster4, monster7, tanubis, tfireman, tlyncher, tmummy, tvalk); the interpreter follows the Amiga's `$11278`, so whether the DOS port counts the jump from another position is open;
+- padding bytes between the table and the code, and one trailing byte (monster5; tfireman's block is a byte shorter on DOS).

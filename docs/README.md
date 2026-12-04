@@ -12,6 +12,7 @@ Reverse-engineering notes for Shadowlands (Teque London / Domark, 1992) and its 
 - [monsters.md](monsters.md): monster record fields, shared AI, combat formulas, animation script bytecode
 - [logic.md](logic.md): puzzle gates (`express.pak`), event queue, actions, per-type parameters
 - [importer.md](importer.md): asset pipeline and `ll-import` output format
+- [sound.md](sound.md): music and effects in every version: the Amiga module, DOS `TUNE`/`FX`, Shadoworlds `M.BLK`
 - [shadoworlds.md](shadoworlds.md): the sequel: media, `.BLK` archives, which entry is which Shadowlands file, type table, open questions
 
 ## Format status
@@ -33,6 +34,9 @@ Reverse-engineering notes for Shadowlands (Teque London / Domark, 1992) and its 
 | `PORTS.DAT` (DOS only), `FACES.CRU` (DOS only) | Amiga main-program UI art split out by the DOS port; located, not catalogued |
 | `names.dat` | memory slack, nothing to import |
 | `*.obj` / `TYPES/*.OVR` | sprite frames done (all 61 types, facings); behaviour code open |
-| DOS `TUNE.*`, `FX.*`, `ADLIB.OVR`, `ROLAND.OVR` | sound; open |
+| Amiga title music and effects | in the main program: a ProTracker module (rendered by the built-in renderer) and 21 sampled effects; baked to FLAC (sound.md) |
+| Shadoworlds Amiga sound | intro module and sampled effects, baked to FLAC into the Shadoworlds bake (sound.md) |
+| Shadoworlds `M.BLK` | sampled effects baked to FLAC when no Amiga program is extracted; FM music, FM effects and drivers open (sound.md) |
+| DOS `TUNE.*`, `FX.*`, `ADLIB.OVR`, `ROLAND.OVR` | headers, song and effect tables decoded; event data and drivers open (sound.md) |
 
 Exploration scripts (Python, throwaway-grade) are in `tools/`. `tools/dis68k.py` needs the `.venv` with `capstone`.

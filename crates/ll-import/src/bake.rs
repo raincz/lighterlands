@@ -14,6 +14,7 @@
 //!   logic/NN.json           per-level puzzle gates (inputs → target action), by object index
 //!   text.json               in-game messages by id
 //!   ui/font.png             the 8×8 UI font, glyphs '!'..'z' in a row, white on transparent
+//!   audio/                  music and effects as FLAC, with audio.json (see audio.rs)
 //!   bake.json               what was baked, from which source
 
 use crate::games::{self, Pieces};
@@ -104,9 +105,10 @@ pub fn detect_game(src: &Path) -> Result<&'static str> {
     games::detect(src)
 }
 
-pub fn bake(src: &Path, out: &Path) -> Result<()> {
+pub fn bake(src: &Path, out: &Path, tracker: crate::audio::Tracker) -> Result<()> {
     let pieces = games::load(src)?;
-    bake_pieces(&pieces, &src.display().to_string(), out)
+    bake_pieces(&pieces, &src.display().to_string(), out)?;
+    crate::audio::bake(&pieces.audio, tracker, out)
 }
 
 fn bake_pieces(pc: &Pieces, source: &str, out: &Path) -> Result<()> {

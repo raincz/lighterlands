@@ -1,7 +1,7 @@
 # Engine (first milestone: debug world viewer)
 
 ```
-cargo import extract --out assets reference/amiga/*.adf reference/dos reference/shadoworlds/setup_shadoworlds_*.exe
+cargo import extract --out assets reference/shadowlands/amiga/*.adf reference/shadowlands/dos reference/shadoworlds/gog/setup_shadoworlds_*.exe
 cargo import bake assets/dos-781cdbb1
 cargo import bake assets/sw-dos-5c7f8342
 cargo sl --level 3                                     # Shadowlands, window

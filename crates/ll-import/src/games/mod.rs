@@ -61,6 +61,7 @@ pub struct Pieces {
     pub text: Vec<u8>,
     /// The UI font's glyph bytes, '!'..'z', 8 bytes each.
     pub font: Option<Vec<u8>>,
+    pub audio: crate::audio::AudioPieces,
 }
 
 impl Pieces {
@@ -72,6 +73,10 @@ impl Pieces {
 /// Which game a stage-1 source holds.
 pub fn detect(src: &Path) -> Result<&'static str> {
     if find(src, "llist.obj", false).is_ok() {
+        // Shadoworlds' Amiga data disk has the same layout, with its own type modules
+        if find(src, "talien2.obj", false).is_ok() {
+            return Ok("shadoworlds");
+        }
         return Ok("shadowlands");
     }
     if src.join("SW.EXE").is_file() && src.join("G").is_dir() {
@@ -124,4 +129,26 @@ pub fn find(dir: &Path, name: &str, stem_only: bool) -> Result<PathBuf> {
 pub fn read(dir: &Path, name: &str) -> Result<Vec<u8>> {
     let p = find(dir, name, false)?;
     fs::read(&p).with_context(|| p.display().to_string())
+}
+
+/// An Amiga main program for this source: the source's own `main.bin`, or that of a sibling
+/// extract whose id starts with `prefix` (`amiga-prog-` for Shadowlands, `sw-amiga-prog-` for
+/// Shadoworlds). The extract puts a program disk there; a data disk or a DOS copy has none.
+pub fn amiga_main(src: &Path, prefix: &str) -> Option<Vec<u8>> {
+    if let Ok(d) = read(src, "main.bin") {
+        return Some(d);
+    }
+    let mut progs: Vec<_> = std::fs::read_dir(src.parent()?)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with(prefix))
+        })
+        .collect();
+    progs.sort();
+    progs
+        .iter()
+        .find_map(|p| std::fs::read(p.join("main.bin")).ok())
 }

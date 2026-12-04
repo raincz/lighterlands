@@ -281,7 +281,11 @@ pub fn find_bake(root: &Path, game: Game) -> Result<PathBuf> {
         .iter()
         .find(|p| {
             p.file_name()
-                .is_some_and(|n| n.to_string_lossy().starts_with("dos-"))
+                // the DOS bakes carry the party's sprites (on the Amiga they're in the program)
+                .is_some_and(|n| {
+                    let n = n.to_string_lossy();
+                    n.starts_with("dos-") || n.starts_with("sw-dos-")
+                })
         })
         .or(found.first())
         .with_context(|| format!("{}: no bake.json in any subdirectory", dir.display()))?;

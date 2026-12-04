@@ -21,16 +21,17 @@ original media ──(stage 1: extract)──▶ assets/<source>/…  + manifest
   - `games/`: one profile per game. A profile gathers the raw pieces from a stage-1 source and maps each retail type to an engine archetype, mount and record layout. `bake.rs` is shared.
 
 ```
-cargo import extract --out assets reference/amiga/*.adf reference/dos reference/shadoworlds/setup_shadoworlds_*.exe
+cargo import extract --out assets reference/shadowlands/amiga/*.adf reference/shadowlands/dos reference/shadoworlds/gog/setup_shadoworlds_*.exe
 cargo import bake assets/dos-781cdbb1          # → assets/baked/shadowlands/dos-781cdbb1
 cargo import bake assets/sw-dos-5c7f8342       # → assets/baked/shadoworlds/sw-dos-5c7f8342
 ```
-(`cargo import` is an alias for `cargo run --release -p ll-import --`; see `.cargo/config.toml`.) `bake --out DIR` overrides the default output, `<source>/../baked/<game>/<source>`.
+(`cargo import` is an alias for `cargo run --release -p ll-import --`; see `.cargo/config.toml`.) `bake --out DIR` overrides the default output, `<source>/../baked/<game>/<source>`. `bake --tracker NAME` picks the renderer for tracker music (only `builtin` so far).
 
 ## Stage 1 output (`assets/`, format 1)
 - One directory per **source**. A source id is derived from content, so two dumps of the same release land in the same id and duplicates are reported:
   - `amiga-prog-<sha8 of main program>`: `title.bin`, `main.bin`
   - `amiga-data-<sha8 of file table + live contents>`: the 85 DOS2 files
+  - `sw-amiga-prog-…`, `sw-amiga-data-…` (Shadoworlds Amiga): the same, told apart by the `talien2.obj` type module (`ll_formats::amiga::is_shadoworlds`). The data disk (109 files) bakes like the DOS version, into `baked/shadoworlds/`.
   - `dos-<sha8 of MAIN.EXE>`: the whole install tree, upper-case paths
   - `sw-dos-<sha8 of SW.EXE>` (Shadoworlds): `SW.EXE` and every non-empty `.BLK` entry as `<archive>/NN.bin` (`G.BLK` entry 14 → `G/14.bin`). Accepted inputs are the GOG installer, its CD image (`.img`/`.iso`/`.bin`) or a directory holding `SW.EXE` and the archives.
 - Files are written **decompressed** when the codec is known: `pack-ice`, `bytekiller`, otherwise `raw`.
@@ -47,6 +48,8 @@ Current sources from `reference/`:
 | `amiga-data-92d93cce` | VF data disk |
 | `dos-781cdbb1` | DOS |
 | `sw-dos-5c7f8342` | Shadoworlds, DOS CD (GOG) |
+| `sw-amiga-prog-c560ce7c` | Shadoworlds Amiga program (M5 original) |
+| `sw-amiga-data-39bf8b2b` | Shadoworlds Amiga data disk |
 
 ## Stage 2 output (`assets/baked/<game>/<source>/`, format 19)
 Bake works on any source that has the data files: the DOS install, or an Amiga data disk. The Amiga program disk is not needed.
@@ -63,6 +66,7 @@ Bake works on any source that has the data files: the DOS install, or an Amiga d
 | `sprites/<type>/F_NN.post.pP.png`, `profile.pP.png` | railings (mount `rail`): the posts, and the pipe's cross-section (1 texel wide); `sprites.json` frames carry `rail` {`height_px`, `shadow` offset, `tube_px`, `runs` (pipe centre lines), `posts` boxes with foot points and `at`, their place on the rail lines} |
 | `sprites/<type>/F_NN.{top,slabz,slabx,sidez,sidex,sidezc,sidexc,above}.pP.png` | furniture boxes (mount `box`): the top face as a rectangle over the footprint (32 texels per cell, row 0 at the +z edge); per side, straightened (`rows` high), its slab, its legs, and its legs for the copy on the opposite plane; what stands on top; `sprites.json` frames carry `box` {`centre`, `half`, `height_px`, `inset` (x, z: legs under the top's overhang), `rows`, `above` (its base point)}. Frames the profile marks shadowless are baked without their drawn shadow |
 | `ui/font.png` | the 8×8 UI font, glyphs '!'..'z' in a row, white on transparent (from DOS `MAIN.EXE` or the Amiga main program, also found in a sibling `amiga-prog-*` directory) |
+| `audio/` | prerendered FLAC (docs/sound.md): `music/<id>.flac` (stereo 16-bit, 48 kHz), `sfx/<id>.flac` (mono, the source's own rate and depth), `audio.json` listing each clip's rate, frames, loop start and provenance. Shadowlands: the title music and the 33 sampled effects (21 samples, 12 pitch variants) from the Amiga main program, also found in a sibling `amiga-prog-*`, so DOS bakes get them too. Shadoworlds: the Amiga version's intro music and effects when `sw-amiga-prog-*` sits next to the source, otherwise the 15 Sound Blaster effects (ids = `M.BLK` 5 entry numbers). A sample stored under several effect numbers is written once; `audio/` is rebuilt from scratch on every bake. |
 | `sprites.json` | per type: `facing_map` (direction → image set), per image set and frame `x_off`, `y_off`, `w`, `h` (null = no image), `flat` {edge, h, top_px} for straightened frames, `scripts` for monsters |
 | `objects/NN.json` | per-level object lists: `archetype` and `mount` (what the object is to the engine, from the game profile; see design.md), retail type name/id (provenance only), inactive, x/y (cells, fractional), frame, rotated, on, flags, id, contents, `outputs` (gate indices), `params` (type-specific), plus `raw` hex |
 | `logic/NN.json` | puzzle gates: inputs (object index, id, reset delay), all/any, revert, target (object index, id), action, delays |

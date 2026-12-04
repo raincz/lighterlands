@@ -2,6 +2,7 @@
 //! (`ll_formats::module::TYPE_NAMES`) → engine archetypes.
 
 use super::{Pieces, TypeEntry, TypeInfo, find, read};
+use crate::audio::AudioPieces;
 use anyhow::Result;
 use ll_formats::{level, module};
 use std::fs;
@@ -73,6 +74,7 @@ pub fn load(src: &Path) -> Result<Pieces> {
         logic: read(src, "express.pak")?,
         text: read(src, "text.dat")?,
         font: font(src),
+        audio: audio(src),
     })
 }
 
@@ -83,18 +85,18 @@ fn font(src: &Path) -> Option<Vec<u8>> {
     if let Ok(d) = read(src, "main.exe") {
         return cut(d, 0x11108);
     }
-    if let Ok(d) = read(src, "main.bin") {
-        return cut(d, 0x2018);
-    }
-    // Amiga: the program is extracted into a sibling amiga-prog-* directory
-    let parent = src.parent()?;
-    for e in fs::read_dir(parent).ok()?.flatten() {
-        let p = e.path();
-        if p.file_name()?.to_string_lossy().starts_with("amiga-prog-")
-            && let Ok(d) = fs::read(p.join("main.bin"))
-        {
-            return cut(d, 0x2018);
+    cut(super::amiga_main(src, "amiga-prog-")?, 0x2018)
+}
+
+/// The Amiga main program's sound (the same in every Amiga build): the title music and the
+/// sampled effects. The DOS AdLib/MT-32 versions (`TUNE`/`FX` `.CAL`/`.CRL`) aren't decoded,
+/// so every Shadowlands bake takes the Amiga sound when an Amiga program is present.
+fn audio(src: &Path) -> AudioPieces {
+    match super::amiga_main(src, "amiga-prog-") {
+        Some(main) => crate::audio::amiga_pieces(&main, "title"),
+        None => {
+            eprintln!("warning: no Amiga main program next to this source; no sound baked");
+            AudioPieces::default()
         }
     }
-    None
 }

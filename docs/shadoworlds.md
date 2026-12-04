@@ -3,6 +3,8 @@
 The sci-fi sequel by the same makers runs on the same engine. This file holds only what differs from Shadowlands; every format not named here is the one in the other docs, decoded by the same `ll-formats` code.
 
 ## Media
+- **Amiga** (Krisalis, "M5"; uncracked original plus CDI cracks): the same disk layouts as Shadowlands' Amiga version. The data disk has 109 files, among them **named type modules** (`talien2.obj`, `tbarrel.obj`, `tbattery.obj`, `tgrenade.obj`, `tlaser.obj`, `tpipes.obj`, `tsoft.obj`, `tstock.obj`, `tstrip.obj`…) and `french`/`german`/`italian`/`spanish.dat` texts. The DOS `SW.EXE` has no type-name table, so these names name both versions' types (`module::SW_TYPE_NAMES`; `T.BLK` holds the same modules by id, 79 of 81 pixel-identical). It bakes like the DOS version (`baked/shadoworlds/sw-amiga-data-*`), with identical output except the source name, `tunlock`/`tnonmat` (frames differ), the party (in the program, as in Shadowlands) and the monster scripts' port differences (monsters.md). Its UI font is at main+0x27D4. Its sound is in sound.md.
+
 GOG ships the DOS CD version inside DOSBox: `setup_shadoworlds_0.9.1_(47187).exe`.
 - **Installer:** GOG's own layout inside Inno Setup. The game files are stored under MD5 names, split into zlib parts; the real name and the MD5s ride Inno script hooks. `ll-import` reads it in process (`gog.rs`); the game is `CD/SHADOW.img`.
 - **CD image:** a raw Mode 1 image (2,352-byte sectors) holding ISO 9660 (`ll_formats::cdimage`).
@@ -54,13 +56,13 @@ Most entries are Shadowlands files under another name, in the same format:
   - 2, 3, 6: 32,128 bytes unpacked, the title format (a 128-byte header with the palette at +4, then a 320×200 screen): the Teque London logo, the credits (designed by Dean Lester, coded by Barry Costas, graphics by Mark Anthony, music and sound by Matt Furniss, PC code by Bill Caunt), and the title screen.
   - 1, 4 (and `G.BLK` 30): start with `fe db`, then words that look like a count and a size (1: 20, 400; 4: 91, 1100; G30: 50, 1300). A container of its own, perhaps sprite or animation banks (the intro or ending?); open.
   - 5: 41,602 bytes, structured; open.
-- **`M.BLK`:** not packed; probably music and sound.
+- **`M.BLK`:** not packed; music, FM and sampled effects, drivers (sound.md).
 - **`T.BLK`:** the object type modules, one per type id, by index.
   - 82 of 83 parse with `ll_formats::module::parse`; the last entry is empty.
   - Slot 0 (the party) is a module here; in Shadowlands it sits in the main program.
 - **`SW.EXE`:**
   - It holds the party texts (HACKER, SOLDIER, SCOUT, MERC and their bios).
-  - It has **no type-name table** (Shadowlands' DOS `MAIN.EXE` has one), so types are named by id in the bake (`type05`).
+  - It has **no type-name table** (Shadowlands' DOS `MAIN.EXE` has one); the bake names types from the Amiga program's table (`module::SW_TYPE_NAMES`).
   - **UI font** at 0x10BA8: glyphs '!'..'z', 8×8, 1 bit per pixel, laid out like Shadowlands' (DOS `MAIN.EXE` 0x11108), with its own squarer sci-fi typeface. Baked to `ui/font.png`.
 
 ## The game as released
@@ -121,16 +123,16 @@ What this changes from Shadowlands:
 | 57 | rat | burrower: a patch of dirt that bursts into claws (1 facing) | 3 |
 | 59 | valkyrie | red horned alien | 5 |
 | 60 | anubis | black-and-white android | 15 |
-| 62 | new | light strip on the wall, both slants; light source, switched by gates | 72 |
-| 65 | new | larger guns | 11 |
-| 66 | new | rod, red tube, clip: ammunition or gadgets | 12 |
-| 75 | new | floor number in red digits; the facing is the level's number (record +0x08, also +0x12) | 15 |
-| 76 | new | grey wall machine with a lit face | 3 |
-| 77 | new | railing kit | 103 |
-| 78 | new | alien in a stasis pod (last frame: the empty pod); stationary (speed 0), no animation scripts; how it opens is in its module code | 26 |
-| 79 | new | blue armoured alien (level 11 only) | 5 |
-| 80 | new | red armoured alien: the final boss (level 11) | 1 |
-| 81 | new | three identical metal rods (flashlight? ammunition?) | 11 |
+| 62 | tstrip | light strip on the wall, both slants; light source, switched by gates | 72 |
+| 65 | tbarrel | larger guns | 11 |
+| 66 | tflame | rod, red tube, clip: ammunition or gadgets | 12 |
+| 75 | tnumbers | floor number in red digits; the facing is the level's number (record +0x08, also +0x12) | 15 |
+| 76 | twcharge | grey wall machine with a lit face | 3 |
+| 77 | tpipes | railing kit | 103 |
+| 78 | teggs | alien in a stasis pod (last frame: the empty pod); stationary (speed 0), no animation scripts; how it opens is in its module code | 26 |
+| 79 | talien2 | blue armoured alien (level 11 only) | 5 |
+| 80 | talien3 | red armoured alien: the final boss (level 11) | 1 |
+| 81 | tbattery | three identical metal rods (flashlight? ammunition?) | 11 |
 
 **Never placed, spawned at runtime** (Shadowlands' spell effects, here weapons and gadgets): bullets (28, 68), grenades or orbs (17, 63), explosions (42, 45; bursts in 44, 74), a growing flame (67), a 184-px-tall fire column (71), a gas cloud (46), blue energy balls (69, 70), electric arcs (72, 73), sparkles (43, 47, 48). Which weapon spawns which is for the game logic. Also unplaced: the weapons of slots 49–51 and 53–55, the scroll (16), food (27), shield (40), the swinging door (3), stairs (5), bones (12), the fire monster and lyncher slots (58, 61), and 64 (a low floor hatch or vent, floor-switch class).
 
@@ -153,7 +155,7 @@ They lie in a walled-off region of 2,613 cells (nearly all starfield) that doesn
 - **Sign panel style:** plaques still use Shadowlands' orange panel; what Shadoworlds shows (a terminal screen?) is to be checked against a capture.
 - **Roles still to confirm** from their module code: 66 and 81 (ammunition? a flashlight?), 76, how the stasis pods (78) open, and which weapon spawns which effect.
 - **Light in the engine:** only `torch` emits light so far; the light flag (class bit `0x0004`) could drive an "emits light" component (the wall lamps, light strips switched by gates, the recharge points).
-- **Unknown entries:** `G.BLK` 0, 5, 30 and 31; `I.BLK` 1, 4 and 5 (the `fe db` container); `M.BLK` (sound).
+- **Unknown entries:** `G.BLK` 0, 5, 30 and 31; `I.BLK` 1, 4 and 5 (the `fe db` container).
 - **Floor:** the starfield beyond the station is floor tiles, so the debug light lights it (see Ideas).
 - **Verification:** compare levels against a walkthrough or longplay for missing objects.
 - **Level 5:** an orange floor strip along the right (east) edge of the map.

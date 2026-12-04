@@ -1,6 +1,6 @@
 # Source media inventory and disk formats
 
-Status: early analysis. Everything here comes from inspecting the images in `reference/`.
+Status: early analysis. Everything here comes from inspecting the images in `reference/`, laid out per game: `reference/shadowlands/{amiga,atari,dos}/`, `reference/shadoworlds/{amiga,gog}/`.
 Exploration scripts live in `tools/` and use Python 3; `tools/dis68k.py` needs `capstone`, installed in `.venv/`.
 
 ## Summary
@@ -10,7 +10,9 @@ Exploration scripts live in `tools/` and use Python 3; `tools/dis68k.py` needs `
 | Amiga SKR (disk 1 + 2) | complete 2-disk set | **Keep.** Build "A". Its disk 2 `sprites.pak` is byte-identical to DOS. |
 | Amiga VF disk 1 + VF/AGA disk 1 + VF/AGA disk 2 | complete set | **Keep one disk 1.** Build "B", a different main program. The AGA disk 1 is VF plus about 229 bytes of AGA-compatibility patches. |
 | Amiga VF `[m ATX]` | 1 disk | **Drop.** Single-disk repack of the VF release with a compressed main program. Embeds the VF disk 2 header (same checksum). |
-| Atari ST × 3 | disk 1 only, all marked `[b]` (bad dump) | **Keep one for code reference.** All three have the same main program. No ST data disk exists in our set. |
+| Amiga "Teque + Domark" A and B | 2 disks | **Drop.** Byte-identical to the VF disk 1 and the SKR disk 2. |
+| Atari ST disk 1 × 6 (Cynix, Elite, Replicants, uncracked; some `[b]`) | program disks | **Keep one for code reference.** All have the same main program. |
+| Atari ST disk 2: Cynix, Elite | data disks | **Keep Cynix.** Its 85 files are byte-identical to the Amiga SKR data disk. The Elite copy is damaged near the end of side 0 (5 type modules differ), a bad dump despite no `[b]` tag. |
 | DOS | loose files | **Keep.** Only set with plain files. |
 
 TOSEC tags: `[cr X]` cracked by group X, `[f]` fixed, `[m]` modified, `[b]` bad dump.
@@ -71,9 +73,11 @@ SKR disk 2 vs VF disk 2:
 These are byte-identical between Amiga SKR and DOS: `llist.obj`, `sprites.pak`, `wallsc.huf`, `floorsc.huf`, `palettes.dat`, `end.dat`.
 
 ## Atari ST
-All three images are disk 1. Each contains the same main program at the same offsets, with the same strings, `DOS2` references and Snasm banner. Only the boot/crack sectors differ.
+Every disk 1 image contains the same main program at the same offsets, with the same strings, `DOS2` references and Snasm banner. Only the boot/crack sectors differ.
 - The Elite image has a FAT12 BPB, but its root directory is empty, so it is not a file disk either.
-- No ST data disk is present. Given the `0xE5` filler on the Amiga disk 2, the data disk may well have been shared.
+- **Disk 2** holds the Amiga data disk's file table (the same 20-byte entries and block numbers; the `DOS2` tag at offset 0 is zeroed) and the same files, byte for byte.
+- **Block → sector:** the ST loader fills side 0 of every track first. With 10 sectors a track, block `b` < 800 is image sector `(b / 10) × 20 + b % 10`; from block 800 it continues on side 1 from track 0: `((b − 800) / 10) × 20 + 10 + (b − 800) % 10` (`.st` images store each track's side 0 then side 1).
+- The main program holds the same sampled effects as the Amiga (sound.md) but no ProTracker module; ST music, on the YM chip, would be in another format (not looked at).
 
 ## Cross-platform data identity (verified by decoding)
 - **All 14 maps decode identically on DOS (Pack-Ice) and Amiga SKR (ByteKiller).** So DOS's notorious brokenness is *not* in the map files. It must be in the engine (MAIN.EXE) and/or the per-type `TYPES/*.OVR` modules, or in data embedded in them.
@@ -93,8 +97,9 @@ All three images are disk 1. Each contains the same main program at the same off
 ## Open questions
 - Which Amiga revision is later (SKR or VF)? How does each relate to the DOS port?
 - What does flag 0x02 on mmap entries mean? (Possibly that saved games overwrite these slots.)
-- What is SKR disk 1 blocks 1000–1462? (VF has data there but doesn't load it from the boot loader.)
+- ~~What is SKR disk 1 blocks 1000–1462?~~ An intro program by the game's makers, not a crack intro: its code runs the same module player as the main program (docs/sound.md), followed by an IFF `ANIM` (228,698 bytes, from 0x1F2A). It has no sample data, and no `M.K.` module of its own. VF doesn't load it. What the animation shows is open.
+- Disk 1 blocks 850 to the end, and disk 2's blocks outside the file table, hold only the copier's `(WX)COPY` filler.
 - Compression formats: `.pak`, `.huf` (Huffman?), `.cru`.
 
 ## Shadoworlds (sequel)
-Same engine; its media, packaging and differences are in [shadoworlds.md](shadoworlds.md).
+Same engine; its media, packaging and differences are in [shadoworlds.md](shadoworlds.md). Its Amiga disks use the same program-disk and `DOS2` data-disk layouts as Shadowlands.

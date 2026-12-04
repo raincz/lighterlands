@@ -41,5 +41,5 @@ if __name__ == '__main__':
                 v = px[y*w+x]
                 if v: canvas[(H-h+y)*W + x0 + x] = v
         x0 += w + 4
-    pal = stimg.palette(open(os.path.join(os.path.dirname(__file__), '../reference/dos/GRA/PALETTES.DAT'), 'rb').read(), off=32*paln) + [(60, 0, 60)]
+    pal = stimg.palette(open(os.path.join(os.path.dirname(__file__), '../reference/shadowlands/dos/GRA/PALETTES.DAT'), 'rb').read(), off=32*paln) + [(60, 0, 60)]
     stimg.write_png(out, W, H, canvas, pal, 4)

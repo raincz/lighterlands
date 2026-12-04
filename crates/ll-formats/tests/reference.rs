@@ -1,12 +1,12 @@
-//! Cross-checks against the original media in `reference/` (not in the repository).
+//! Cross-checks against the original Shadowlands media in `reference/shadowlands/` (not in the repository).
 //! Each test is skipped when the needed files are absent.
 
-use ll_formats::{amiga, bytekiller, ice};
+use ll_formats::{amiga, bytekiller, ice, protracker};
 use std::path::PathBuf;
 
 fn refpath(p: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../reference")
+        .join("../../reference/shadowlands")
         .join(p)
 }
 
@@ -207,4 +207,69 @@ fn monster_params() {
             .map(level::object_record)
             .any(|o| o.id == carried)
     );
+}
+
+#[test]
+fn title_module_in_amiga_main() {
+    let Some(adf) = load(SKR1) else { return };
+    let p = amiga::program_disk(&adf).unwrap();
+    let (at, m) = protracker::find(&p.main).expect("module in the main program");
+    // SKR: $3AD74 at load address $1000 (docs/sound.md)
+    assert_eq!(at, 0x3ad74 - 0x1000);
+    assert_eq!(m.title, "roofworlds");
+    assert_eq!(m.order.len(), 26);
+    assert_eq!(m.patterns.len(), 23);
+    assert_eq!(m.samples.iter().filter(|s| !s.data.is_empty()).count(), 10);
+    assert_eq!(m.samples[3].name, "durgebass");
+    assert_eq!(m.size, 80_502);
+    let r = protracker::render(&m, protracker::RenderOptions::default());
+    // one pass is three minutes; the song loops back near position 6
+    assert_eq!(r.samples.len() / 2, 8_663_040);
+    assert_eq!(r.loop_start, Some(2_211_840));
+}
+
+#[test]
+fn amiga_effects_in_main() {
+    let Some(adf) = load(SKR1) else { return };
+    let p = amiga::program_disk(&adf).unwrap();
+    let fx = amiga::effects(&p.main).unwrap();
+    assert_eq!(fx.samples.len(), 21);
+    assert_eq!(fx.samples.iter().map(Vec::len).sum::<usize>(), 38_568);
+    assert_eq!(fx.samples[0].len(), 2810);
+    assert_eq!(fx.periods[0], 700);
+    assert_eq!(fx.variants[0], (13, 2));
+}
+
+const SWA1: &str = "../shadoworlds/amiga/Shadoworlds (1992)(Krisalis)(M5)(Disk 1 of 2).adf";
+const SWA2: &str = "../shadoworlds/amiga/Shadoworlds (1992)(Krisalis)(M5)(Disk 2 of 2).adf";
+
+#[test]
+fn shadoworlds_amiga_sound() {
+    let (Some(d1), Some(d2)) = (load(SWA1), load(SWA2)) else {
+        return;
+    };
+    let p = amiga::program_disk(&d1).unwrap();
+    assert!(amiga::is_shadoworlds(&p.main));
+    let names: Vec<u8> = amiga::dos2_entries(&d2)
+        .unwrap()
+        .iter()
+        .flat_map(|e| e.name.bytes())
+        .collect();
+    assert!(amiga::is_shadoworlds(&names));
+    let (_, m) = protracker::find(&p.main).unwrap();
+    assert_eq!(
+        (m.title.as_str(), m.order.len(), m.patterns.len()),
+        ("shadowworlds", 8, 7)
+    );
+    let fx = amiga::effects(&p.main).unwrap();
+    assert_eq!(fx.samples.len(), 21);
+    // Shadowlands' leftovers, masked out by the player
+    assert_eq!(fx.disabled, [4, 17, 18, 20]);
+    assert_eq!(fx.variants.len(), 12);
+    assert_eq!(fx.samples[5], fx.samples[14]);
+    // and Shadowlands' own program is not Shadoworlds
+    let Some(skr) = load(SKR1) else { return };
+    assert!(!amiga::is_shadoworlds(
+        &amiga::program_disk(&skr).unwrap().main
+    ));
 }
