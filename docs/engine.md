@@ -28,7 +28,22 @@ Rebaking is automatic. With `--data`, the client still checks `bake.json` → `f
 - **Camera:** orthographic, pitch 30° (the original's 2:1 projection), rotatable yaw. `DEFAULT_YAW` (−45°: map x up-right, map y down-right) at zoom 1 reproduces the original pixel grid exactly.
 - **Floors:** one quad per cell. The fragment shader maps world positions to the level's floor image in original screen pixels (see floor tile edges below), so floors rotate as true 3D without resampling the art.
 - **Walls:** two-sided vertical quads on cell edges; the stored (`\\`) face goes on edges along y, the mirrored face on edges along x. Height comes from the unsheared row count.
-- **Cutaway** (`C`): wall fragments between the focus point and the camera are discarded, leaving a 2-pixel orange line where the wall meets the floor (`cam_back` / `cam_right` test in the shader). Wall objects on cut walls disappear. Doors instead switch to their own outline frames (state | 4), as in the retail versions.
+- **Cutaway** (`C`): wall fragments between the focus point and the camera are discarded, leaving a 2-pixel orange line where the wall meets the floor (`cam_back` / `cam_right` test in the shader). Wall objects on cut walls disappear. In both retail games a cut door switches to its own outline frames (state | 4), while a cut wall is replaced by a fixed sprite (a base line, or in Shadoworlds palette 0 a wireframe; below).
+  - **Retail Shadowlands** also cuts a fixed block relative to the leader, not every viewer-side wall. Confirmed in the emulator (`R4_shadoworlds_1`).
+    - The routine is SKR `$C6FC`: a 6x6 block toward the viewer, plus corridor extensions of up to 6 cells.
+    - A screen diamond 25 rows tall clips it. The view is larger than Shadoworlds' (315 synced view cells).
+    - A cut wall is drawn as a fixed orange 2-pixel diagonal base line (16x8 sprites `$21AB0` / `$21A70`, colour 11). Our orange base line matches this look.
+    - Our `cam_back` / `cam_right` test cuts beyond the 6-cell block, so it over-cuts in Shadowlands too.
+  - **Retail Shadoworlds** cuts a fixed block around the leader, recomputed at every view setup. Confirmed in the emulator (`R3_shadoworlds_1`, `R3_shadoworlds_2`, `R3-shadoworlds/c3`, `c4`).
+    - It cuts only the north walls of rows y+1..y+5 and the west walls of columns x..x-4.
+    - Along open corridors the cut reaches up to 6 cells: north (east edges) and east (north edges).
+    - A screen-fixed diamond about 21 cells wide clips it (`$E2FE`, `$E432`, `$E382`, `$E3DA`; bitmap `$E0EE`).
+    - So level 5's east wall (column 50) is never cut, even at the south-east corner (`R2_shadoworlds_2`, `R2-shadoworlds/c3/cut-0..4.png`).
+    - Our `cam_back` / `cam_right` test cuts every viewer-side wall in view, so beyond the 6-cell block it cuts more than retail.
+  - Retail draws a cut wall as one of two fixed one-bitplane sprites, chosen by the level's palette word (`$4252`, `$B8B0`):
+    - Palette 0: a see-through dotted wireframe of the whole wall (top line, base line, vertical dotted lines), sprites `$275F4` / `$27644`.
+    - Any other palette: the base line only, sprites `$27694` / `$276E4`.
+    - Seen at the level 12 start (wireframe, `R1-shadoworlds/c1/zoom-start.png`) and on level 5 (base line, `R2-shadoworlds/c3/cut-0..4.png`). Our orange base line stands in for both (see shadoworlds.md).
 - **Objects**, by how they're attached (`placement()` in render.rs):
   - **Wall decals:** torches, levers, signs, locks, switches, slots, bricks, fountains, altars, destroyable walls and doors. They stay on their wall at any yaw and disappear when it is cut away.
     - Which wall comes from the position:
@@ -55,7 +70,6 @@ Rebaking is automatic. With `--data`, the client still checks `bake.json` → `f
     - **Fountains:** split along their wall's floor line (`iso::split_floor`). The spout and bowl are straightened onto the wall; the basin in front becomes a `.floor` part laid on the floor like a floor decal.
     - **Altars:** a floating fire bowl with its shadow on the floor (`iso::split_float`, cut at the widest empty row gap). The shadow becomes a `.floor` part. The bowl (`.float`) is an upright imposter anchored on the floor point under the shadow's centre, so it floats in front of the wall at any angle.
     - **Animation:** both cycle 3 frames every other tick (frame 3 of each set is the dry fountain / unlit bowl); the altar's rate is a guess.
-  - **Floor decals:** pits, exits, floor switches and flat stairs, laid on the floor plane the same way.
   - **Floor decals:** pits, exits, floor switches and the flat (descending) stairs, laid on the floor plane by inverting the projection. They match the original at the default view and squash with the floor as the view rotates. They use real depth and are clipped to their cell (sprite mode 10): the image's edge pixels straddle the cell boundary and would otherwise peek out in front of a wall there.
   - **Tall stairs as a 3D wedge** (`iso::stairs_wedge`, baked as `.ramp`/`.entry`/`.side` images, bake format 5):
     - **Geometry:** a ramp from the floor at the cell's open front edge up to 21 px (≈1.07 units, ⅔ of the wall) at the back wall. Frame 0 climbs north and frame 1, its mirror image (levels 6 and 11), climbs east.

@@ -18,7 +18,7 @@ Addresses refer to the Amiga SKR main program; `tmissile+$126` means offset `$12
 - **Damage taken** is soaked partly by a FORCE pool, then comes off HP.
 - **Death** leaves bones (an item) and the member's inventory on the floor. An altar brings the member back with 1 HP. When all four are dead: "YOU HAVE FAILED IN YOUR QUEST".
 - **Experience** comes from swinging and hitting, not from kills. Levels raise maximum strength and HP.
-- **The party can't hurt rats at all.**
+- **The party can't hurt rats at all, but rats hurt the party:** one 0–2 bite per 30 ticks (45 for period-2 rats), drained from FORCE first.
 
 ## Records
 
@@ -53,8 +53,9 @@ Addresses refer to the Amiga SKR main program; `tmissile+$126` means offset `$12
 | `+0x3C` / `+0x4C` | strength / max strength |
 | `+0x40` / `+0x41` | water / food, 0–70 |
 | `+0x44` | **pending damage** |
-| `+0x46` | damage of the last melee hit (shown on the portrait) |
-| `+0x48` / `+0x4A` | previous `+0x44` / `+0x46`, for the display |
+| `+0x46` | damage the member dealt in melee, added by `party_to_hit` at `$11828`/`$118C2` (shown on the portrait) |
+| `+0x48` | copy of `+0x44` made at `$12308` before clearing it; the portrait shows damage taken from it |
+| `+0x4A` | previous `+0x46`, for the display |
 | `+0x4D` | armour of the worn shield |
 | `+0x50` | max HP |
 | `+0x52` | **FORCE** pool, 0–70 (shown as a bar on the sheet) |
@@ -76,13 +77,21 @@ Addresses refer to the Amiga SKR main program; `tmissile+$126` means offset `$12
 | `tdagger` (53) | 1–6 | 10 | 3: 50 |
 | `tstaff` (54) | 1–3 | 10 | 1: 50 |
 | `tstick` (55) | 1–3 | 6 | 7: 50 |
-| `ttorch` (1) | **1–8** | 13 | 116 torches: fuel 36 or 99 |
+| `ttorch` (1) | **1–8** (8 only at full fuel) | 13 | 116 torches: fuel 36 or 99 |
 | fists | 1–6 | — | — |
 | `tbow` (29) | arrows 4–28 | 10 | 17: charges 50 ×13, 10, 15, 25, 99 |
 | `shield` (40) | armour 10–50 by frame | 20 | 10: frames 0, 1, 1, 2, 2, 3, 3, 4, 4, 4 |
 
 - **Module fields:** module `+0x25` bit 0 marks a melee weapon; `+0x27` bit 6 the bow. `+0x28`/`+0x2A` hold the damage min/max.
-- **Condition:** a weapon's record `+0x1E` is its condition (max in `+0x1F`). Every swing wears it by 1 with probability 1/4, never below 1. A torch is a melee weapon, and swinging it wears its fuel.
+- **Condition:** a weapon's record `+0x1E` is its condition (max in `+0x1F`). Every swing wears it by 1 when `rng & 3 == 0` (`$107A2`), never below 1.
+- **Torch:** a torch is a melee weapon, and its condition is its fuel.
+  - A lit torch burns 1 fuel per 92 ticks (C9). Swinging wears it on top of burning, 1 in 4 blows like any weapon (`rng & 3 == 0` at `$107A2`). Confirmed by a breakpoint in the emulator (R1_combat_2, tools/retail_cases/R1_combat_2.py): every roll with low bits 00 wore the torch, and no other did.
+  - Measured: 35 wear in 147 blows of a lit torch over 2400 ticks; the fuel fell 61 = 26 burnt + 35 worn (R1_balance_1). With four other RNG seeds an unlit torch wore 67 times in about 312 blows, 0.215 per blow (R1_combat_3).
+  - C9's "about 1 in 7" was a counting error. It counted fuel-change events, not fuel points: 35 events for a 45-point drop, because a burn and a wear on the same tick show as one change. 45 − 20 burnt = 25 worn in about 115 blows, close to 1 in 4.
+  - One swing cycle against a still monster draws just 2–4 RNG values (mostly 2: the wear roll and the to-hit roll), and the stream is fixed from the boot seed. So a fixed test replays nearly the same stretch of it, and a short run can land on a poor one (13 of 90 rolls in R1_combat_2).
+  - Burning and wear are independent. The torch's tick decrements the fuel on its own 46-torch-tick counter (`ttorch+$150..$186`), and nothing overwrites the swing's decrement.
+  - An unlit torch doesn't burn but still wears when swung (C9).
+  - Damage scales with fuel (condition scaling below): 8 only at full fuel, 7 once one point is gone, 4 at about half. A burning torch hits weaker and weaker; across 110 hits the top was 7 (C9).
 - **Staffs and sticks** are only weak melee weapons; they have nothing to do with magic.
 - **Altar:** it restores condition, bow charges and torch fuel.
 
@@ -90,7 +99,9 @@ Addresses refer to the Amiga SKR main program; `tmissile+$126` means offset `$12
 
 **The click** (`$AF90`, the only builder of command 6):
 - **With a weapon or nothing in hand:** command 6 (attack), with the object under the cursor as the target.
-- **Target rules:** the target must be object index 5 or higher. A party member under the cursor turns the click into a plain walk. Clicking empty floor gives a target of −1.
+- **Target rules:** the target must be object index 5 or higher (`$AFBA` `cmpi.l #$44F10`). Anything below, a party member or object 4, turns the click into a plain walk, so object 4 can't be attacked by a click, with melee or a bow. Clicking empty floor gives a target of −1. Confirmed in the emulator (R3_party_1b, tools/retail_cases/R3_party_1b.py).
+  - This happens in real play: on retail level 2 a creature sits at object index 4 once the first 8 records have been carried off. Confirmed in the emulator (R4_party_1, tools/retail_cases/R4_party_1.py).
+- **Holding the button:** the click doesn't change the cursor mode, so a held button in attack mode re-issues command 6 every frame (29–31 commands in a 0.6 s hold, 4 in an 80 ms click). A busy member (script ≥ 2) drops them; between swings they are accepted. Confirmed in the emulator (R3_interaction_3, tools/retail_cases/R3_interaction_3.py). For the effect on cadence see "Held button" below.
 - **With a spell item in hand:** the click casts instead (magic.md).
 
 **Command 6** (`cmd_attack` `$136FA`). Like every command, it is dropped if the member is busy (script ≥ 2, movement.md).
@@ -98,9 +109,17 @@ Addresses refer to the Amiga SKR main program; `tmissile+$126` means offset `$12
 - **Bow:** fire, unless its charge is 1 (empty).
 - **Any other hand item:** no attack.
 
+**The order sticks.** A walk order can't call a member off its attack target.
+- `cmd_walk` (`$13508`) sets only record `+0x14` bit 1 and ctrl `+0`/`+2` (the walk target).
+- `party_walk_tick` (`$102B8`–`$10312`) copies the target's position over the walk target while record `+0x15` bit 4 is set and the target is valid.
+- So the order ends only when the target dies, vanishes or is carried. During a swing (script ≥ 2) a new command is dropped anyway.
+- **Bump retarget.** A member with an attack order (`+0x15` bit 4) that is blocked by a creature (module `+0x27` bit 5) calls `monster_alert`, then makes the blocker its target (ctrl `+4` := blocker, `$10CD0`), bumps the blocked counter `+0x30` and faces it (`$10CB4`–`$10CEC`). Confirmed in the emulator: an order with target −1 wedged against monster A became an attack on A (R4_interaction_1, tools/retail_cases/R4_interaction_1.py).
+- Confirmed in the emulator on Shadoworlds (R2-3), whose code is the same; not run on SKR.
+
 **Approach.** The member follows the target's position every tick. It can't overlap a solid creature, so the walk ends with a bump:
-- the creature is alerted (`monster_alert`; this happens on any bump, attack order or not);
+- the creature is alerted (`monster_alert`; this happens on any bump, attack order or not). It goes to chase (state 5) on the member and to melee (state 7) on its next AI tick;
 - the member faces it, and the walk stops.
+- `monster_alert` also writes `$0100` to the member's script. On a bump this is harmless: the blocked walk sets the member idle in the same tick, and with an attack order it only restarts the walk cycle before the approach goes on. Confirmed in the emulator (M8, tools/retail_cases/M8.py).
 
 **Arrival** (`$10550`):
 1. The facing is rounded to a cardinal.
@@ -114,11 +133,42 @@ Addresses refer to the Amiga SKR main program; `tmissile+$126` means offset `$12
    | W | (x − 0x41, y) | 1 × 0x38 |
 
    - A wall edge inside the slab means nothing is in reach.
-   - Otherwise it takes the **first** creature in table order (objects 4..N) that is solid, not dying, and overlaps the slab.
+   - Otherwise it takes the **first** creature in table order (objects 4..N) that is solid, not dying, and overlaps the slab. Party members (objects 0–3) are never probed, so melee can't hit a member.
+   - **Confirmed in the emulator (C3):** ordered to attack the farther of two monsters in a line, the member bumps the nearer one and every blow lands on it (127 damage to 0 in a corridor, 93 to 0 in the open). The ordered target still has HP, so the member keeps fighting the nearer one until it dies (tools/retail_cases/C3.py).
 3. **In reach:** swing (script 2), or punch (script `$12`) with an empty hand. The member's tick period becomes 1, so the script advances every 2nd game tick.
 4. **Not in reach:** detour sideways and try again (movement.md).
 
-**Reach gap** **[inferred]**. A 0x40 monster must be within 0x81 of the member's centre, which is touching. Members step in 0x20 and monsters in 0x10, so after a bump the gap is often a little more, and the member sidesteps instead of swinging. 0x80 monsters can be reached from up to 0xC1. **[needs-emulator]**
+**Reach gap** **[inferred]**. A 0x40 monster must be within 0x81 of the member's centre, which is touching. Members step in 0x20 and monsters in 0x10, so after a bump the gap could be a little more, and the member would sidestep instead of swinging. 0x80 monsters can be reached from up to 0xC1.
+- **Not reproduced on the Amiga (C2).** With to-hit at 99 %, bare-handed attacks on still, wandering, already-fighting and corridor monsters, both 0x40 and 0x80, landed 182 of 183 blows, and no member moved after its first blow. A diagonal approach straightens onto a cardinal line before the bump, so the probe finds the creature (tools/retail_cases/C2.py, C2_small.py).
+- Air swings and sidesteps were seen in play on DOS. On the Amiga they don't occur with weapons either. Four members with swords pushing in on one monster (0x80 or 0x40) ended up stacked and gave only the 0.8 % misses (7 of 380 blows without damage), and no member moved between blows (R1_combat_4). A monster that can't target the member (every blow cut) took 59 hits of 59 blows (R1_combat_6). Confirmed in the emulator (tools/retail_cases/R1_combat_4.py, R1_combat_6.py).
+- **Does the hit monster drift away?** That depends on its aggression and AI period together:
+  - every alert (the blow at `$107C2`, the re-arrival bump at `$10CBC`) sets state 5. On the next AI tick `monster_chase_drop` (`$15040`) finds the target invalid, sets `+0x28` = (aggression >> 1) + 1 and state 3;
+  - each look tick, `monster_decide` (`$151F8`) counts `+0x28` down. Only at 0 does the d16 roll pick a new state (8/16 walk), and the step comes on the AI tick after that: about (aggression >> 1) + 3 AI ticks after the alert;
+  - alerts are at most 11 game ticks apart (the wind-up). So the monster steps only if those AI ticks fit in 11 game ticks: roughly aggression ≤ 5 at period 1, ≤ 1 at period 2, any aggression at period 0.
+
+  | Period | Aggression | Result (900 ticks, 52 blows) |
+  |---|---|---|
+  | 2 | 9 | pinned: states 3/5 only, no d16 decision |
+  | 1 | 9 | pinned: decisions came, but no step before the next alert |
+  | 2 | 0 | walked S then E; melee from t646 |
+  | 1 | 0 | drifted 1.5 cells S; melee from t532 |
+  | 0 | 9 | drifted to (0xFC0, 0x11E0); melee from t490 |
+
+  - When the monster drifts, the member follows it. Once the member's centre is inside the territory, the monster can target it and goes to melee (state 7); the cut stops and swings run at 16.
+  - R1_combat_6 stayed pinned only because the harness's `monster()` helper gives aggression 9 at period 1.
+  - In the retail data every boxed period-2 monster has aggression 0 or 1 (monster5 ×6, monster7 ×5), so those drift. The commonest boxed setup, period 0 with aggression 9, drifts too.
+  - Confirmed in the emulator (R2_combat_3, tools/retail_cases/R2_combat_3.py).
+  - **The member is not drawn deep.** The drift lasts only while the member is outside the box. Once its centre crosses the edge, the next alert (a blow or the re-arrival bump) finds a valid target and the monster goes to melee. In retail fights on level 2, attacked across an open box edge from outside, every fight settled with the member's centre 63 units (about a quarter cell) inside the box, and the monster drifted at most `$80`:
+
+    | Monster | Period / aggression | Cut blows | Melee |
+    |---|---|---|---|
+    | `$2DA7` (monster7) | 1 / 5 | 10 | about 131 ticks after the first blow |
+    | `$2740` | 2 / 1 | 1 | 13 ticks after the first blow |
+    | `$2ED1` | 0 / 9 | 0 (it came to the member first) | before the first blow |
+
+    Confirmed in the emulator (R3_combat_1, tools/retail_cases/R3_combat_1.py).
+  - **In the data,** 123 of the 154 attackable boxed creature records (rats excluded) fit the drift rule, and 103 of those have at least one wall-less box edge to an in-map cell (doors ignored). The 59 free roamers have whole-level boxes and are never cut. How often a player fights from outside a box depends on play.
+- DOS's melee tick (`MAIN.EXE` image `$6460`–`$6505`, image = file − `$200`) does the same work in the same order as `$1077C`, and its reach probe (`$4AEC`–`$4B42`) uses the same slab constants. So the DOS effect doesn't come from the swing or probe code; maybe from the unpaced DOS main loop (party.md). Not reproduced on the Amiga (canon).
 
 **The swing** (`$1077C`):
 ```
@@ -135,12 +185,32 @@ on the end (event 0):
     else: stop
 ```
 - **Cadence:**
-  - weapon swing: the blow lands 11 game ticks after the swing starts, and a new swing starts every **16** ticks;
-  - punch: the blow lands after 3 ticks, and a new punch starts every **14**.
+  - weapon swing: the blow lands 11 game ticks after the swing starts, and a new swing starts every **16** ticks (about 1.3 s at ~12.2 ticks/s);
+  - punch: the blow lands after 3 ticks, and a new punch starts every **14** (about 1.15 s).
+
+  Confirmed in the emulator against a monster in melee (T7, tools/retail_cases/T1_T8.py).
 
   The end handler clears both `+0x10` and `+0x11` (`clr.w $10`), so the member ticks again at once.
-- **A target-less attack** (on a floor point) never swings.
-- **The first blow on a monster that isn't fighting yet is cut short.** `monster_alert` writes `$0100` to the *member's* script (monsters.md): the rest of the swing never plays. The member walks and turns at its swing tick rate, bumps and re-probes. Later swings, with the monster in melee, run the normal cycle. **[inferred, needs-emulator]**
+- **A target-less attack** (on a floor point) never swings, unless a creature blocks the walk: the bump retarget above then makes that creature the target (R4_interaction_1).
+- **A blow on a monster that isn't in melee (state 7) is cut short.** The alert at `$107C2` writes `$0100` to the *member's* script (monsters.md) after the reach probe. The blow itself counts (XP, roll, damage), but the follow-through doesn't play. The member turns, re-arrives and swings again. The cut applies to weapons as well as fists. Confirmed in the emulator (R1_movement_7, tools/retail_cases/R1_movement_7.py).
+  - **Leftover state:** a cut swing never reaches the script's last facing op, so the member is left facing 7 (weapon) or 0 (fist: the punch's `[face7][face0]` come before the blow). The end handler's `clr.w $10` (`$1081C`) doesn't run either, so the tick period stays 1.
+  - **Turning:** each member tick (every 2 game ticks) the walk tick computes dir = ((atan256((ctrl target & `$FFE0`) − position) + `$40`) & `$E0`) >> 5 (`$10340`–`$1036C`). If the facing differs, it turns one step and does nothing else that tick: +1 when bit 2 of (facing − dir) is set, −1 otherwise (`$1036E`–`$10394`). Once the facing matches it steps, is blocked by the monster, faces it, arrives and swings again.
+  - **Sectors** aren't centred on the directions: each runs 45° clockwise from its direction. Dead east counts as E, slightly north of east as NE; dead south as S, slightly east of south as SE; and so on.
+  - **Interval** (game ticks between blows), by the direction from the member to its walk target:
+
+  | Direction | NW | N | NE | E | SE | S | SW | W |
+  |---|---|---|---|---|---|---|---|---|
+  | Weapon (13 + 2·turns from 7) | 13 | 15 | 17 | 19 | 21 | 19 | 17 | 15 |
+  | Fists (5 + 2·turns from 0) | 7 | 5 | 7 | 9 | 11 | 13 | 11 | 9 |
+
+  - C1 (member due north of the monster, target dead S) turns 7-6-5-4, so 19. In R1_combat_6 the target was just north of east (NE), so 17; with the monster at exactly the member's y the same setup gives 19 (R2_combat_3). The earlier fist 7 and 9 were the NE/NW and E/W cases.
+  - Confirmed in the emulator for all eight directions with a sword and with fists, including the facings between blows (R2_combat_2, tools/retail_cases/R2_combat_2.py).
+  - **Held button:** each repeated command 6 between cut blows runs `cmd_attack_melee`, which clears the leftover tick period 1 (`move.w #0,$10`, `$13736`). So with the button held, fist blows against a cut-short target come every 5–6 ticks instead of 7–9. Full melee is unchanged (14). Confirmed in the emulator (R3_party_1, R3_party_1c, tools/retail_cases/R3_party_1.py, R3_party_1c.py).
+    - In full melee held and clicked punches are both 14 ticks apart. Moving the held pointer onto another creature re-aims ctrl `+4` between swings, but the blows keep going to the creature in the reach slab (as in C3). Confirmed in the emulator (R4_interaction_1).
+
+  Normally the first swing isn't affected. The approach bump alerts the monster first, and it reaches state 7 on its next AI tick, before the blow lands. This also holds when the monster walks into the standing member, or meets it while the order is under way, even at AI period 2: its blocked step gives state 5 and its next AI tick gives melee, well before the 11-tick wind-up ends. Every swing then plays in full at 16 ticks (confirmed in the emulator, R1_combat_5, tools/retail_cases/R1_combat_5.py).
+
+  The cut hits every blow against a monster that can't take the member as a target (the member outside its territory), and the first blows against a monster with a slow AI tick. Confirmed in the emulator (C1, T7, M8; tools/retail_cases/C1.py).
 - **Killing:** the swing only lowers HP. The monster notices HP 0 on its own next tick and starts its death (monsters.md).
 
 **To-hit and damage** (`party_to_hit` `$1175A`):
@@ -167,7 +237,7 @@ if creature.+0x22 >= 31: d −= d / k (band below); if d <= 0: d = 1
 |---|---|---|---|---|---|
 | damage cut | none | −⌊d/20⌋ | −⌊d/10⌋ | −⌊d/6⌋ | −⌊d/5⌋ |
 
-- **Condition scaling** (`$1193A`): `f = condition·256 / max`. Then `lo = max(1, min·f >> 8)` and `hi = max(1, max·f >> 8)`, with hi raised to at least lo. At full condition the module values apply.
+- **Condition scaling** (`$1193A`): `f = condition·256 / max`. Then `lo = max(1, min·f >> 8)` and `hi = max(1, max·f >> 8)`, with hi raised to at least lo. At full condition the module values apply. The shift truncates, so one point of wear already lowers hi: a 99-condition weapon at 98 has `f = 253`, a torch's 8 becomes 7 and a sword's 20 becomes 19.
 - **`rand_range(lo, hi)`** (`$11922`) is `lo + (RNG high word mod (hi − lo + 1))`. It **doesn't step** the generator, so the damage comes from the same RNG state as the hit roll.
 - **The d100 table:** 256 entries in 1..99, with six 99s and two 1s. Real hit rates for p = 1, 10, 25, 50, 75, 90, 99: 2.3, 10.9, 25.4, 54.3, 79.3, 91.4, 99.2 %.
 - **DOS bug: melee against armour always does 1.** In `MAIN.EXE` the band cut ends with `sub dl,al; sbb dh,0; jg ok; mov dx,1` (`0x4F3E`, fists `0x4FCF`). `jg` tests the flags of the high-byte subtraction, which is zero for any damage under 256, so every party melee hit against a defender with defence ≥ 31 deals exactly 1. Defence 0–30 skips the cut and is unaffected.
@@ -184,7 +254,9 @@ if creature.+0x22 >= 31: d −= d / k (band below); if d <= 0: d = 1
 **Bow** (`party_bow_tick` `$105AA`). It keeps shooting while the target lives.
 - **Charges:** each shot costs 1–3 charges (`k ∈ {2,2,3,4}` by a random draw, clamped to the charges; cost k − 1). The bow refuses to fire at 1 charge.
 - **Damage:** the arrow's damage is `$1076C[min(15, (combat level + magic level)/2 + k − 2)]` from `4 8 12 16 16 20 20 20 24 24 24 24 28 28 28 28`.
-- **Cadence:** the first arrow comes 6 game ticks after the command, then one every **25**. A shot at a floor point fires once.
+- **Cadence:** the first arrow comes 6 game ticks after the command is picked up (7 after it is given, since it is read on the next tick), then one every **25**. A shot at a floor point fires once.
+  - Holding the button doesn't change the volley. Commands are dropped while the script is `$11`, so shots stay 25 ticks apart and cost 1–3 charges each: 432 queued commands in 12 s gave 8 shots per 200 ticks, the same as one click. Confirmed in the emulator (R4_party_2, tools/retail_cases/R4_party_2.py).
+- **Confirmed in the emulator (C10):** a 15-charge bow paid 3,1,1,3,2,3,1 (the last clamped) and then stayed at 1 for good. With combat 1 and magic 2 the arrows did 8/12/16 for costs 1/2/3 against defence 0. Bow mode stayed set (tools/retail_cases/C10.py).
 - **XP:** +20 per shot. There's no sound for a shot.
 - **Bow mode sticks.** `+0x07` bit 0 isn't cleared at the end of a volley. It is cleared by the panel buttons, opening the inventory, transit, a target-less cancel, and death. Changing the hand item probably always passes through one of those **[inferred]**.
 
@@ -192,10 +264,20 @@ if creature.+0x22 >= 31: d −= d / k (band below); if d <= 0: d = 1
 - **On hitting a creature or a party member with HP ≠ 0:** damage `+0x1E − armour_table[armour / 10]`, applied only if > 0. The table `tmissile+$126` is `0 0 1 1 2 3 4 5 5 6 7 0` (index 11 reads 0).
 - **No roll, no XP, no alert.**
 - **Friendly fire:** party members in the line of fire are hit. The shooter is spared only at the start (movement.md).
+  - Shadoworlds example: in the 2×2 block, a gun on an east-column member firing west hits the west-column member in its row (`tmiss1`, 6 HP per shot, about every 6 ticks in burst). A default member dies in 3 shots (Shadoworlds R4-2, R4-6).
 
-**Throwing** (movement.md): any thrown item does 1–4 damage (1 if it weighs < 4), whatever it is. No roll, no strength, no XP, no alert.
+**Throwing** (movement.md): any thrown item does 1–4 damage (1 if it weighs < 4), whatever it is. No roll, no strength, no XP, no alert. A thrown item that hits a member adds to its ctrl `+0x44`; a ration added 1 in the emulator (R1_movement_2, tools/retail_cases/R1_movement_2.py).
 
-**Rats are immune to the party** **[inferred]**. `trat` is neither solid nor a creature. The melee probe, arrows and thrown items need a solid target, and area effects need a creature.
+**Rats are immune to the party.** `trat` is neither solid nor a creature. The melee probe, arrows and thrown items need a solid target, and area effects need a creature.
+- **Confirmed in the emulator (C4)** for melee and the bow, and by the user in play. The attack picker (`ui_pick_target_object` `$B284`) never offers a rat. A forced attack command walks the member onto the rat, where it stays in its walk script without swinging. The bow doesn't fire at a rat (tools/retail_cases/C4.py).
+- **Rats do bite.** Confirmed in the emulator (R1_combat_1, R1_monsters_1, R1_balance_2, R1_balance_3 in tools/retail_cases/) and by the user in play. A rat is an ordinary melee attacker; not being solid or a creature doesn't affect its own attack.
+  - Retail rats have attack 0, defence 0, damage class 0 (0–2), aggression 0 and sight `$10`. Their AI period is 1 (free roamers) or 2 (boxed ones).
+  - In melee (state 7, `$150C6`) a rat swings every 15 AI ticks: a cooldown of 10 − aggression, then script 2. That is every 30 game ticks at period 1, 45 at period 2.
+  - Against armour 0 the to-hit is 75 (79.3 % real), and a hit does 0, 1 or 2: about 0.8 damage per blow. A shield lowers the to-hit 1:1; the band cut never matters at 2 damage. Confirmed in the emulator: 0.75 → 0.219 HP per bite with armour 0 → 50, over 160 bites each (R2_balance_2).
+  - Every 1–2 point hit is soaked by FORCE, so a rat drains FORCE 1:1 first (70 FORCE ≈ 2600 ticks ≈ 3.6 min at period 1) and then takes about 1 HP per 38 ticks. A 10–30 HP member then dies in about 0.5–1.5 min; regeneration (+3 per 700 ticks) can't keep up.
+  - Measured at period 1: 24 FORCE and 0 HP in 900 ticks with FORCE 70; 23 HP in 900 ticks with FORCE 0, in 1- and 2-point steps on the blow ticks (30 blows, 17 hurting). Over 2400 ticks: 80 bites exactly 30 ticks apart, costing 62 FORCE and no HP from FORCE 70, or 57 HP from FORCE 0 (R1_balance_2). Other members weren't touched.
+  - Measured at period 2 (a boxed rat): bites exactly 45 ticks apart, 13 HP in 900 ticks with FORCE 0 (R1_balance_3); 342 bites, every gap 45 (R2_monsters_2).
+  - A free rat in sight bites first about 20 + 32·d game ticks after it sees a member d cells away (R2_monsters_1).
 
 ## Armour
 - **The armour slot** (ctrl slot 16) takes only shields (type 40).
@@ -218,10 +300,11 @@ Everything that hurts a member adds to ctrl `+0x44`:
 | Source | Amount | Armour applies |
 |---|---|---|
 | Monster melee | `$151B8` min..max, band cut | yes |
+| Rat bite | 0–2, every 30 ticks (45 at AI period 2) | lowers its to-hit |
 | Fireball, waterball, lightning, mine | area damage with falloff (magic.md) | no |
 | Arrows (friendly fire) | `+0x1E − table[armour/10]` | own table |
 | Thrown items | 1–4 | no |
-| Pit fall | `rand_range(5, 20)`, no RNG step (members landing together take equal damage) | no |
+| Pit fall | `rand_range(5, 20)`, no RNG step (members landing on the same tick would take equal damage; in practice the formation makes them land on different ticks) | no |
 | Poison cloud | `(rng & 1) + 4 − decay` per cloud tick (magic.md) | no |
 | Starvation | +1 (food or water at 0) or +3 (both) per 700 ticks (100 asleep), once strength is down to 1 | no |
 
@@ -234,14 +317,14 @@ if d <= 0: ctrl.+44 = 0; return       ; fully soaked
 ctrl.+44 = d                          ; kept for the portrait number
 HP = max(0, HP − d); wake if asleep
 ```
-- **FORCE soaking.** With FORCE left, hits of 1–2 are soaked completely: 3 → 1, 10 → 4, 100 → 49 reaching HP.
+- **FORCE soaking.** With FORCE left, hits of 1–2 are soaked completely: 3 → 1, 4 → 1, 5 → 2, 10 → 4, 20 → 9, 100 → 49 reaching HP. Confirmed in the emulator with real monster blows and poked damage (C5, tools/retail_cases/C5_C6.py).
 - **FORCE at a new game:** 70 (the template party, party.md).
 - **Refilling FORCE.** Nothing regenerates it. It is refilled by:
   - the FORCE potion (+power, cap 70);
   - revival;
   - the inventory **FORCE button**, which drains a point of condition, charge or fuel from the hand item into FORCE. The same button spends FORCE to recharge scrolls (interaction.md).
-- **When it runs.** `$11426` runs after the game tick and the render, and in the inventory screen after every game tick. Pending damage is cleared by the portrait's damage display, so hits during a scroll animation are summed.
-  - Whether the inventory screen can apply the same residual twice: **[needs-emulator]**.
+- **When it runs.** `$11426` runs after the game tick and the render, and in the inventory screen after every game tick. Pending damage is cleared by the portrait's damage display. A view scroll stops the game for about 1.9 s; only its first step runs a game tick, with damage skipped, so that tick's hits are applied together with the next tick's (party.md, Time).
+  - The inventory screen applies pending damage once, like the main view: `+0x44` is cleared within the same tick. It shows no damage number; HEALTH and FORCE on the sheet catch up within about a second. Confirmed in the emulator (C6).
 - **Healing:**
   - the healing potion (+power, capped at max HP);
   - the HEAL spell;
@@ -262,22 +345,46 @@ HP = max(0, HP − d); wake if asleep
 ## Death and resurrection
 - **Dying.** A member with HP 0 starts the death script 3, unless it is falling, climbing, sleeping, reviving or casting.
   - During the animation the member is still type 0 and solid, but monsters ignore it: their target needs HP ≠ 0, and their reach probe skips script 3.
-  - The animation plays at the member's leftover tick rate (slower if it died mid-swing or mid-volley).
+  - It still blocks monsters' steps. A monster blocked by it gives up its chase (state 3) instead of targeting it. Confirmed in the emulator (R1_movement_8, tools/retail_cases/R1_movement_8.py).
+  - The animation plays at the member's leftover tick rate (slower if it died mid-swing or mid-volley). From HP 0 to the death event it took about 9–10 game ticks in the emulator (S3).
+  - **HEAL during the animation** restores HP but doesn't stop the death. The death event still runs (inventory dropped, bones made), and on the next tick the bones revive the member as at an altar, without using a charge (magic.md; S3, tools/retail_cases/S3.py).
 - **The death event** (script call 9) runs `party_member_died` `$10024`:
-  1. The leader's cursor mode is reset. The leader pointer `$358E0` isn't changed (who leads next: **[needs-emulator]**).
+  1. `sub_101BC` clears the panel highlight and resets the leader's cursor mode. The leader number `$358DE` and pointer `$358E0` aren't changed: a dead leader stays leader. Floor clicks move nobody until the player clicks another member's portrait. Confirmed in the emulator (C8, tools/retail_cases/C8_C11.py).
+     - The leader number is written only by a portrait click (`$A68A`), leaving the inventory (`$E832`) and the leader leaving the level (`$11DBA`).
+     - DOS's code doesn't pass it on either. Its leader variables (`[$4818]` number, `[$481A]` pointer in `MAIN.EXE`) are written only at init, by the portrait click, leaving the inventory and leaving the level. The death path (`$5E88` → `$5FE4`) only resets the cursor, like the Amiga's.
+     - Every DOS writer of `[$4818]`/`[$481A]` (image offsets): init `$8D10`/`$8D16`, new-game party setup `$292B`–`$2935`, level leave `$90FB`/`$9105` (from the copy of the leader table at `$912A`), inventory exit `$B08E`/`$B098`, portrait click `$EDA8`/`$EDB2` (tests the dead mask `[$4817]`), and a pointer refresh `$EEAB`. None is on the death path.
+     - Confirmed in DOSBox: after the DOS leader's death `[$4818]`/`[$481A]` stayed unchanged for 25 s (bones after 0.44 s, dead mask 1), so DOS keeps the dead leader like the Amiga (R2_party_5). What was seen in play (control passing on as the body dropped) is still unexplained.
   2. **Bones** (type 12, `tbones`, weight 90) appear at the member's position.
-     - They store the FORCE pool + 1 in `+0x1E`/`+0x1F` and point back to the member (`+0x22`).
+     - They store the FORCE pool + 1 in `+0x1E`/`+0x1F` and point back to the member: a long at `+0x22` holds the member's offset in the object table, so the word at `+0x24` is `$0030` for member 1 (`$110F2`; seen in the emulator, C12). `+0x29` holds the member number.
      - The member becomes type `$FFFF`, so no scan, tick or effect sees it any more. It is no longer solid.
      - Its bit is set in the dead mask `$358DD`.
   3. **The inventory** (all 17 slots) is laid out in the member's cell: x low bytes 0x60…0xC0, y low bytes 0x40…0xA0, row by row.
   4. **Reset** (`$13E3C`): light and boost timers cleared, armour 0, strength = max. ctrl `+0x4D` is left as it was.
-- **While dead,** the bones' tick copies their position into the member record, and carried bones drag it along. Bones weigh ×4 on floor switches and in encumbrance.
+- **While dead,** the bones' tick (`tbones+$4C`) copies their position into the member record and clears its pending damage (ctrl `+0x44`/`+0x46`) every tick. The tick runs only when the bones' `+0x07` bit 1 is set; `party_make_bones` sets it when the bones are made (`$110C4`), so the copy runs from the start. Carried bones drag the member along. Bones weigh ×4 on floor switches and in encumbrance.
+- **Bones on another level.** Carry sync (`$10AA0`–`$10AB2`) moves carried bones with their carrier. On a level switch, `party_carry_level` (`$11C9C`–`$11CBE`) gives the dead member the carrier's `+0x1B`, its away bit and its ctrl `+0x5C`, so the member stays with the party. Revival at an altar on another level works. Confirmed in the emulator (R1_party_4, tools/retail_cases/R1_party_4.py).
+  - **DOS: bones carried directly in a slot break the level switch.** The level-leave slot loop (`MAIN.EXE` image `$9191`) does `mov cx,0x26; shl al,cl` where the container loop (`$91E4`) does `mov cx,[di+0x26]`. So the dead member never gets its away bit from a carrier's slot. Bones inside a bag are unaffected.
+    - **186+ (and DOSBox):** the count is masked to 6, so the carrier's arrival sets bit 6 (`[$4800] |= $40`) instead of the dead member's bit. The dead member's ctrl `+0x5C` takes the carrier's level and its position follows the bones. Confirmed in DOSBox (R4_combat_1, tools/retail_cases/R4_combat_1.py): with member 3 dead, carrier 1 gives `0x42` and carrier 2 gives `0x44`. The present-member path (`$9110`–`$9129`) clears only the member's own bit, and the mask is zeroed only by the level-entry recompute (`$913A`, called from the level loader at image `$04DF`; it sets bit 6 again for a carrier still away with the bones). So the all-away test (`[$4800] == $0F`, `$90C4`/`$915B`) can't pass, and the level changes only through a negative table byte (below).
+    - If the leader arrives after the carrier, the leader-by-away-mask lookup (`cs:[$912A + mask]`, `$90F2`) reads past the 16-entry table into code bytes `$916A`–`$9179` (`00 8b 55 5c 8d 7d 08 8b 35 83 c7 02 0b f6 78 33`). A negative byte (mask `$41`, `$44`, `$47`, `$49`, `$4A`, `$4D`) jumps to `$90CB` and switches the level: e.g. member 3 dead and members 0–2 arrived gives mask `$47`, byte `$8B`. This includes the common case of the leader carrying the bones and arriving first (mask `$41`, byte `$8B`): the level switches at once and leaves the other living members on the old level. Seen in DOSBox with member 3 dead and leader 0 carrying: away mask `0x41`, switch to level 1, then `[$4800]` = `0x06` with members 1 and 2 still on level 0 (R4_combat_1). A positive byte writes a garbage leader number (8, 11, `$35`, `$55`, `$5C`, `$78`, `$7D`) to `[$4818]` and a pointer from `[$4480 + 2n]` to `[$481A]` (`$90FB`–`$9105`); mask `$4B` gives leader 2, the dead member when member 2 is dead.
+    - **The garbage leader breaks the game at once.** Within about 0.15 s of the write the current level `[$4814]` becomes garbage, the game tries to load that level and stops at a "please insert game disk" retry/cancel prompt; cancel offers "return to dos?". Speckled corruption shows in the view. It never gets as far as a portrait click. Confirmed in DOSBox (R4_combat_2, tools/retail_cases/R4_combat_2.py), both runs with member 3 dead:
+
+      | Leader, carrier, arrivals | `[$4800]` | `[$4818]` | `[$481A]` | `[$4814]` |
+      |---|---|---|---|---|
+      | 0, 1, then 1, 0 | `0x42` → `0x43` | `$5C` | 0 (from `[$4538]`) | `$2E00` |
+      | 1, 2, then 2, 1 | `0x44` → `0x46` | 8 | `$DA68` (from `[$4490]`) | `$0900` |
+
+      - The writer of `[$4814]` isn't identified. The only absolute writer, image `$07C6`, copies `[$4802]`, which stayed 0. The view centre `[$44C2]`/`[$44C4]` changed in the same tick, so the write probably goes through the garbage leader pointer.
+    - Before the carrier arrives the leader hand-off works normally, so it can pass to the dead member (as in P7, party.md) and then nothing switches.
+    - **8086:** nothing is set, so the result is always the P7 one (party.md): the leader passes to the dead member, no switch, a portrait click is needed.
+    - When the switch does happen, the dead member's ctrl `+0x5C` was still set to the carrier's level (`$919C`–`$919F`), so the recompute on entry clears its bit.
+    - Confirmed in DOSBox for three cases (R4_combat_1/2, helper tools/retail_cases/_r4_combat.py; control run with nobody dead switched normally at away mask `0xF`). The full table of dead member × leader × carrier × arrival order is the model in tools/retail_cases/_r3_combat.py. The Amiga (`$11CB0` `bset d0,party_away_mask` with the member number) always switches.
+- **Killed while away.** A member away on another level and killed by a blast there dies only after the level switch (R1_magic_3b, tools/retail_cases/R1_magic_3b.py). It can't be prevented: no heal reaches it, its inventory can't be opened, and walking the rest of the party to its level kills it just like a portrait click (R2_magic_2).
 - **Resurrection** (altar, see objects.md). Using bones on an altar costs one altar charge.
   - **The altar:** sets the member's HP to 1, empties the slot that held the bones, and nudges the bones' sub-cell position.
-  - **On the bones' next tick** (`tbones+$5E` copies the bones' position into the member before anything else): the member is type 0 again at the bones' position. The bones still sit at their carrier's position (only their sub-cell byte is nudged), so the member reappears **in the cell of whoever carried the bones**, just in front of the altar. It plays the revival script 5, and FORCE comes back as it was at death. The bones vanish.
+  - **On the bones' next tick** (`tbones+$4C` copies the bones' position into the member before anything else): at `tbones+$8E`, if the member's HP isn't 0, it sets type 0, facing 0, frame `$20`, script 5, `+0x14 &= $77` and FORCE = bones `+0x1E` − 1, and removes the bones. So the member is type 0 again at the bones' position. The bones still sit at their carrier's position (only their sub-cell byte is nudged), so the member reappears **in the cell of whoever carried the bones**, just in front of the altar. It plays the revival script 5 (8 ticks), and FORCE comes back as it was at death. The bones vanish.
+  - **Confirmed in the emulator (C12):** the carrier stood at (14.5, 10.75) before an altar at (14.5, 10.0). The altar set the member there with HP 1 and nudged the bones' sub-cell y from `$C0` to `$40`; on the next tick the member stood at (14.5, 10.25), the carrier's cell. FORCE came back at 70, the altar's charge went 1 → 0 and the hand slot was emptied (tools/retail_cases/C12.py).
   - **Altar charges:** each altar has one use (interaction.md).
   - **What comes back:** HP 1, strength at max, the old FORCE. Food, water and XP are as before. Armour is 0 until a shield is worn.
-- **Game over** (`$17DFA`). When all four are dead (`$358DD == $0F`), 40 main-loop iterations later the game shows "YOU HAVE FAILED IN YOUR QUEST. CLICK MOUSE BUTTON" and loads the saved game. There is no new-game restart, and winning is opening the code-14 lock (party.md).
+- **Game over** (`$17DFA`). When all four are dead (`$358DD == $0F`), 40 main-loop iterations (39 game ticks) later the game shows "YOU HAVE FAILED IN YOUR QUEST. CLICK MOUSE BUTTON" over the view, with four skull portraits, and the game stops ticking (ui mode 8). A click leads to a "click to load saved game" dialog on a black screen. There is no new-game restart, and winning is opening the code-14 lock (party.md). Confirmed in the emulator (C11).
 
 ## Experience and levels
 - **Combat XP** (ctrl `+0x36`): +20 per swing or bow shot, +2 × damage per melee hit.
@@ -318,6 +425,9 @@ HP = max(0, HP − d); wake if asleep
 | Drink / eat | `$0B` / `$12` (2) |
 | Bow shot, arrow hit, party hurt, party death | none |
 
+- **Footsteps** play while walking, one per walk event 3: measured 13–16 video frames apart on retail level 1 and 8–9 on light levels (R1-sound 2r/2; sound.md).
+- **DOS effects:** footstep FX 23 CLICK, melee hit 18 HIT, miss 17 SWIPE.
+
 ## Party animation scripts (`tplayer`, module `$18906`)
 
 | Script | Use | Body (north entry; frames decimal) |
@@ -337,19 +447,16 @@ HP = max(0, HP − d); wake if asleep
 
 Scripts with four directional entries start with four `83 f 84 d` jumps, and the tick picks one with `+0x1D` = 0/4/8/12. Facing 7 is shown only during the weapon swing; the bow and punch show facing 0.
 
+The death (3) and revival (5) scripts show facing 0 for their frames `$1C`–`$20`, like the cast scripts: death writes it before frame 28, and the revival gets it from `tbones+$8E`. These non-directional frames lie past the eight `$500`-byte direction banks of `tplayer` (module `+0x0E`) and draw correctly only at facing 0 (draw `$D762`–`$D76E`).
+
 ## Needs an emulator (and how to see it by playing)
 
 | Question | Breakpoint | In play |
 |---|---|---|
-| Swing cadence 16 / punch 14 game ticks | `$10576` | Attack with a sword, then bare-handed: punches repeat slightly faster. |
-| First swing cut short by the alert | `$1528E`, a0 = member in script 2 | Attack a monster that hasn't noticed you: does the first swing stop early, the character turn and re-approach? |
-| Reach gap after a bump | `$10594` | Attack in a corridor: does the character sidestep instead of swinging while touching the monster? |
-| The blow hits the creature in front | `$107C2` vs ctrl `+0x04` | Order an attack on the farther of two close monsters: does the nearer one take the hits? |
-| Rats are immune | `$9AC0` | Try to kill a rat with sword, bow, thrown items, fireball: it never dies. |
-| FORCE soaking | ctrl `+0x52` (`$35692` for member 0) | Do 1–2 damage hits leave HP untouched while the FORCE bar shrinks? |
-| Inventory-screen double damage | `$1147E` twice per hit | Get hit with the inventory open: does HP drop by more than shown? |
-| Equal fall damage | `$FF90` per member | Walk the party into a pit: do all lose the same HP? |
-| Leader death | `$358E0` after `$10024` | Let the controlled character die: does control pass on? |
-| Torch as a weapon | `$107B4` | Attack with a lit torch: damage up to 8, and the fuel drops faster. |
-| Bow charges | bow `+0x1E` at `$10630` | The bow's number drops by 1–3 per shot and it stops at 1. |
-| Game-over delay | `$17E1E` | After the last death, a short pause before the message. |
+| DOS: after the immediate switch (the leader carries the bones and arrives first, mask `$41` → byte `$8B`), the other living members stay on the old level with their away bits set (`0x06` in R4_combat_1). Do they ever rejoin: do they follow on their own, does clicking their portrait switch back as in P7, or are they stranded? | DOSBox, `[$4800]`/`[$4802]` and the members' `+0x1B` over a longer watch, then a portrait click (`click_game` works in DOSBox) | Carry a dead member's bones in the leader's hand slot and take the stairs with the leader first. |
+| DOS: which instruction writes the garbage current level `[$4814]` after a garbage leader pointer? The only absolute writer is image `$07C6` (from `[$4802]`), which stayed 0. Candidates derive the level from the leader record (`+0x1B`) or the view centre. Low priority: the result (disk prompt, then "return to dos?") is known. | DOSBox debugger build or a finer RAM watch on `[$4814]` | — |
+
+### Undecidable from retail
+The design calls on these are recorded in design.md ("Monsters and retail bugs: where we leave retail"); this list keeps the retail facts.
+
+- On DOS, what did the player see when "control passed on" after the leader died? The code has no automatic leader change (every writer of `[$4818]`/`[$481A]` is listed above, none on the death path), and DOSBox showed the variables unchanged after the death (R2_party_5); the harness's floor click failed, and the play anecdote itself can't be re-checked from retail. The Amiga is canon (C8). Design call: keep the Amiga behaviour (a dead leader stays leader until a portrait is clicked); a remake could optionally pass control to the next living member as a comfort feature, which is a UX choice, not retail behaviour.

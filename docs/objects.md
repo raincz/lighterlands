@@ -21,36 +21,43 @@ Module files: Amiga `<name>.obj` on the data disk; DOS `TYPES/<first 8 chars>.OV
 
 | Offset | Meaning | Confidence |
 |---|---|---|
-| +0x00 | s16 type. A negative value stores `!type`: present but inactive/hidden. | confirmed (loader `$3E92`) |
+| +0x00 | s16 type. A negative value stores `!type` (bitwise not): present but hidden. A gate's "show" flips it back (hidden food −28 → 27, teleporter −21 → 20). Some retail templates are stored hidden, e.g. the first tmummy record (`$FFC7`). A dead member is `$FFFF` (`!0`). A consumed or freed record is −1 (`$FFFF`): `object_consume` (`$2EF4`) and monster death (`$154CA`) set it and keep +0x26. Freed records are reused at once (a dead monster's record becomes the next fireball). Level and save packing drop `$FFFF` records (`$10FC`–`$1102`). | confirmed (loader `$3E92`; emulator runs) |
 | +0x02 | u16 x, in 1/256 cell | confirmed (rendering) |
 | +0x04 | u16 y, in 1/256 cell | confirmed |
 | +0x08 | bit 1: rotated 90° (module footprint `+0x1E`/`+0x20` swapped) | confirmed |
 | +0x0A | u16 frame index into the type's sprite frames | confirmed (tree states) |
-| +0x0C | runtime: pointer to the type module (filled at load) | confirmed |
+| +0x0C | runtime: pointer to the type module. Set for every record, on every level, at each level load from the module pointer table (`objects_load` `$3EAE`). `sub_39a0` (`$39A0`) loads modules only for types that have a record on the current level (+0x1B = 0, `$39D6`) and sets every other table entry to `$FFFFFFFF` (`$3A04`). So an off-level record whose type isn't on the current level holds `$FFFFFFFF`, e.g. a monster7 record while on level 1. | confirmed in the emulator (R3_magic_1b) |
 | +0x0E | stale runtime pointer saved with the file | likely |
-| +0x10 | u16 flags (0x0100 common); copied to +0x11 each tick | open |
-| +0x14 | state: bit 6 change requested, bit 1 animating, bit 4 **on**, bit 0 busy/carried? | confirmed for switches/doors |
+| +0x10 | u8 tick period. The object loop (`$FA96`–`$FAE6`) ticks an object when its countdown +0x11 is 0 and reloads +0x11 from +0x10; otherwise it decrements +0x11. So the type's tick runs every +0x10 + 1 game ticks. Most records hold `$0100` (period 1, every 2nd tick). All 122 retail tsdoor, tsdoor1 and tnsdoor records have period 2 (every 3rd tick); all 21 tdoors have period 1. All of them start with +0x11 = 0. | confirmed (object loop; monsters.md, movement.md) |
+| +0x11 | u8 tick countdown (also holds a monster's freeze, monsters.md). Hidden objects are skipped before the countdown (`$FA96` `bmi`), so a hidden door's phase freezes until it is shown. | confirmed |
+| +0x14 | state: bit 6 change requested, bit 1 animating, bit 4 **on**, bit 0 **carried**, bit 3 not drawn, bits 7/2 teleporter contact (see Teleporter) | confirmed |
+| | **Bit 0, carried:** set on items in a member's inventory or inside a container. A take command on an item with bit 0 is cancelled silently (`party_walk_tick` `$102E6`), and the draw list skips it. Retail items stored inside chests or books keep it in the level data (scroll 10245, sword 12048, dagger 12000). | confirmed in the emulator |
+| | **Bit 6, request:** a refused item leaves it set. A wrong key or coin leaves the lock or slot with bit 6 set and the item's offset in +0x1C; the item stays in hand, and a correct item later still works. A spent altar also keeps bit 6 set and ignores the use. | confirmed in the emulator (O8, O10) |
 | +0x15 | signals: bit 1 state changed, bit 0 reset pending; torches: bit 6 lit, bit 3 wall-mounted | confirmed |
-| +0x16 | wall-mounted types: runtime map-cell pointer; transport types: destination x (see logic.md) | confirmed |
+| +0x16 | wall-mounted types: runtime map-cell pointer; transport types (teleporter, exit): destination x, with +0x18 destination y and +0x12 the destination level, 0-based (see logic.md); carried items: the carrier's table offset (index × 48) | confirmed |
 | +0x1B | non-zero: object is on another level (relative), skipped by everything | confirmed |
-| +0x1C | runtime: offset of the object being used on this one (key → lock, coin → slot) | confirmed |
+| +0x1C | runtime: offset of the object being used on this one (key → lock, coin → slot) | confirmed (O8) |
 | +0x22, +0x24, +0x1E, +0x12 | **input types: output gates** (byte offsets into the level's gate list, −1 none) | confirmed, see [logic.md](logic.md) |
-| +0x12, 18, 1C, 20, 22, 24 | **chests (2) and books (15)**: contained objects, as byte offsets (index × 48) into the level's list, −1 = empty. Rebased by `$1402` when a level is spliced into the global table at `$44E20`. | confirmed |
-| +0x26 | u16 global object id (10000+). It is also the key of the object's message in `text.dat`: sign id 10014 → "BEYOND THIS POINT LIES GREAT EVIL". | confirmed |
+| +0x12, 18, 1C, 20, 22, 24 | **chests (2) and books (15)**: contained objects, as byte offsets (index × 48) into the level's list, −1 = empty. Rebased by `$1402` when a level is spliced into the global table at `$44E20`. Retail chest 10060 holds `$0030` and `$0060`. A chest copied to another level without clearing these "contains" unrelated records, and opening the inventory with it in hand crashed the game (Guru `#0000000B`). | confirmed |
+| +0x26 | u16 global object id (10000+). It is also the key of the object's message in `text.dat`: sign id 10014 → "BEYOND THIS POINT LIES GREAT EVIL". A freed record keeps its id; `object_alloc` (`$11120`) sets it to `$FFFF` when it reuses the slot. | confirmed |
 | everything else | type-specific parameters, read by the type's code | open |
 
 ### Door frames
 Frames come in sets of 8: 0–3 the door, 4–7 the same door as an orange outline. The outline is shown when the door is in front of the party (the cutaway). Several levels were saved with outline frames set, so bit 2 is a view concern, not state.
+- **Tick rate:** "per tick" below means the module's tick. Sliding doors and portcullises tick every 3rd game tick (+0x10 = 2), swinging doors every 2nd (+0x10 = 1). A hidden door doesn't tick.
 - **Sliding doors (tsdoor, tsdoor1):** the module tick routines are at +0x100 (tsdoor) and +0x104 (tsdoor1).
   - **Frames:** a use request starts the animation. Each tick the frame steps (frame + 1) & 3, and the animation stops on an even frame. So opening runs 0 → 1 → 2 and closing 2 → 3 → 0.
   - **Images:** frame 2, open, has no image (the door is inside the wall). Frames 1 and 3, halfway, share one image.
   - **Sliding:** each tick also sets the low bytes of the position (sub-cell x, y) from a table, indexed by direction (record +0x08) and frame & 3. tsdoor (at `$F0`) moves along y: 0x80 → 0x40 → 0x00, or 0x80 → 0xC0 → 0xFF for direction 1. tsdoor1 (at `$F4`) moves along x the same way, with y fixed at 0xF0. The two wings of a tsdoor1 pair have opposite directions and part in the middle.
   - **Blocking:** the edge's blocked bit is set only while the frame is 0. The on bit flips when the animation stops.
   - **Orientation:** tsdoor uses frames 8–15 for its second orientation (the tick sets frame bit 3 when the direction is non-zero).
+- **Save and load:** a door's saved frame and on bit rebuild the map edges at load, so an opened door is still open (map flags `$06` closed → `$0A` open). Confirmed in the emulator for a swinging door (P9).
 - **Portcullis (tnsdoor):** tick at +0xB0.
   - **Frames:** a request runs it up (0 → 1 → 2 → 3, open) if closed, otherwise down to 0, one frame per tick.
   - **Blocking:** the edge is blocked only at frame 0.
   - **Orientation:** it uses its direction-1 pixel bank for its second orientation.
+  - **On bit:** bit 4 of +0x14 flips each time the animation stops (frame & 3 = 0 or 3, `tnsdoor+$15A`), so it is set while the portcullis is up.
+  - **Init (+$84):** stores the map-cell pointer in +0x16, flips +0x14 bit 4, then runs the tick's tail (`+$128`): it sets the edge from the frame, and at a rest frame (0 or 3) flips bit 4 again. The two flips cancel, so init leaves the saved on bit as it was. All 52 retail tnsdoor records are saved closed with +0x14 = `$00`, and a closed one reads `$00` at run time (seen in the Shadoworlds emulator run; the Shadoworlds module code is byte-identical apart from the `a6` offsets `$1BEE`/`$1BCA` and `$2336`/`$1E3A`).
 - **Swinging door (tdoor):** tick at +0xB8.
   - **Hinge and frames:** it swings on the hinge at its cell's corner (x, y). Frame 0 stands in the cell's west edge, frame 2 in its north edge, and 1 and 3 are halfway.
   - **Stepping:** a request steps one frame per tick until an even frame, so a door closed in one edge opens into the other.
@@ -61,6 +68,7 @@ Frames come in sets of 8: 0–3 the door, 4–7 the same door as an orange outli
   - **Frames:** a request steps one frame per tick (keeping frame bit 2, the wall orientation) until an even frame: 0 → 1 → 2, and back 2 → 3 → 0.
   - **State:** on is derived from the frame, on exactly at frame 2, so gates see the change when the lever or brick arrives.
 - **Floor switch (tfswitch):** frame 1 while pressed, 0 when released.
+  - It rescans only while `+0x28` > 0, a 4-tick countdown started when something wakes it (`+0x07` bit 7). Otherwise it keeps its state, so an item taken off without anything touching the plate leaves it pressed. Items and party members have box 0x40 and count within 0x80 of the plate centre. Confirmed in the emulator (O15, `tools/retail_cases/O15.py`).
 - **Which types animate (a scan of every module's code for writes to the frame field +0x0A/+0x0B):**
   - **Placed objects, all handled:** torch (flames, unlit frames 12–14), fountain, altar, teleporter, lever, brick, floor switch, the three sliding/lifting doors and the swinging door.
   - **Monsters:** animate through their scripts.
@@ -70,27 +78,35 @@ Frames come in sets of 8: 0–3 the door, 4–7 the same door as an orange outli
   - **Module init:** only `destroy` and `texit` set it (a scan of every module for `bset #3`/`ori.b #8` on +0x14). Their images are level-editor markers: an orange triangle, and an orange diamond reading "EXIT". A forced exit is just its floor tile, e.g. the brown "lava" on level 4 at (24.5, 8.5 / 9.5).
   - **Saved in the level data.** For wall-mounted types (module class byte +0x24 bit 3: torches, signs, levers, locks, switches, slots, bricks, fountains, altars) the saved value is meaningless: the per-frame pass at `$FDF8` recomputes it (it skips type `$27`, destroy). For everything else it is real. Exactly 3 visible objects start invisible: the floor switches 10933 (level 1), 10410 (level 3) and 10354 (level 4), i.e. invisible pressure plates. Hidden objects (chests, teleporters, coins, monsters…) are also saved with it.
   - **The show action** (`$2C84`) clears it, except for exits (type 13), so revealed objects are drawn.
-  - **Transit:** `ttele` sets it on objects in transit (for 0x16 ticks), not on itself.
+  - **Transit:** `ttele` sets it on objects in transit (for 0x16 = 22 ticks), not on itself.
   - **Class bytes +0x24/+0x25** are copied byte for byte on DOS, not swapped like the other header words.
 - **Teleporter (ttele):**
   - **Animation:** its tick (+0x88) cycles the 4 frames every tick, `frame = (frame + 1) & 3`; a flag at +0x07 bit 0 skips a step.
   - **Light:** init sets +0x15 bits 6 and 1 and light value +0x23 = 0x14, like a lit torch.
   - **Hidden teleporters** are not ticked.
+  - **Contact and transit**, confirmed in the emulator (S10, O1): on first contact the object gets `+0x14` bits 7 and 2 (`$84`). On the next tick it is moved to the destination and hidden in transit (`$8C`, `+0x09` counting 22 → 1). It then reappears and a thrown item or fireball flies on with its old velocity.
+  - **A frozen item keeps bit 7** across a level switch: it is packed with its level, still frozen (E8). The teleporter's first tick sends it on when the party returns: its init (`ttele+$64`) runs at every level entry and arms it (`+0x07` bit 7). Only an item under a teleporter that is hidden then stays frozen. Confirmed in the emulator (R1_party_2; party.md).
 - **Destroyable walls (destroy, kind 39): secret passages.**
   - **Never drawn.** The init routine sets state +0x14 bit 3, and the draw-list builder skips objects with bits 0 or 3 set (`move.b $14(a5),d1; andi.b #9,d1` at `$DE76`). The per-frame visibility pass at `$FDF8`, which manages that bit for other wall objects, skips type `$27`. The module's only image, an orange triangle outline in all 8 frames, is never shown; probably an editor marker.
   - **Position:** init snaps the sub-cell position. Frames 0–3 sit on an x-edge (y low byte 0); frames 4–7 sit at x + 0xE0, against the next y-edge.
   - **Trigger:** the tick reacts to a change request once (latch +0x15 bit 1) and hands the map cell to the engine (`$7E(a6)`), which removes the wall: the north wall of the cell for frames 0–3, the west wall of the next cell for frames 4–7. Every destroy object in the game sits on a real wall there.
+  - Confirmed in the emulator on level 4 (O18): destroy 10407 got its request (`+0x14` = `$48`) and in the same tick cell (39, 6)'s flags went from `$88` to `$00`; the party walked out.
+  - **DOS bug:** the tick in `TYPES/TDESTROY.OVR` always queues the west edge of its cell. The edge test at +$D4 lost its jump (`test byte [si+4],0xFF` then an unconditional `or bl,1`); the Amiga tick (+$E8) sets the west-edge bit only for frames 4–7. So the 9 frame 0–3 (north-edge) secret walls never open on DOS. Level 9's 11274 opens the west wall of (31, 28) instead. Frames 4–7 work. This is the cause of the level 4 passage bug (logic.md). Read from the code, not played on DOS.
 
 ### Other types (from their module code)
 | Type | Notes |
 |---|---|
-| all objects | `+0x1A` **weight**, summed by floor switches (×4 for party members and bones). Table 120, bones 90, humanoid monsters 70, chest 40, shield 20, weapons 8–10, coins and keys 1. |
-| carryable items | `+0x1E`/`+0x1F` current/max: food 50 for most rations (4–55 in all; nourishment, party.md), bows 10–99 (charges, 1–3 per shot), weapons 23–99 (condition, worn by swings), torches (fuel), scrolls (power; 1 = spent), default 50/50 (combat.md, magic.md) |
-| book (15), scroll (16) | a scroll holds a spell (`+0x29`) and its power; a book holds up to 6 scrolls as pages (magic.md). Their module code only picks the inventory icon. |
+| all objects | `+0x1A` **weight**, summed by floor switches (×4 for party members and bones). Table 120, bones 90, humanoid monsters 70, chest 40, shield 20, weapons 8–10, coins and keys 1. Only `objects_setup_level` (`$3752`) and the bones allocation (`$11118`) write it; nothing changes it at run time. Setup leaves it as saved for the input types (module `+0x27` bit 0: tslot, tlever, tlock, tfswitch, tbrick, tlswitch), where 46 retail records hold a value other than the module's `+0x26`. A freed record keeps its `+0x1A`, and `object_alloc` reuses the slot without clearing it. |
+| carryable items | `+0x1E`/`+0x1F` current/max (bytes): food 50 for most rations (4–55 in all; nourishment, party.md), bows 10–99 (charges, 1–3 per shot), weapons 23–99 (condition, worn by swings), torches (fuel), scrolls (power; 1 = spent), default 50/50 (combat.md, magic.md) |
+| book (15), scroll (16) | a scroll holds a spell (`+0x29`) and its power; a book holds up to 6 scrolls as pages (magic.md). Their module code only picks the inventory icon. A successful cast sets the scroll's `+0x1E` to 1. |
+| chest (2) | the inventory's six content boxes work only while the shown member's hand holds a chest or book (O14). A lit torch moved into a chest goes out at once (`+0x15` `$48` → `$08`) and doesn't burn there (P3). |
+| lock (9) | a key is accepted when its code matches; it is consumed (type −1) and the lock turns on (`+0x14` = `$10`) about 30–36 ticks after the use command (O8). |
+| coin slot (21) | coin counters (in place of a weight): gold `+0x1A`, copper `+0x20`, silver `+0x21`. Each matching coin is consumed and lowers its counter; the slot turns on when all three are 0. The level 4 bread shop starts at 3 copper, so two coins do nothing visible and the third shows two rations (O8, O9). |
 | fountain (38) | animated; frame 3 = dry. Using an empty flask (type 30, frame 0) on it fills it (frame 1). |
-| torch (1) | lit torches animate frames `(f & ~3) | ((f+1) & 3)` every tick: 0–3 on an x-edge, 4–7 on a y-edge, 8–11 carried; 12–14 unlit (wall x, wall y, carried) |
-| altar (41) | `+0x12` uses left. Bones (12) → resurrect the party member they reference (`+0x22`) with 1 HP. Book/container → recharge contents. Item → `+0x1E = +0x1F` (also refuels torches). Spent at 0 uses. |
-| tfireb, tpcloud, tlightin, tnonmat, twaterb, freeze, mine, tmissile, tunlock | never placed in level data; runtime projectiles and spell effects (`+0x1E` damage, `+0x20` shooter) |
+| torch (1) | lit torches animate frames `(f & ~3) | ((f+1) & 3)` every tick: 0–3 on an x-edge, 4–7 on a y-edge, 8–11 carried; 12–14 unlit (wall x, wall y, carried). `+0x1E` is the fuel. `+0x23` is the light value, following fuel: `$24` at ≥ 20, `$20` at 16–19, `$16` at 8–15, `$0E` at 3–7, 0 at 2; at 1 the lit bit `+0x15` bit 6 clears (confirmed in the emulator, T3). Putting a torch out (DARKNESS, the panel button) clears only the lit bit and keeps `+0x23` (S7). |
+| altar (41) | `+0x12` uses left. Bones (12) → resurrect the party member they reference with 1 HP. Book/container → recharge contents. Item → `+0x1E = +0x1F` (also refuels torches). Spent at 0 uses: frame 2 → 3 (dark), and later uses are ignored. Confirmed in the emulator for a sword and for bones (O10, C12). |
+| bones (12) | `+0x1E`/`+0x1F` = the member's FORCE at death + 1. `+0x22` (long) points back to the member: its table offset, written by `move.l a0,$22(a1)` at `$110F2` (so the word at `+0x24` reads `$0030` for member 1, C12). `+0x29` holds the member number. |
+| tfireb, tpcloud, tlightin, tnonmat, twaterb, freeze, mine, tmissile, tunlock | never placed in level data; runtime projectiles and spell effects. `+0x16`/`+0x18` signed velocity per tick, `+0x1E` damage, `+0x20` a word: the shooter's table offset (not an address). A monster fireball carries attack + 3. Read in the emulator (M12). |
 | monsters | see [monsters.md](monsters.md) |
 
 Lever→door and similar wiring goes through the gate table, not object links; see [logic.md](logic.md). Type-specific parameters (destinations, weight ranges, key codes, coin counts, torch fuel) are listed there too.
@@ -128,15 +144,23 @@ The bulk of each module is sprite pixel data, identical on Amiga and DOS. The he
 +0x24  u16 class flags: bit 15 = monster (with bit 14: furniture instead), bit 11 = wall-mounted,
        bit 8 = carryable item, bit 2 = emits light (set on exactly the glowing types in both
        games: torch, altar, teleporter, fire monster, fireball, lightning; Shadoworlds' wall
-       lamp, light strip, recharge point, energy blasts)
+       lamp, light strip, recharge point, energy blasts), bit 0 = weapon (the torch counts:
+       with a weapon, bow or empty hand the attack picker offers only creatures and altars, O12).
+       Bits 1 and 7 select the element modifiers; no Shadowlands module sets them (tfireman
+       +0x25 is $04, light only; S8)
++0x27  bit 5 = creature (attack picker, area effects)
 +0x30  u16 not a frame count (often 1). The frame table runs from +0x44 up to the first handler
        entry point (+0x02/+0x04/+0x06/+0x0C) or the pixel data (tsdoor: 16 frames)
++0x36  bit 1: a wall object is approached from $C0 in front instead of $60; bit 4: pursuit
+       speed-up (monsters.md)
 +0x44  frame table, 8 bytes per frame: u16 offset (0xFFFF = no image), s16 x_off, s16 y_off, s16 height
        (a negative height −h marks a 32-pixel-wide frame of h rows in a 16-wide module; only
        Shadoworlds uses it, e.g. its gun-wielding soldier, type 37)
        Modules with facings start instead with 4 × u16 table offsets (relative to +0x44, first = 8).
        Equal offsets mean shared tables (e.g. tanubis 8,8,64,64).
 ```
+**Collision box:** 0x40 for carryable items and party members, 0x80 for the big monsters (monster1, monster4, the Lyncher), 0x80 × 0x60 for a table (read at run time in the emulator, M2, M3, O15).
+
 Pixel rows are plane-major: 4 planes, each `width/16` big-endian words. Colour 0 is transparent. Draw anchor, as used by the renderer: top-left = (sx + x_off, sy − height + y_off), where (sx, sy) is the object's projected position.
 
 1023 frames on Amiga with the full frame tables (e.g. 8-direction projectiles, 8-orientation wall switch).
@@ -145,7 +169,7 @@ Pixel rows are plane-major: 4 planes, each `width/16` big-endian words. Colour 0
 - `tnsdoor`: every frame has y_off 5 on DOS, 6 on Amiga, so DOS draws it one pixel higher.
 - `tnonmat`, `tunlock`: the DOS bank table is laid out differently, and the 4th facing's frames fall outside the file. Those frames are missing on DOS. It looks like a porting slip.
 - `monster1` facing 2 frame 8: slightly redrawn pose on DOS.
-- `tvalk` animation script: a random-branch (`8A 80 xx`) jump distance is 3 on DOS vs 4 on Amiga. With 3 the jump lands mid-instruction on a data byte, so it looks like a DOS bug (to confirm against the DOS interpreter).
+- `tvalk` animation script: a random-branch (`8A 80 xx`) jump distance is 3 on DOS vs 4 on Amiga. Not a data bug: the DOS interpreter's 8A handler adds one more byte, so both land on the same op (monsters.md, Port differences in the scripts).
 
 ## `FACES.CRU` (DOS only) is not a sprite bank
 It is a copy of an Amiga engine data block (`$33954`–`$39154`; the bytes match the Amiga main program). It contains UI ornaments, the portrait buffer area and engine tables. Extracting its individual pieces means following the UI code that uses them. TBD.

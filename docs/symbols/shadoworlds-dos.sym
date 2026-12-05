@@ -1,0 +1,10 @@
+# Shadoworlds DOS (GOG), SW.EXE. Addresses are load-image offsets; DS = $18E5 (paragraphs). DS:xxxx = data-segment offsets.
+# Collected from the session-6 rounds (code reading); not a full listing.
+#
+$846B   kbd_irq                     keyboard interrupt; [$A6E0] scancode count
+$8F5E   blk_load_g                  load a G.BLK entry
+$9087   blk_load                    bx = file (0 AINT.ONE, 1 T, 2 G, 3 I, 4 M.BLK via table DS:$AB24), dx = entry, ax:di = destination
+$ECD6   ending_play                 the ending: G.BLK 30+31 joined, loaded at +$C00 paragraphs
+$ED1A   anim_play                   play an end.dat-format animation ('fe db')
+$EEBF   blk_load_run                load cx consecutive I.BLK entries at +$C00 paragraphs
+$EEF7   intro_script                interpret I.BLK 0 (the story intro)

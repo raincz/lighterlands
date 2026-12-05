@@ -30,10 +30,12 @@ The root block at 880 is empty. The disk is read by a custom loader using raw bl
 
 | What | Blocks | Bytes | Destination |
 |---|---|---|---|
-| (SKR only) unknown, `jsr`'d then returns | 1000–1462 | 236700 | `$1000` |
+| (SKR only) intro program, `jsr`'d then returns | 1000–1462 | 236700 | `$1000` |
 | Title picture: 128-byte header (palette at +4) + 4 bitplanes × 8000 | 44–106 | 32128 | `$1000` → planes copied to `$78000/$79F40/$7BE80/$7DDC0` |
 | Main program, raw (not hunk format), entry at `$1000` | 107–849 | 380000 | `$1000` |
 
+- Blocks 1000–1462 (SKR only) hold an intro program by the game's makers, not a crack intro. Its code runs the same module player as the main program (sound.md), followed by an IFF `ANIM` (228,698 bytes, from 0x1F2A). It has no sample data and no `M.K.` module of its own. VF doesn't load it.
+- Blocks 850 to the end hold only the copier's `(WX)COPY` filler. So do disk 2's blocks outside the file table.
 - The main program was assembled with **Snasm68k 1.02** (the banner string is present). Plaintext filename tables are at roughly main+0x8E00.
 
 ### SKR vs VF main program
@@ -81,6 +83,9 @@ Every disk 1 image contains the same main program at the same offsets, with the 
 
 ## Cross-platform data identity (verified by decoding)
 - **All 14 maps decode identically on DOS (Pack-Ice) and Amiga SKR (ByteKiller).** So DOS's notorious brokenness is *not* in the map files. It must be in the engine (MAIN.EXE) and/or the per-type `TYPES/*.OVR` modules, or in data embedded in them.
+- **The DOS port carries at least two hand fixes over the Amiga SKR:**
+  - `express.pak`: level 6 gate 24's lever self-reset delays are widened from 35 / 32 / 27 to 80 / 56 / 40 (3 bytes; see logic.md). DOS runs fewer event passes per second, so the timed window was stretched.
+  - `MAIN.EXE` show action at `$32EC`: an added freed-record guard (`cmp word [si],-1; je` at `$3300`) that the Amiga SKR lacks.
 - **The VF data disk most likely contains a played/saved game state, not a content revision.** Compared to SKR (and DOS, which matches SKR):
   - Doors toggled open/closed on most levels.
   - Collectibles missing: 2 coins on L2, 6 food items on L9, shields on L7 and L11.
@@ -97,9 +102,29 @@ Every disk 1 image contains the same main program at the same offsets, with the 
 ## Open questions
 - Which Amiga revision is later (SKR or VF)? How does each relate to the DOS port?
 - What does flag 0x02 on mmap entries mean? (Possibly that saved games overwrite these slots.)
-- ~~What is SKR disk 1 blocks 1000–1462?~~ An intro program by the game's makers, not a crack intro: its code runs the same module player as the main program (docs/sound.md), followed by an IFF `ANIM` (228,698 bytes, from 0x1F2A). It has no sample data, and no `M.K.` module of its own. VF doesn't load it. What the animation shows is open.
-- Disk 1 blocks 850 to the end, and disk 2's blocks outside the file table, hold only the copier's `(WX)COPY` filler.
-- Compression formats: `.pak`, `.huf` (Huffman?), `.cru`.
+- What does the SKR intro animation (disk 1 blocks 1000–1462) show?
+- What are the compression formats of `.pak`, `.huf` (Huffman?) and `.cru`?
+
+## Which version can be completed
+Only the Amiga version can reasonably be completed. The DOS port has bugs that make it practically unwinnable (the user, from play, with the causes found in the code):
+- **Level 4, the trapped room:** the hidden brick at (32.5, 0) is the only way out, and its secret wall never opens on DOS. `TYPES/TDESTROY.OVR` lost the jump that picks the wall edge, so no north-edge secret wall opens (objects.md, logic.md). A member shut in there can't rejoin, and a save made then is fatal.
+- **The game needs all four members:** several puzzles need four on a plate (level 9's secret walls, level 10's ambush; interaction.md), and right after the trapped room three members are sent into a cell with a rat, and the fourth has to free them.
+- **Strong monsters can't be hurt in melee:** every party melee hit against defence ≥ 31 deals exactly 1 (combat.md, a DOS-only `jg` after `sbb dh,0`).
 
 ## Shadoworlds (sequel)
 Same engine; its media, packaging and differences are in [shadoworlds.md](shadoworlds.md). Its Amiga disks use the same program-disk and `DOS2` data-disk layouts as Shadowlands.
+
+DOS `G.BLK` entries against the Amiga data files:
+
+| `G.BLK` entry | Amiga file | Match |
+|---|---|---|
+| 1, 2, 4, 6, 11, 13 | `palettes.dat`, `sprites.pak`, `faces.dat`, `text.dat`, `names.dat`, `llist.obj` | byte-identical |
+| 3 | `express.pak` | first 4,096 bytes equal; the Amiga file is zero-padded to 8,192 |
+| 30 + 31, joined | `end.dat` | equal |
+| 0, 5 | Amiga main UI art | split-out copies made by the DOS port, as Shadowlands' `FACES.CRU` / `PORTS.DAT` |
+
+`SW.EXE` (DOS program) layout:
+- The MZ header is `$400` bytes, so the load image starts at file offset `$400`.
+- The data segment (DS) starts at image offset `$18E50`, file offset `$19250`. So `DS:x` is at file offset `$19250 + x`.
+- `DS:$3402` holds the current level's record, copied from `llist.obj`. Its palette word is at `DS:$3426`.
+- `DS:$38A4` holds the current level index.

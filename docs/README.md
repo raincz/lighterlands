@@ -3,6 +3,7 @@
 Reverse-engineering notes for Shadowlands (Teque London / Domark, 1992) and its sequel Shadoworlds (1993), and design notes for the reimplementation.
 
 - [design.md](design.md): **principles, architecture direction (game-agnostic engine, per-game importer), goals**
+- [deviations.md](deviations.md): the roster of every departure from retail (decided, fixed under the bug rule, parked, kept quirks), each linked to its retail doc
 - [engine.md](engine.md): **how to run the debug viewer**, simulation and renderer design, known gaps
 - [assets.md](assets.md): **summary of every asset: format, status, what's left**
 - [sources.md](sources.md): what original media exists, disk layouts, which dumps to keep, cross-platform identity
@@ -17,10 +18,12 @@ Reverse-engineering notes for Shadowlands (Teque London / Domark, 1992) and its 
 - [interaction.md](interaction.md): cursor pickers, using items on objects, locks, slots, light sensors, plates, doors, teleporters, altars, fountains, and the puzzles built from them
 - [movement.md](movement.md): movement and collision of monsters, party, projectiles and thrown items; walls, object scans, pits and teleporters
 - [symbols/shadowlands-amiga-skr.sym](symbols/shadowlands-amiga-skr.sym): shared address → name map for the Amiga SKR main program (`tools/amiga_listing.py` builds a labelled listing from it)
+- [symbols/shadoworlds-amiga.sym](symbols/shadoworlds-amiga.sym): the same for the Shadoworlds Amiga program
+- [symbols/shadowlands-dos-main.sym](symbols/shadowlands-dos-main.sym), [symbols/shadoworlds-dos.sym](symbols/shadoworlds-dos.sym): partial DOS maps (load-image offsets), each entry naming its Amiga counterpart
 - [logic.md](logic.md): puzzle gates (`express.pak`), event queue, actions, per-type parameters
 - [importer.md](importer.md): asset pipeline and `ll-import` output format
 - [sound.md](sound.md): music and effects in every version: the Amiga module, DOS `TUNE`/`FX`, Shadoworlds `M.BLK`
-- [retail-checks.md](retail-checks.md): numbered in-game checks of what the analysis predicts but can't prove (answer by ID)
+- [retail-checks.md](retail-checks.md): the numbered retail questions the code reading couldn't settle, each answered (mostly by emulator test cases) and folded into its doc
 - [shadoworlds-mechanics.md](shadoworlds-mechanics.md): the sequel's game logic against Shadowlands: guns, head lamp, monsters, stasis pods, the hub teleporter, timing
 - [shadoworlds.md](shadoworlds.md): the sequel: media, `.BLK` archives, which entry is which Shadowlands file, type table, open questions
 
@@ -48,6 +51,6 @@ Reverse-engineering notes for Shadowlands (Teque London / Domark, 1992) and its 
 | Shadoworlds `M.BLK` | sampled effects baked to FLAC when no Amiga program is extracted; FM music, FM effects and drivers open (sound.md) |
 | DOS `TUNE.*`, `FX.*`, `ADLIB.OVR`, `ROLAND.OVR` | headers, song and effect tables decoded; event data and drivers open (sound.md) |
 
-Exploration scripts (Python, throwaway-grade) are in `tools/`. `tools/dis68k.py` and `tools/amiga_listing.py` need the `.venv` with `capstone`.
+Exploration scripts (Python, throwaway-grade) are in `tools/`. `tools/dis68k.py` and `tools/amiga_listing.py` need the `.venv` with `capstone`. The retail test harness (`tools/amiga_emu.py`, `tools/testmap.py`, `tools/retail_run.py`, cases in `tools/retail_cases/`; Shadoworlds `tools/sw_amiga_emu.py`) runs the Amiga games headless in FS-UAE; see retail-checks.md.
 
 Retail behaviour docs (movement.md, monsters.md, …) treat the Amiga SKR version as canon. Claims cite instruction addresses; **[inferred]** and **[needs-emulator]** mark what isn't settled by reading the code.

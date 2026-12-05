@@ -42,6 +42,14 @@ The aim is an engine that could also run Shadoworlds (the sci-fi sequel by the s
   2. ~~Archetypes instead of retail type ids~~ (done, bake format 10; the screenshots stayed pixel-identical). Next: move the remaining render decisions into the bake, checked against the pixel-exact tests.
   3. Express world behaviours as components.
   4. Build game logic on top, already in that form, behind a per-game rules interface (Shadowlands' spells, Shadoworlds' equivalent).
+- **Implementation order** (confirmed by the user 2026-12-06), after a consistency pass over the docs:
+  1. structure: extract `ll-render`, split the `lighterlands` game binary from the editor (`ll-client`), a shared input-to-command crate; the headless screenshot tests stay pixel-identical;
+  2. finish the contract: the remaining render decisions into the bake, world behaviours as components (emitters included);
+  3. rules as data: the skeleton, the per-game rules interface, the table clamps;
+  4. retail fidelity in `ll-sim` (collision, monster AI, events and gates, moving objects), each emulator finding becoming a unit test that cites its deviations.md ID where we depart;
+  5. the party and play: commands with our control departures, inventory, combat, magic, the one-field light model;
+  6. the game around it: intro and menus, saving, sound playback, tick-rate tuning.
+  Deferred: Shadoworlds rules, the creature redesign, the coin economy, balance tuning, D-O8.
 
 ## Rules: clamp what retail overflows
 Retail reads several tables past their end when a value goes beyond what play normally reaches (cheats, long games, data edits). The reimplementation clamps every such index to the table's last entry instead (decided 2026-12-05). Known cases:
@@ -56,10 +64,33 @@ Already clamped in retail, and kept: the XP threshold (level capped at 9), the a
 Decided 2026-12-05, from the retail analysis (combat.md, movement.md) and the user's play experience.
 - **An attack order attacks.** The member gets to the monster that was clicked and hits *that* monster. Retail swings at whatever is in a thin slab in front, often at thin air, sidesteps instead of swinging, and can hit the wrong creature (retail-checks C2, C3). None of that is reproduced.
 - **Movement that doesn't get stuck.** Retail has no pathfinding: every move is a straight line that stops at the first obstacle. Party orders (walk, take, use, attack) should find their way. Monster AI keeps its retail character (greedy chase, territories, light zones) unless decided otherwise.
-- **Game over** is ours to design: back to the main menu, or offer to load the most recent save. Retail only has named saves and forces a load.
-- **Ideas, not decided:**
-  - make rats and the other small creatures killable, which retail never allows (C4);
-  - let members climb onto tables or chairs, which would answer level 4's room where three members are locked in with a rat.
+- **Game over** returns to the main menu (decided 2026-12-06). An offer to load the latest save can come later. Retail has only named saves and forces a load.
+- **Climbing onto furniture** (tables, chairs) is part of the nuisance-creature answer below.
+
+## Monsters and retail bugs: where we leave retail
+Decided 2026-12-06 by the user, from the "Undecidable from retail" entries in the retail docs.
+- **Nuisance creatures stay unkillable, but stop being lethal.** Retail rats (levels 2–5) can't be targeted or hurt, find a target and bite it forever, draining FORCE and then HP (combat.md, monsters.md). Levels 8–11 add a much stronger counterpart: the 999-HP scorpions (`monster6`) and snakes (`monster2`), which can be targeted but are effectively unbeatable in melee (balance.md: about 94 HP per 4 minutes of sword fighting on the Amiga, 1 per hit on DOS; only spells hurt them properly) and kill a member quickly. This is the game's most criticised mechanic. Making them killable is rejected as a cop-out. Instead:
+  - **Afraid of light:** they shun lit cells and run from light, so they harass members who stand idle in the dark, not a party that carries light.
+  - **Climbing:** members can climb onto tables and chairs, out of their reach. This alone answers level 4's cell where three members are locked in with a rat, and it combines with the light rule.
+  - The aim is what they were evidently meant to be: a nuisance, not the reason a party dies. Their choice of target matters little once their reach is limited.
+- **Scorpions and snakes become killable, and stay deadly in the dark** (decided 2026-12-06). Retail's 999-HP `monster6`/`monster2` sentries (levels 8–11) bite for 100–300 (damage class 15, the only class-15 records), which kills any member in one or two bites, and take hundreds of melee blows (balance.md). The user checked on DOS: fireballs do kill one, eventually, while melee barely scratches it and a member with HP frozen at 200 still dies. So:
+  - **Practically killable:** a well-aimed fireball (or two) destroys one; their HP and defence are brought in line with that.
+  - **Light-shy like the rats:** they flee light and attack only members in the dark, where they stay very dangerous.
+- **Monsters keep their target.** Retail always hits the lowest-numbered member in reach (balance.md), which looks like a shortcut. A monster picks a target and stays on it while it remains viable, and pursues it if it runs, unless a closer target makes switching worthwhile.
+- **No probe exploits.** The melee reach probe must not be fooled by careful placement along walls (the stale-reach retargeting at wall ends, monsters.md). A wall between monster and member means nobody is in reach.
+- **The blanket rule for retail bugs** (decided 2026-12-06): anything that corrupts state, loses events or player input, or crashes is fixed. Quirks that shape tactics (monsters giving up at obstacles, big monsters kept out of one-cell corridors, light zones, a lost monster walking straight on) stay, as retail character. Every departure, fixed bug and kept quirk is listed in [deviations.md](deviations.md).
+- **No crashes, no stale state.** Retail paths that crash or run on stale data are fixed, not reproduced:
+  - after an alert, a monster's leftover animation script is reset (retail `monster7` runs past its script's end into a Guru crash; monsters.md, movement.md);
+  - events aimed at a freed record (a consumed key, coin or food, a dead monster) are skipped, for every action type (retail revives an item as type 0, or crashes; DOS already skips `show`; logic.md).
+- **A dead leader stays leader** until the player clicks another portrait, as on the Amiga (party.md, retail-checks C8).
+- **Light emitters:** decided in "Light: one model for play and picture" below.
+- **Media we don't have stays out:** DOS FM/MT-32 renditions, Shadoworlds DOS sound, Atari ST music. The spoken ending and in-level music seen in longplays are in no version we have (sound.md); the user is tracing where they came from.
+
+## Coins and the economy (to be worked through)
+Raised 2026-12-06 by the user; nothing decided yet.
+- **Slots and coin types.** There are several coin types but one slot look. Either a slot converts between types (a rate, with change for a too-big coin), or each slot accepts one type only and is recoloured to show which. Retail slots keep separate counters per type (interaction.md); level 4's "BREAD - 2 COPPER" slot takes 3 (deviations.md D-G7).
+- **Optional slots** (mostly ones that reveal a hint plaque) invite save-scumming, which is a silly practice to design around.
+- **The budget:** can a party afford everything in one walk through the game, or must coins be saved? First count in balance.md (Coins and slots): 46 gold for 42 asked, 28 silver for 14, 17 copper for 12, but gold runs short in order (level 3, level 8) and copper at level 4's shops. No slot is on the route; lucky dips have fixed prizes (one releases two mummies, one pays six gold); coins used on level 8's and 9's plates come back (balance.md, Coins and slots).
 
 ## Rules as data, and an in-game rulebook
 Decided 2026-12-05. Retail shows numbers (COMBAT LVL, ARMOUR, FORCE…) but never says what they do; its obscurity is one of its biggest flaws.
@@ -87,6 +118,8 @@ Decided 2026-12-05.
 
 ## Shadoworlds needs more than faithfulness
 As released, Shadoworlds has no spells (a tech stat with nothing using it) and only combat progression: the tech level can never rise (shadoworlds-mechanics.md). Reproducing it faithfully gives a thinner game than Shadowlands. "Better than the game ever was" will mean design additions here: tech abilities in place of spells (the game's own unused effect sprites are a starting point), and a way for the tech level to grow. These are deviations like the others: named, documented, and optional where taste differs. To be designed once the game mechanics exist.
+- **Order** (decided 2026-12-06): Shadoworlds is implemented as released first; additions (spells, more design) come on top of the finished game.
+- **Force fields:** its sliding doors (types 24 and 25) are force fields; opening fades them to transparent instead of sliding them into the wall. A bake-time choice in the profile (a fade motion descriptor), so the engine just plays the motion (deviations.md D-W9).
 
 ## Goals
 - **Party and game logic:** character sheets, weapons, scroll-based spells (projectiles in any direction), the freeze effect, chasing and combat.
@@ -97,6 +130,17 @@ As released, Shadoworlds has no spells (a tech stat with nothing using it) and o
   - sound (inventory in sound.md): the Amiga title module and Shadoworlds' digitised effects first; DOS FM/MT-32 needs the sequencer format decoded.
 - ~~**Data layout:** a documented `gamedata/` layout with hash-checked retail copies~~ (done: `gamedata/README.md`, automatic bake, importer.md).
 - **Party sprites from the Amiga program** (`tplayer`), so an Amiga-only copy bakes completely.
+
+## Light: one model for play and picture
+Decided 2026-12-06 with the user. Retail light is per cell (0 dark, 1 dim, 2 bright), spread by a fixed tree to a disc of radius ≈ intensity/16 with a dim rim, blocked by walls (party.md, Light). That cell light drives play: light-bound monsters, stasis pods, reading signs, and now the light-shy rats, scorpions and snakes.
+- **One light field.** The sim owns the lights (point lights, and shaped ones where needed); play and rendering read the same field, so a cell never looks lit while play treats it as dark.
+- **"Lit" is redefined:** a cell is lit when the light reaching it passes a threshold. Thresholds are set to roughly reproduce the retail radii; the falloff beyond them is a residual glow that reaches further but doesn't count as lit.
+- **Walls and corners:** light is limited by line of sight from its source, so around a corner the lit area ends along the line from the source past the corner. Proper or faux ray casting, whichever looks right.
+- **Emitters** come generically from the retail data: the module's emitter flag (word bit `0x0004`), the record's lit bit and its intensity, so both games and their light-switching puzzles work without per-type code. Non-object lights (the LIGHT spell, a fireball burst, Shadoworlds' head lamp, daylight) are modelled alongside.
+- **Look comes from per-archetype presentation data** in the game profile, with defaults:
+  - **colour:** a torch warm, the LIGHT spell neutral white, other spells and sources their own hues; where differently coloured lights meet, they mix;
+  - **edge and motion:** a torch's light wobbles at the edge as the fire flickers; the LIGHT spell has a gentle wave at its edge that evokes magic; Shadoworlds' technical lights stay mostly static;
+  - **shape:** explosions and projectile paths (fireball, laser bolt) get their own shapes, and the head lamp a beam.
 
 ## Direction: engine-drawn shadows and sky
 Both games paint lighting into the art. A real 3D world can do these itself, and better.

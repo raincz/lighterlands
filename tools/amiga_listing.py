@@ -65,6 +65,18 @@ STOP = {'rts', 'rte', 'rtr', 'jmp', 'bra', 'illegal'}
 BR = re.compile(r'^(b[a-z]{2}|bra|bsr|db[a-z]{1,2}|jsr|jmp)(\.[bwsl])?$')
 ABS = re.compile(r'\$([0-9a-f]+)(?:\.[wl])?')
 
+BTST_PC = re.compile(r'^(#\$[0-9a-f]+, (?:-?\$)?)([0-9a-f]+)(\(pc.*)$')
+
+def ops_of(i):
+    """operand string, corrected: capstone resolves d(PC) against the opcode word + 2, but in
+    'btst #n,d(pc)' the displacement follows the immediate word, so the target is 2 higher"""
+    o = i.op_str
+    if i.mnemonic.startswith('btst'):
+        m = BTST_PC.match(o)
+        if m:
+            o = f'{m.group(1)}{int(m.group(2), 16) + 2:x}{m.group(3)}'
+    return o
+
 def decode(addr):
     off = addr - BASE
     for i in md.disasm(data[off:off + 10], addr, count=1):
@@ -75,7 +87,7 @@ def targets(i):
     """(flow targets, data refs) of an instruction."""
     mn = i.mnemonic.split('.')[0]
     flow, refs = [], []
-    ops = i.op_str
+    ops = ops_of(i)
     if BR.match(i.mnemonic) or mn in ('bra', 'bsr', 'jsr', 'jmp'):
         # last operand is the destination for b/db; for jsr/jmp absolute only
         m = re.search(r'\$([0-9a-f]+)(?:\.[wl])?$', ops)
@@ -94,7 +106,7 @@ def kind_of(i):
     if mn in ('jsr', 'bsr'): return 'call'
     if mn in ('jmp', 'bra') or mn.startswith('b') or mn.startswith('db'): return 'jump'
     if mn in ('lea', 'pea'): return 'addr'
-    if i.op_str.startswith('#'): return 'imm'
+    if ops_of(i).startswith('#'): return 'imm'
     return 'mem'
 
 work = collections.deque([BASE] + a.entry)
@@ -127,7 +139,7 @@ while changed:
     for ad, i in list(insns.items()):
         _, refs = targets(i)
         mn = i.mnemonic.split('.')[0]
-        if mn in ('lea', 'pea') or i.op_str.startswith('#$'):
+        if mn in ('lea', 'pea') or ops_of(i).startswith('#$'):
             for v in refs:
                 if inimg(v) and v not in insns:
                     cands.append(v)
@@ -184,7 +196,7 @@ with open(os.path.join(a.outdir, 'listing.asm'), 'w') as out:
             out.write(f'\n{labels[pc]}:' + (f'    ; {symcmt[pc]}' if pc in symcmt else '') + (f'    ; xref {cs}' if cs else '') + '\n')
         if pc in insns:
             i = insns[pc]
-            out.write(f'  {pc:06x}: {i.bytes.hex():20} {i.mnemonic:8} {fmt_ops(i.op_str)}\n')
+            out.write(f'  {pc:06x}: {i.bytes.hex():20} {i.mnemonic:8} {fmt_ops(ops_of(i))}\n')
             pc += i.size
         else:
             n = 2

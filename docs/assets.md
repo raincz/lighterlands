@@ -39,11 +39,13 @@ The status of every piece of original data, in one place. Details are in the lin
 | Ending | `end.dat` | XOR-delta animation, 66 frames, header 0x80 B/frame (ST palette @+4, name, x/y/w/h @+0x36), column-major RLE (`n>0` repeat, `n<0` literal) XORed into 4 planes | decoded (`tools/endanim.py`); Rust port and bake TODO |
 | `names.dat` | — | 512 B buffer saved from memory (slack) | nothing to import |
 
+The ending's XOR-delta format (`fe db` header, frame count and size words, frame offsets at +0x80, a 0x80-byte header per frame named `FLICKERS.0`) is shared with Shadoworlds. There it holds the ending (Amiga `end.dat` = DOS `G.BLK` 30+31, 50 frames), the Krisalis logo (`I.BLK` 1, 20 frames) and the story intro (`I.BLK` 4+5, 91 frames). `tools/endanim.py` decodes all of them; they share the ending's Rust port and bake TODO ([shadoworlds.md](shadoworlds.md)).
+
 ## Sound (not started)
 DOS `TUNE.CAL/.CRL`, `FX.CAL/.CRL` (Pack-Ice), `ADLIB.OVR`, `ROLAND.OVR`; the Amiga equivalents are inside the program and data disks. Left for last.
 
 ## Remaining importer work for assets
-1. Bake the full screens (title, chargen, inventory), portraits and the ending animation.
+1. Bake the full screens (title, chargen, inventory), portraits and the ending animation (the same decoder covers the Shadoworlds ending, logo and intro).
 2. Extract `tplayer` from the Amiga main program, so the Amiga copy alone is a complete source.
 3. Export the monster animation scripts.
 4. UI art and font: on demand, once the new UI design says what's needed.

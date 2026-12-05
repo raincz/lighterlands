@@ -1,0 +1,48 @@
+# Shadowlands DOS, MAIN.EXE. Addresses are load-image offsets (file offset - $200, the MZ header size); code segment 0.
+# DS:xxxx entries are data-segment offsets. "= $XXXX" names the Amiga SKR counterpart (shadowlands-amiga-skr.sym).
+# Collected from the session-6 emulator rounds (DOSBox and code reading); not a full listing. Same format as the Amiga files.
+#
+$0845   game_over_countdown         game-over loop after the last death (= $17DFA)
+$3140   wall_remove_process         process the wall-removal list (destroy objects)
+$3180   wall_remove_queue           api $7E (far): queue cell*2|edge for removal (= $2A7C)
+$3193   wall_remove_clear           mark the 6 wall-removal entries free (= $2AAA)
+$31D5   event_queue_add             DS:$4602 queue, 48 x 10 bytes (= $2D40)
+$32AC   event_action_dispatch       jmp cs:[bx+$335B]
+$32B3   evt_toggle                  event action 0/1
+$32C3   evt_hide                    event action 2
+$32EC   event_show                  event action 3; adds a $FFFF (freed record) guard at $3300 that the Amiga lacks
+$3329   evt_on                      event action 4
+$3334   evt_off                     event action 5
+$3345   evt_pulse_if_off            event action 6
+$3350   evt_pulse_if_on             event action 7
+$335B   event_action_jt             [data] 8 near words
+$336B   evt_find_target             find the target by id from DS:$61BA, step $30, count DS:$446A (= $2D26)
+$337C   events_run_due              run due events (counterpart of the $2D70 step)
+$33D4   event_queue_clear           (= $2C22)
+$356C   object_consume              type = $FFFF (= $2EF4)
+$3E10   party_death_reset           member reset on death
+$43E1   monster_death_check         type = $FFFF at $43F1 (= $154B4)
+$4AEC   party_reach_probe           melee reach probe; entry $4AEF takes the facing in dx (1:1 port of the Amiga probe)
+$5E88   party_death_event           death animation event
+$5FE4   leader_died_ui              on the leader's death: clears the cursor only; leader unchanged (= $101BC)
+$6460   party_melee_tick            member melee tick (1:1 port)
+$6B8A   make_bones                  (= $11080)
+$84DA   sfx_stop                    int 60h AX=4, handle [$4458]
+$84E6   sfx_play                    int 60h AX=3, CX = FX index, handle -> [$4458]
+$909E   party_level_arrive          (= $11D48); also the leave check
+$912A   leader_by_away_mask         [data] 16 bytes (= $11DD8)
+$913A   party_level_recompute       clears [$4800], arrival for the 4 records (= $11C40; called from $04DF)
+$9161   party_carry_level           slot loop (= $11C7C); $9191 'mov cx,$26' carried-bones away-bit slip
+$EEB0   ui_click_dispatch           (= $AAEE)
+$EF43   ui_mode_click_jt            [data] 14 words
+DS:$4458 sfx_handle                 [data] word: current effect handle
+DS:$4800 party_away_mask            [data] byte (= $3557C)
+DS:$4801 level_switch_pending       [data] byte (= $3557D)
+DS:$4802 level_switch_target        [data] byte (= $3557E)
+DS:$4814 cur_level                  [data] (= $358DA)
+DS:$4817 dead_mask                  [data] byte (= $358DD)
+DS:$4818 leader_num                 [data] (= $358DE)
+DS:$481A leader_rec                 [data] (= $358E0)
+DS:$61BA object_table               [data] 48-byte records (= $44E20)
+DS:$C39F wall_remove_list           [data] 6 words
+DS:$C40E ui_cursor_mode             [data] (= $DE0C)
