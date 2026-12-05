@@ -9,6 +9,10 @@ Things the static analysis predicts but can't prove, phrased as something to do 
   - Its main loop is unpaced (only events and gates follow the clock), so hunger, monsters and everything else run at CPU speed. The T items and anything timing-sensitive need the Amiga version or a longplay.
   - DOS also seems to lack the Amiga's whole-party control (party.md, Commands: panel button 5 walks in formation, F1–F5 pick the formation).
   - Longplays (Amiga) answer many of these items; note the source with each answer.
+- **Automated runs:** `tools/testmap.py` builds a test case as a replacement level 1 object list, which works for DOS and Amiga since `SPRITES.PAK` is identical. `tools/retail_harness.py CASE` runs it headless on the Amiga:
+  1. boots FS-UAE under Xvfb with the Kickstart from `reference/rom/` and a patched copy of disk 2;
+  2. clicks through to a quickstart game;
+  3. reads the test objects' state straight from chip RAM, and saves screenshots.
 - Items marked **(emulator)** need a debugger and can't be seen by playing; they are listed at the end.
 
 ## Timing (any one of these gives the tick rate)
@@ -37,7 +41,7 @@ Things the static analysis predicts but can't prove, phrased as something to do 
 | M7 | Enter an area with mummies, Anubises or other monsters with sounds. | Each may grunt once without being hit. | monsters |
 | M8 | Walk into a wandering monster (no attack order). | It turns on you; your character's animation may glitch (the code writes to the member, not the monster). | monsters, combat |
 | M9 | Stand beside (not in front of) a big monster facing a wall. | It may swing at nothing. | monsters |
-| M10 | Lure `monster4` over an open pit. | It walks across (as do `monster3` and `monster5`; the Lyncher's level has no pits). | interaction |
+| ~~M10~~ | ~~Lure `monster4` over an open pit~~ | **Confirmed (Amiga, automated, `tools/retail_harness.py M10`):** `monster4` crossed its pit and reached the party; `monster7` fell, landed at the pit's destination with 0 HP, died and was freed. | interaction |
 | ~~M11~~ | ~~Do monsters' sounds get quieter with distance?~~ | **Answered (longplays):** no falloff; off-screen monsters seemingly not heard, consistent with the triggers. Folded into sound.md. | sound |
 | ~~M12~~ | ~~Fight the Lyncher at range.~~ | **Confirmed (longplays):** volleys of three, aimed at the party. Folded into monsters.md. | monsters |
 
