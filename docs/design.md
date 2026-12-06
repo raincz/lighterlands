@@ -45,7 +45,7 @@ The aim is an engine that could also run Shadoworlds (the sci-fi sequel by the s
   1. structure: extract `ll-render`, split the `lighterlands` game binary from the editor (`ll-client`, now `ll-editor`), a shared input-to-command crate (`ll-input`); the headless screenshot tests stay pixel-identical (done 2026-12-06, engine.md Crates; `tools/render_check.sh`);
   2. finish the contract: the remaining render decisions into the bake, world behaviours as components (emitters included) (done 2026-12-06: `types.json` components, bake format 23; generic emitters from the class bit wait for the light model);
   3. rules as data: the skeleton, the per-game rules interface, the table clamps (skeleton done 2026-12-06: `ll-sim/src/rules/`, `ll-sim/rules/<game>.toml`; not wired into the world yet);
-  4. retail fidelity in `ll-sim` (collision, monster AI, events and gates, moving objects), each emulator finding becoming a unit test that cites its deviations.md ID where we depart;
+  4. retail fidelity in `ll-sim` (collision, monster AI, events and gates, moving objects), each emulator finding becoming a unit test that cites its deviations.md ID where we depart (events and gates done 2026-12-06, `tests/logic.rs`);
   5. the party and play: commands with our control departures, inventory, combat, magic, the one-field light model;
   6. the game around it: intro and menus, saving, sound playback, tick-rate tuning.
   Deferred: Shadoworlds rules, the creature redesign, the coin economy, balance tuning, D-O8.
@@ -65,6 +65,12 @@ Decided 2026-12-05, from the retail analysis (combat.md, movement.md) and the us
 - **Movement that doesn't get stuck.** Retail has no pathfinding: every move is a straight line that stops at the first obstacle. Party orders (walk, take, use, attack) should find their way. Monster AI keeps its retail character (greedy chase, territories, light zones) unless decided otherwise.
 - **Game over** returns to the main menu (decided 2026-12-06). An offer to load the latest save can come later. Retail has only named saves and forces a load.
 - **Climbing onto furniture** (tables, chairs) is part of the nuisance-creature answer below.
+- **Not mouse-only** (raised 2026-12-06 by the user): retail's controls are, with the rats and the messy puzzles, the game's most criticised part: everything is a sequence of clicks, and the destinations to click are often under the UI or past the edge of the view. To be improved iteratively in the game's front end:
+  - **direct movement:** arrow keys / WASD walk the active member step by step, as an alternative to clicking a destination (the free camera then needs other keys, or follows the party);
+  - **group commands** beyond moving together, such as attacking together;
+  - **pathfinding** for every party order (above);
+  - **the view:** a freer zoom and a wider view, so the place to go is on screen and not under the UI; the UI must not cover the places a player wants to click.
+  - For the simulation this means: party movement as commands (a step, a path, a target), not raw cursor clicks, so keyboard, mouse and group orders drive the same code.
 
 ## Monsters and retail bugs: where we leave retail
 Decided 2026-12-06 by the user, from the "Undecidable from retail" entries in the retail docs.

@@ -51,6 +51,9 @@ pub struct Object {
     /// Door edge this object controls: (cell x, cell y, is_west_edge).
     pub door_edge: Option<(i32, i32, bool)>,
     pub change_requested: bool,
+    /// The input was on when the gates last collected their inputs: the first signal after
+    /// it turns on queues its self-resets (`gate_signal_one` `$2B46`, `+0x15` bit 1).
+    pub signalled: bool,
     /// Frame animation in progress (doors, levers, bricks): +1 / −1 frame per tick, 0 idle.
     pub door_step: i8,
     /// Swinging doors (tdoor): the closed frame (0: standing in the west edge, 2: in the
@@ -104,6 +107,7 @@ impl Object {
             monster,
             door_edge,
             change_requested: false,
+            signalled: false,
             door_step: 0,
             door_closed: o.frame & 3,
             invisible: o.no_draw,
@@ -230,6 +234,9 @@ impl Level {
 pub struct World {
     pub data: Arc<GameData>,
     pub level: Level,
+    /// Levels visited and left, as they were left: objects, walls, gates and pending events
+    /// (frozen until the level is entered again; party.md, Level persistence; D-G2).
+    pub stored: std::collections::HashMap<usize, Level>,
     pub tick: u64,
     pub rng: Rng,
 }
@@ -240,6 +247,7 @@ impl World {
         World {
             data,
             level: lvl,
+            stored: Default::default(),
             tick: 0,
             rng: Rng(0x2b41_1d87),
         }
@@ -321,9 +329,18 @@ impl World {
         level
     }
 
-    /// Switch to another level (debug traversal / transports).
+    /// Switch to another level (debug traversal / transports). The level left is kept as it
+    /// is, with its pending events frozen; a level visited before comes back as it was left.
     pub fn enter_level(&mut self, index: usize) {
-        self.level = Self::build_level(&self.data, index);
+        if index == self.level.index {
+            return;
+        }
+        let next = self
+            .stored
+            .remove(&index)
+            .unwrap_or_else(|| Self::build_level(&self.data, index));
+        let left = std::mem::replace(&mut self.level, next);
+        self.stored.insert(left.index, left);
     }
 
     pub fn scripts(&self, type_name: &str) -> Option<&Scripts> {
@@ -404,6 +421,19 @@ impl World {
     /// The edge is passable whenever the frame is not 0; the on/off state flips when the
     /// animation stops.
     fn step_door(&mut self, i: usize) {
+        self.step_motion(i);
+        // when its animation stops, a lever or door re-arms the gate that targets it, if that
+        // gate has no delay/revert trailer (interaction.md; a brick re-arms its own gate too,
+        // where retail clears the next gate's: D-G6)
+        if self.level.objects[i].door_step == 0
+            && let Some(g) = self.level.gates.iter_mut().find(|g| g.def.target == Some(i))
+            && !g.has_trailer()
+        {
+            g.fired = false;
+        }
+    }
+
+    fn step_motion(&mut self, i: usize) {
         let o = &mut self.level.objects[i];
         let Some(motion) = o.beh.motion else {
             o.door_step = 0;
@@ -529,40 +559,58 @@ impl World {
 
     fn run_logic(&mut self) {
         let lvl = &mut self.level;
-        // 1. inputs: every gate starts empty, inputs that are on set their bit
+        // 1. inputs: every gate starts empty, inputs that are on set their bit. The first
+        //    signal after an input turns on queues a toggle on itself for every gate entry
+        //    with a self-reset delay (raw ticks; `$2B46`); toggles due in the same pass merge
+        //    into one state change.
         for g in &mut lvl.gates {
             g.inputs = 0;
         }
-        for (oi, o) in lvl.objects.iter().enumerate() {
-            if o.hidden || !o.on || !o.beh.gate_input {
+        for (oi, o) in lvl.objects.iter_mut().enumerate() {
+            let on = !o.hidden && o.on && o.beh.gate_input;
+            let first = on && !o.signalled;
+            o.signalled = on;
+            if !on {
                 continue;
             }
             for &gi in &o.outputs {
-                if let Some(g) = lvl.gates.get_mut(gi)
-                    && let Some(bit) = g.def.inputs.iter().position(|inp| inp.object == Some(oi))
-                {
-                    g.inputs |= 1 << bit;
+                let Some(g) = lvl.gates.get_mut(gi) else {
+                    continue;
+                };
+                let Some(bit) = g.def.inputs.iter().position(|inp| inp.object == Some(oi)) else {
+                    continue;
+                };
+                g.inputs |= 1 << bit;
+                let delay = g.def.inputs[bit].reset_delay;
+                if first && delay != 0 {
+                    lvl.events.push(Event {
+                        remaining: delay as u32,
+                        target: oi,
+                        action: 0,
+                        gate: None,
+                    });
                 }
             }
         }
-        // 2. evaluate
-        let mut new_events = Vec::new();
-        for (gi, g) in lvl.gates.iter_mut().enumerate() {
-            g.evaluate(gi, self.tick, &mut new_events);
-        }
-        lvl.events.extend(new_events);
-        // 3. due events
-        let now = self.tick;
-        let (due, rest): (Vec<Event>, Vec<Event>) =
-            lvl.events.drain(..).partition(|e| e.due <= now);
-        lvl.events = rest;
-        for e in due {
+        // 2. the event pass: due events run, the rest count down
+        let mut i = 0;
+        while i < lvl.events.len() {
+            if lvl.events[i].remaining > 0 {
+                lvl.events[i].remaining -= 1;
+                i += 1;
+                continue;
+            }
+            let e = lvl.events.remove(i);
             apply_action(lvl, e.target, e.action);
             if e.action & crate::logic::REARM != 0
                 && let Some(g) = e.gate.and_then(|gi| lvl.gates.get_mut(gi))
             {
                 g.latched = false;
             }
+        }
+        // 3. the gate pass: events queued here run from the next tick's pass
+        for (gi, g) in lvl.gates.iter_mut().enumerate() {
+            g.evaluate(gi, &mut lvl.events);
         }
     }
 }

@@ -19,7 +19,8 @@ Rebaking is automatic. With `--data`, the front end still checks `bake.json` →
   - **Retail types:** the sim and the renderer branch only on an object's behaviour components (`behaviour.rs`, bake `types.json`: motion, gate input, removes wall, transport, frame cycle, light, never drawn, secret, monster) and its `Mount` (wall, edge, floor, upright, wall_upright, rail, box), which the importer's game profile assigns. The `Archetype` (door_swing, lever, teleporter, monster…) is the profile's label, kept for debugging, tests and the editor, like the retail type id and name. Runs at a fixed tick (`TICK_HZ` = 12.5, a placeholder until play-testing: the rate is ours to choose, design.md; retail rates in party.md).
   - Levels: tiles with wall faces and blocked edges.
   - Objects: hidden/shown state, on/off state, door edges.
-  - The gate/event engine: `logic.rs`, a port of `$2D9C`/`$2B8C` including the bit-8 re-arm flag.
+  - The gate/event engine: `logic.rs`, a port of `$2D9C`/`$2B8C` including the bit-8 re-arm flag, in retail order (object tick, input signals, event pass, gate pass; an event with delay D runs on the (D+1)-th pass), with self-resets (`$2B46`) and the re-arm by levers and doors. Departures: no queue limit, a released revert-on-release gate applies its inverse once (from level start), bricks re-arm their own gate (deviations.md D-G3, D-G4, D-G6).
+  - Levels persist: a level left keeps its objects, walls, gates and pending events, frozen until it is entered again (D-G2).
   - Doors open and close their cell edge.
   - Monster roaming without a party: the original's d16 decision tables (state 0 walk with the walk-cycle script, 1/2 turn, 3 stand and look around; the sim turns at once on a d16 turn, where retail pauses one tick, see Known gaps), 8-way 16-unit steps, the territory box, and footprint-box collision against wall edges (`Level::box_free`).
   - The animation-script interpreter.
