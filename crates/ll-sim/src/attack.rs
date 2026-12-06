@@ -103,7 +103,7 @@ enum Wield {
 
 /// Is there no wall between two points? An axis-aligned thin slab between them, or, off an
 /// axis, either L-shaped path of two (as the area effect's diagonals: `area_occlude`).
-fn clear_between(lvl: &Level, a: (i32, i32), b: (i32, i32)) -> bool {
+pub(crate) fn clear_between(lvl: &Level, a: (i32, i32), b: (i32, i32)) -> bool {
     let seg = |p: (i32, i32), q: (i32, i32)| {
         let c = ((p.0 + q.0) / 2, (p.1 + q.1) / 2);
         let h = (

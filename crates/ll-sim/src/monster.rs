@@ -330,6 +330,29 @@ impl World {
 
     /// `monster_bumped_party` `$15586`: a step blocked by a living member targets it (state
     /// 5). Whether it was.
+    /// A chase step blocked by member `m`: move up to touch it along the facing, at most a
+    /// step and only where the box stays clear of walls. In retail members and monsters
+    /// stand on lattices of 16-unit multiples, so a blocked approach always ends touching and
+    /// the reach slab (one unit outside the front face) finds the member. A member off that
+    /// lattice (the wizard's step sizes, free movement) would leave a gap of a few units:
+    /// melee would find nobody in reach, go back to the chase and be blocked again, for ever
+    /// (deviations.md D-M10).
+    fn close_to_contact(&mut self, i: usize, m: usize) {
+        let o = &self.level.objects[i];
+        let b = &self.party[m].body;
+        let ((hx, hy), (mx, my)) = (collision::half_extents(o), collision::half_extents(b));
+        let (dx, dy) = (b.x - o.x, b.y - o.y);
+        let (nx, ny) = match o.facing & 6 {
+            2 | 6 => (o.x + dx.signum() * (dx.abs() - hx - mx).clamp(0, 0x10), o.y),
+            _ => (o.x, o.y + dy.signum() * (dy.abs() - hy - my).clamp(0, 0x10)),
+        };
+        if (nx, ny) != (o.x, o.y) && collision::wall_free(&self.level, nx, ny, hx, hy) {
+            let o = &mut self.level.objects[i];
+            o.x = nx;
+            o.y = ny;
+        }
+    }
+
     fn bumped_member(&mut self, i: usize, b: Blocker) -> bool {
         let Blocker::Member(m) = b else { return false };
         if !self.party[m].alive() {
@@ -432,6 +455,9 @@ impl World {
             Ok(()) => run_script(&mut self.level.objects[i], scripts, &mut self.rng),
             Err(b) => {
                 if self.bumped_member(i, b) {
+                    if let Blocker::Member(m) = b {
+                        self.close_to_contact(i, m);
+                    }
                     self.enter_melee(i);
                 } else {
                     let a = ai(&mut self.level.objects[i]);
@@ -610,8 +636,8 @@ impl World {
     }
 
     /// The reach probe (`melee_reach` `$11514`): a 1-unit slab just outside monster `i`'s
-    /// front face; member `m` is in reach when its box touches it. A wall touching the slab
-    /// means nobody is in reach (D-M4). Dying and hidden members, and members elsewhere,
+    /// front face; member `m` is in reach when its box touches it and no wall stands between
+    /// their centres (D-M4). Dying and hidden members, and members elsewhere,
     /// aren't.
     pub fn in_reach(&self, i: usize, m: usize) -> bool {
         let o = &self.level.objects[i];
@@ -622,9 +648,6 @@ impl World {
             4 => ((o.x, o.y + hy), (hx, 1)),
             _ => ((o.x - hx - 1, o.y), (1, hy)),
         };
-        if !collision::wall_free(&self.level, centre.0, centre.1, half.0, half.1) {
-            return false;
-        }
         let Some(mb) = self.party.get(m) else {
             return false;
         };
@@ -635,6 +658,9 @@ impl World {
             && !b.hidden
             && (b.x - centre.0).abs() <= mx + half.0
             && (b.y - centre.1).abs() <= my + half.1
+            // D-M4: a wall between the two means nobody is in reach (retail's probe instead
+            // skips member 0 when its slab touches any wall, and goes stale)
+            && crate::attack::clear_between(&self.level, (o.x, o.y), (b.x, b.y))
     }
 
     /// The melee reach search (`melee_reach_party` `$1150C`): retail takes the lowest-index

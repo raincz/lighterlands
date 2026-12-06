@@ -30,7 +30,8 @@
 //!     I inventory   F eat or drink the hand item   T light or put out the hand torch
 //!     [ / ] rotate the ring of slots
 //!     the WIZARD panel (top right): the wizard's step size in percent of a cell per tick
-//!     (retail 12.5; click < or >, or press , and .), the damage it has taken in all, then
+//!     (retail 12.5; click < or >, or press , and ., in steps of 6.25 = 16 units, the
+//!     monsters' lattice, up to 50), the damage it has taken in all, then
 //!     the cursor tools; tools override the normal cursor;
 //!     click a tool or press its number to select it, again to go back to the normal cursor
 //!     (Esc also does):
@@ -382,14 +383,13 @@ impl App {
         !self.world.party.is_empty()
     }
 
-    /// Change the wizard's step size by `n` increments of `STEP_INC` % of a cell.
+    /// Change the wizard's step size by `n` increments of `STEP_INC` units.
     fn change_step(&mut self, n: i32) {
         let Some(m) = self.world.party.get_mut(ME) else {
             return;
         };
-        let pct = (m.step as f32 * 100.0 / CELL as f32 / STEP_INC).round() + n as f32;
-        let pct = (pct * STEP_INC).clamp(STEP_INC, STEP_MAX);
-        m.step = (pct / 100.0 * CELL as f32).round() as i32;
+        let k = (m.step + STEP_INC / 2) / STEP_INC + n;
+        m.step = (k * STEP_INC).clamp(STEP_INC, STEP_MAX);
     }
 
     /// Select a tool, or go back to the normal cursor when it is already selected.
@@ -766,7 +766,7 @@ const HEADER: usize = 2;
 fn menu_lines(m: &ll_sim::party::Member) -> Vec<String> {
     let pct = m.step as f32 * 100.0 / CELL as f32;
     let mut lines = vec![
-        format!("STEP: < {pct:.1} >"),
+        format!("STEP: < {} >", trim_pct(pct)),
         format!("DMG: {}", m.damage_taken),
     ];
     lines.extend(
@@ -786,7 +786,32 @@ fn menu_style(tool: Option<usize>) -> ui::Style {
     }
 }
 
-/// The wizard's step size: changed in 2.5 % of a cell, from 2.5 % to half a cell (a longer
-/// step could carry its box past a wall edge between two ticks).
-const STEP_INC: f32 = 2.5;
-const STEP_MAX: f32 = 50.0;
+/// The wizard's step size, in position units: whole multiples of 16, the lattice monsters
+/// move on (6.25 % of a cell), so the wizard never stands between their positions (D-M10),
+/// diagonals included (a step moves the full amount on each axis). From 16 to half a cell:
+/// a longer step could carry its box past a wall edge between two ticks.
+const STEP_INC: i32 = 0x10;
+const STEP_MAX: i32 = 0x80;
+
+/// A percentage with up to two decimals and no trailing zeros: 6.25, 12.5, 25.
+fn trim_pct(p: f32) -> String {
+    let s = format!("{p:.2}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The step sizes the panel offers: 16-unit multiples, shown in percent of a cell.
+    #[test]
+    fn step_sizes_shown() {
+        let shown: Vec<String> = (1..=STEP_MAX / STEP_INC)
+            .map(|k| trim_pct((k * STEP_INC) as f32 * 100.0 / CELL as f32))
+            .collect();
+        assert_eq!(
+            shown,
+            ["6.25", "12.5", "18.75", "25", "31.25", "37.5", "43.75", "50"]
+        );
+    }
+}

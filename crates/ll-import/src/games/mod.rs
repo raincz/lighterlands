@@ -197,7 +197,9 @@ pub fn behaviour(archetype: &str) -> serde_json::Value {
         // locks and coin slots take an item used on them (`tlock`, `tslot`; interaction.md)
         "lock" => json!({"gate_input": true, "uses": "key"}),
         "slot" => json!({"gate_input": true, "uses": "coins"}),
-        "wall_switch" => json!({"gate_input": true}),
+        // tlswitch: a light sensor, on while its cell is lit (interaction.md); the same code
+        // in Shadoworlds (shadoworlds-mechanics.md, Unchanged code)
+        "wall_switch" => json!({"gate_input": true, "light_sensor": true}),
         // tfswitch tick: shows frame 1 while pressed
         "floor_switch" => json!({
             "gate_input": true, "pressed_frame": true, "trigger": true, "touch": "weigh",

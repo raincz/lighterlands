@@ -521,3 +521,72 @@ fn a_swing_plays_its_directions_entry() {
         assert_eq!((fi.w, fi.x_off, fi.y_off), (16, -8, 1), "frame {f}");
     }
 }
+
+/// D-M4 as decided: only a wall *between* monster and member puts the member out of reach.
+/// A monster alongside a wall, its box touching the wall (so its reach slab touches it too),
+/// still bites the wizard beside it along the wall (the user's stuck skeleton: the first
+/// implementation refused any slab touching a wall).
+#[test]
+fn a_wall_alongside_doesnt_block_the_reach() {
+    let Some(mut w) = common::wizard_in(ROOM, 5.0 + 0.5, 1.2) else {
+        return;
+    };
+    // at y 1.2 the monster's box (0x40) reaches row 1's north wall, and so does its reach
+    // slab (retail's wall test, `collision::wall_free`); the wizard is 0x80 east
+    let i = monster(&mut w, "monster7", 5.0, 1.2, 2, json!({"period": 1}));
+    let (x, y) = (w.level.objects[i].x, w.level.objects[i].y);
+    assert!(
+        !ll_sim::collision::wall_free(&w.level, x + 0x40, y, 1, 0x40),
+        "the slab touches the wall"
+    );
+    let a = ai(&mut w, i);
+    a.state = ll_sim::monster::CHASE;
+    a.target = Some(0);
+    common::run_until(&mut w, 200, |w| {
+        w.level.objects[i].monster.as_ref().unwrap().blows > 0
+    })
+    .expect("it bites along the wall");
+}
+
+/// D-M10: a member off retail's lattice (the wizard at a step of 32.4 %: 83 units) used to
+/// leave a chasing monster blocked a few units short of contact, out of its reach slab, so
+/// it went melee → nobody in reach → chase → blocked, for ever. The monster now closes the
+/// gap when its chase step is blocked by the member, and bites from every side.
+#[test]
+fn off_lattice_members_get_bitten() {
+    let mut stuck = Vec::new();
+    for (dx, dy) in [
+        (-0x30, -0x175),
+        (0x165, 0x2b),
+        (0x5b, 0x185),
+        (-0x18b, -0x6e),
+        (0x93, -0x93),
+        (-0xa1, 0xb7),
+    ] {
+        let Some(mut w) = common::wizard_in(ROOM, 10.5, 4.5) else {
+            return;
+        };
+        let (mx, my) = (at(10.5), at(4.5));
+        w.party[0].body.x = mx + dx;
+        w.party[0].body.y = my + dy;
+        let i = monster(
+            &mut w,
+            "monster7",
+            10.5,
+            4.5,
+            0,
+            json!({"period": 1, "aggression": 5}),
+        );
+        let a = ai(&mut w, i);
+        a.state = ll_sim::monster::CHASE;
+        a.target = Some(0);
+        if common::run_until(&mut w, 300, |w| {
+            w.level.objects[i].monster.as_ref().unwrap().blows > 0
+        })
+        .is_none()
+        {
+            stuck.push((dx, dy));
+        }
+    }
+    assert!(stuck.is_empty(), "never bitten from {stuck:?}");
+}

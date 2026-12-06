@@ -98,6 +98,14 @@ Decided 2026-12-06 by the user, from the "Undecidable from retail" entries in th
 - **No DOS FM or MIDI sound** (decided 2026-12-06): the AdLib and MT-32 renditions sound bad and aren't worth decoding. Shadowlands' sound comes from the Amiga media; baked from DOS media only, it is silent. Shadoworlds' DOS Sound Blaster effects stay (the same recordings as the Amiga's, sound.md); only its FM music is dropped. Our own sound assets may come later.
 - **Media we don't have stays out:** Atari ST music. The spoken ending and in-level music seen in longplays are in no version we have (sound.md); the user is tracing where they came from.
 
+## Progression and rebalancing (to be worked through)
+Raised 2026-12-06 by the user, from playing the wizard; nothing decided yet beyond the aims.
+- **The problem:** retail gives +20 combat XP per swing, hit or miss, and nothing for damage or kills (balance.md, What looks broken). So the best way to train is to beat a harmless creature slowly with a worn-out weapon: the wizard reached combat level 8 that way with a stick at condition 1, then cut down the level 4 trap skeletons (damage class 15). That kind of micromanagement, and the save-scumming it invites, is what the game should not reward.
+- **The aim:** playing normally gives a normal experience. Progression comes from fighting what is there, not from down-optimising stats or gear to farm XP, and needs no save-scumming.
+- **The method:** count what the game holds and tune the formulas so a party comes out at a planned strength at the end, and the player mostly chooses how to distribute it among characters who specialise more or less in combat. First count (Shadowlands, from the bake): 165 killable monsters with 10,989 HP in all (level 2: 510 … level 7: 1,656 … level 13: 984), plus 40 records at 999 HP and 30 rats and crows (balance.md has the per-type tables).
+- **Not class-based:** as in retail, any character can become anything; the starting stats only give a boost toward a profession.
+- These are rules-as-data changes (Rules as data, below), each recorded here with its reason, and tested against the counts.
+
 ## Coins and the economy (to be worked through)
 Raised 2026-12-06 by the user; nothing decided yet.
 - **Slots and coin types.** There are several coin types but one slot look. Either a slot converts between types (a rate, with change for a too-big coin), or each slot accepts one type only and is recoloured to show which. Retail slots keep separate counters per type (interaction.md); level 4's "BREAD - 2 COPPER" slot takes 3 (deviations.md D-G7).

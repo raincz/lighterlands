@@ -65,7 +65,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// 31 = sprites.json `scripts`: the whole offset table (the party's 20 scripts, not 7).
 /// 32 = frames past a module's direction banks read with the facing's bank added, as retail
 /// draws them, and flagged `fixed` in sprites.json.
-pub const BAKE_FORMAT: u32 = 32;
+/// 33 = the `light_sensor` component (`tlswitch`).
+pub const BAKE_FORMAT: u32 = 33;
 
 pub(crate) fn be32(d: &[u8], off: usize) -> Result<u32> {
     d.get(off..off + 4)

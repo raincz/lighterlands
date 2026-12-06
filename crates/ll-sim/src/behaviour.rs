@@ -37,6 +37,9 @@ pub struct Behaviour {
     pub trigger: bool,
     /// A creature: drawn facing relative to the view (monsters, party members).
     pub creature: bool,
+    /// A light sensor: on while the cell it faces (its own cell) is lit, dim or bright, off
+    /// in the dark (`tlswitch`, interaction.md, Wall-mounted inputs).
+    pub light_sensor: bool,
     /// What a trigger does to what touches it (movement.md, Pits, teleporters, floor
     /// switches). Movers whose record says so refuse to step onto it; any other trigger
     /// (stairs, exits) blocks every mover but party members.

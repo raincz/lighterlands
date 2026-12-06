@@ -726,6 +726,13 @@ impl World {
             if o.frozen {
                 continue;
             }
+            // a light sensor follows the light of its cell (its tick reads the map's light
+            // bits; the field is recomputed at the start of the tick)
+            if o.beh.light_sensor {
+                let (cx, cy) = o.cell();
+                let lit = self.level.light(cx, cy) != 0;
+                self.level.objects[i].on = lit;
+            }
             // switches / levers / doors: apply requested state changes
             if self.level.objects[i].change_requested {
                 self.level.objects[i].change_requested = false;
