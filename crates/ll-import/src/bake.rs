@@ -13,6 +13,8 @@
 //!   tiles/beyond.pP.png     a program's beyond tile, seamless (Shadowlands' ground)
 //!   tiles/ground/NN.pP.png  a level's beyond floor tile as ground, seamless (Shadoworlds)
 //!   sprites/<type>/F_NN.pP.png  object sprite frames (facing F, frame NN), RGBA, per level palette
+//!   sprites/<type>/icon_NN.png  inventory icons, 16×16 RGBA in the inventory palette;
+//!                           types.json `icon` says which one an item shows
 //!   sprites.json            frame anchors (x_off, y_off) and sizes per type and facing
 //!   objects/NN.json         per-level objects: decoded fields + raw 48-byte record
 //!   logic/NN.json           per-level puzzle gates (inputs → target action), by object index
@@ -367,6 +369,7 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
     // Sprites (type modules)
     let sdir = out.join("sprites");
     let mut sprite_index = serde_json::Map::new();
+    let mut icon_rules = std::collections::HashMap::new();
     let level_palettes: std::collections::BTreeSet<usize> =
         levels.iter().map(|l| l.extra[0] as usize).collect();
     for t in &pc.types {
@@ -385,6 +388,25 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
         };
         let dir = sdir.join(name);
         fs::create_dir_all(&dir)?;
+        // Inventory icons (module +0x04, docs/objects.md Inventory icons): 16×16, in the
+        // inventory screen's palette; their rule goes into types.json
+        if let Some(ic) = module::icons(module_bytes)
+            && let Some(pal) = palettes.get(pc.inventory_palette)
+        {
+            for (k, px) in ic.images.iter().enumerate() {
+                let n = module::ICON_SIZE as u32;
+                write_png(
+                    &dir.join(format!("icon_{k:02}.png")),
+                    n,
+                    n,
+                    &to_rgba(px, pal),
+                )?;
+            }
+            if ic.unmodelled {
+                eprintln!("note: {name}: inventory icon rule not modelled; its first icon is used");
+            }
+            icon_rules.insert(name.to_string(), icon_rule(&ic, pc.spell_icons));
+        }
         // Railings: every frame split into rail, posts and shadow; the rail height and the
         // shadow's offset are common to the type (see iso::split_rail).
         let rails = (info_t.mount == "rail").then(|| rail_type(&m, black));
@@ -659,7 +681,8 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
     let types: serde_json::Map<String, serde_json::Value> = pc
         .types
         .iter()
-        .map(|t| {
+        .enumerate()
+        .map(|(k, t)| {
             let a = t.info.archetype;
             let mut b = (pc.behaviour)(a);
             // solid: module class bit 15 (movement.md, Data the movement code reads)
@@ -698,7 +721,30 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
                     b[key] = serde_json::json!(true);
                 }
             }
-            let mut def = serde_json::json!({"archetype": a});
+            // carryable items (module class bit 8; party.md, Inventory): what the profile says
+            // the type is, a melee weapon's damage (class bit 0, module `+0x28`/`+0x2A`,
+            // combat.md Weapons) and module `+0x36` bit 0 (nothing for an altar or the FORCE
+            // button: interaction.md)
+            if class & 0x0100 != 0 {
+                let word = |off: usize| {
+                    t.module
+                        .as_ref()
+                        .and_then(|m| m.get(off..off + 2))
+                        .map_or(0, |w| i16::from_be_bytes([w[0], w[1]]) as i32)
+                };
+                let mut item = serde_json::json!({
+                    "kind": (pc.item_kind)(k as u16).unwrap_or("plain"),
+                });
+                if class & 0x0001 != 0 {
+                    item["melee"] = serde_json::json!([word(0x28), word(0x2a)]);
+                }
+                if byte(0x36).unwrap_or(0) & 1 != 0 {
+                    item["no_condition"] = serde_json::json!(true);
+                }
+                b["item"] = item;
+            }
+            // the module's weight (`+0x26`), which level setup writes into every record
+            let mut def = serde_json::json!({"archetype": a, "weight": byte(0x26).unwrap_or(0)});
             // monsters' ranged attacks, module +0x37 bits 0-2 (`$14DB0`, monsters.md State 8):
             // one fireball, a strike at the target, a volley of three; the fireball type
             let fireball = pc.fireball.and_then(|k| pc.type_entry(k));
@@ -716,6 +762,20 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
             // the fireball flies until blocked, then bursts (`tfireb+$A4`, magic.md)
             if fireball.is_some_and(|f| f.name == t.name) {
                 b["missile"] = serde_json::json!(true);
+            }
+            // the party bow shoots the arrow, which flies until blocked and hurts what it
+            // hits (`party_bow_tick` `$105AA`, `tmissile`; combat.md "The arrow")
+            let arrow = pc.arrow.and_then(|k| pc.type_entry(k));
+            if let Some(a) = arrow {
+                if class & 0x0100 != 0 && (pc.item_kind)(k as u16) == Some("bow") {
+                    def["fires"] = serde_json::json!(a.name);
+                }
+                if a.name == t.name {
+                    b["arrow"] = serde_json::json!(true);
+                }
+            }
+            if let Some(icon) = icon_rules.get(&t.name) {
+                def["icon"] = icon.clone();
             }
             def["behaviour"] = b;
             (t.name.clone(), def)
@@ -782,6 +842,9 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
                         serde_json::json!({"fuel": fuel, "max_fuel": max_fuel, "light": light})
                     }
                     level::Params::Item { charges, max } => serde_json::json!({"charges": charges, "max": max}),
+                    level::Params::Scroll { charges, max, spell } => {
+                        serde_json::json!({"charges": charges, "max": max, "spell": spell})
+                    }
                     level::Params::Altar { uses } => serde_json::json!({"uses": uses}),
                     level::Params::Monster(m) => serde_json::json!({
                         "hp": m.hp, "attack": m.attack, "defence": m.defence,
@@ -930,6 +993,45 @@ struct RailType {
     /// The pipe's cross-section (palette indices, top side first) and its width on screen, px.
     profile: Vec<u8>,
     tube_px: f32,
+}
+
+/// A type's icon rule for `types.json` (docs/importer.md): the number of icons and the cases
+/// tested in order, each `when` (a condition the engine evaluates) and `icon` (an index, or
+/// picked by the record's frame or spell).
+fn icon_rule(ic: &module::Icons, spell_icons: &[u8]) -> serde_json::Value {
+    use module::{IconPick, IconWhen};
+    let cases: Vec<serde_json::Value> = ic
+        .cases
+        .iter()
+        .map(|c| {
+            let icon = match c.pick {
+                IconPick::Index(i) => serde_json::json!(i),
+                IconPick::Frame { mask, wrap } => {
+                    let mut f = serde_json::json!({});
+                    if let Some(m) = mask {
+                        f["mask"] = serde_json::json!(m);
+                    }
+                    if let Some(w) = wrap {
+                        f["wrap"] = serde_json::json!(w);
+                    }
+                    serde_json::json!({ "frame": f })
+                }
+                IconPick::Spell => serde_json::json!({ "spell": spell_icons }),
+            };
+            let mut case = serde_json::json!({ "icon": icon });
+            if let Some(w) = c.when {
+                case["when"] = serde_json::json!(match w {
+                    IconWhen::Lit => "lit",
+                    IconWhen::Spent => "spent",
+                    IconWhen::Unreadable => "unreadable",
+                    IconWhen::Open { any: false } => "open_in_shown_hand",
+                    IconWhen::Open { any: true } => "open_in_any_hand",
+                });
+            }
+            case
+        })
+        .collect();
+    serde_json::json!({ "images": ic.images.len(), "cases": cases })
 }
 
 fn splits_at(rl: &RailType, f: usize, i: usize) -> Option<Option<&iso::RailSplit>> {

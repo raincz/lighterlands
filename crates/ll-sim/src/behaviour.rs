@@ -59,6 +59,92 @@ pub struct Behaviour {
     /// Flies on its velocity every tick until a wall, a solid or a transport blocks it, then
     /// bursts with area damage of its power at its cell (the fireball, `tfireb+$A4`).
     pub missile: bool,
+    /// Flies on its velocity until a wall, a solid or a transport blocks it, then vanishes; a
+    /// creature or member with HP it hits loses its power less the arrow armour table (the
+    /// party bow's arrow, `tmissile`: combat.md "The arrow"). No roll, no alert.
+    pub arrow: bool,
+    /// A carryable item (module class bit 8) and what it is to the party (party.md,
+    /// Inventory; interaction.md).
+    pub item: Option<Item>,
+    /// What it does with an item used on it (module class bit 9: interaction.md, Using
+    /// items on objects): locks, coin slots, fountains, altars.
+    pub uses: Option<UseOn>,
+    /// How far in front of its wall face a member stands to reach it, in position units
+    /// (interaction.md, The approach point: `$60`, `$C0` for altars and fountains); None for
+    /// the default `$60`.
+    pub approach: Option<u16>,
+}
+
+/// A carryable item (party.md, Inventory; objects.md, Other types). Its record's `+0x1E` /
+/// `+0x1F` (`Object::charges`, `max_charges`) are its condition, charges, fuel, power or
+/// nourishment, by kind.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Item {
+    pub kind: ItemKind,
+    /// A melee weapon's damage range (module class bit 0, `+0x28`/`+0x2A`): swung from the
+    /// hand, worn 1 in 4 swings (combat.md, Weapons). Torches are weapons too.
+    pub melee: Option<[i32; 2]>,
+    /// Nothing for an altar to restore or the FORCE button to drain (module `+0x36` bit 0:
+    /// chests, coins, flasks, keys, shields).
+    pub no_condition: bool,
+}
+
+/// What an item is to the party. The game profile assigns it per type.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemKind {
+    /// Nothing special: weapons (by `Item::melee`), staffs, sticks, and the types no profile
+    /// names.
+    #[default]
+    Plain,
+    /// Worn in the armour slot (slot 16): armour by frame (`Rules::armour.shields`).
+    Shield,
+    /// Opens a lock of its record's code (`+0x20`); consumed.
+    Key,
+    /// Paid into a coin slot; its frame is its coin type (0 gold, 1 silver, 2 copper).
+    Coin,
+    /// Eaten: food + its `+0x1E`, then destroyed.
+    Food,
+    /// Drunk: its frame is the potion (`Rules::potions.frames`); drinking leaves an empty
+    /// flask (frame 0), which a fountain refills.
+    Flask,
+    /// Burns fuel (`+0x1E`) while lit and off a wall; its light follows the fuel.
+    Torch,
+    /// Holds up to 6 items, anything that isn't a chest itself; puts out a torch.
+    Chest,
+    /// Holds up to 6 scrolls (its pages).
+    Book,
+    /// A spell (magic.md; casting isn't modelled yet).
+    Scroll,
+    /// A bow: fires its type's `fires` (an `arrow`) at 1–3 charges a shot (combat.md, Ranged
+    /// attacks).
+    Bow,
+    /// A dead member's remains: they carry the member along, weigh ×4, and an altar revives
+    /// the member.
+    Bones,
+}
+
+impl ItemKind {
+    /// Holds other items (chests and books).
+    pub fn is_container(self) -> bool {
+        matches!(self, ItemKind::Chest | ItemKind::Book)
+    }
+}
+
+/// What an object does with an item used on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UseOn {
+    /// A lock (`tlock`): a key with its code is consumed and the lock is on for ever.
+    Key,
+    /// A coin slot (`tslot`): counters per coin type; on for ever when all are 0.
+    Coins,
+    /// A fountain: examining it sets water to full; an empty flask used on it is filled.
+    Water,
+    /// An altar: one charge per use restores an item, recharges a book's pages or revives
+    /// the member whose bones are used.
+    Altar,
 }
 
 /// The ranged attacks a monster picks from (monsters.md, State 8): the draw starts at one
@@ -185,7 +271,16 @@ pub struct TypeDef {
     pub archetype: String,
     #[serde(default)]
     pub behaviour: Behaviour,
-    /// The type a monster's ranged attacks spawn (a `missile`).
+    /// The type a monster's ranged attacks spawn (a `missile`), or a bow shoots (an `arrow`).
     #[serde(default)]
     pub fires: Option<String>,
+    /// The module's weight (`+0x26`), in 1/4 kg: what retail writes into every record of the
+    /// type at level setup (movement.md, Pits, teleporters, floor switches), and what a new
+    /// object of the type weighs.
+    #[serde(default)]
+    pub weight: u8,
+    /// Its inventory icons and the rule that picks one (`crate::icon`); None for types
+    /// without (non-items), which show their world sprite.
+    #[serde(default)]
+    pub icon: Option<crate::icon::IconRule>,
 }

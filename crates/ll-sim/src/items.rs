@@ -1,0 +1,1389 @@
+//! Items and the inventory: what members carry and the orders that move items around
+//! (docs/party.md "Inventory", "Commands and the leader", "Eating and drinking", "Torches";
+//! docs/interaction.md "From click to action", "Taking, putting, throwing", "Containers",
+//! locks, slots, altars and fountains; docs/movement.md "Thrown and dropped items").
+//!
+//! **How carried items live.** An item stays an object of its level's list wherever it is,
+//! as in retail's global table: on the floor, in a member's slot, inside a container, in a
+//! monster's hands or in flight. A carried item has `Object::carried` set and sits at its
+//! carrier's position (carry sync, every tick: `$10A5E`), so plates weigh it and a lit torch
+//! lights its carrier's cell, as in retail. A member's slots and a container's contents hold
+//! indices into the list of the level the member (or container) is on. When a member changes
+//! level, its items go with it (`World::carry_to_level`): each is moved into the new level's
+//! list, contents with their container, and its old record stays behind as `gone`, so the
+//! left level's gate indices hold (as `World::send_object` does). A level that gets back an
+//! object it once held puts it back in its old record (`Level::adopt`), as retail's gates
+//! find their target by id.
+//!
+//! **Orders** (retail's command queue, `$13492`): take, put, operate, use and examine walk
+//! to the object in a straight line (no pathfinding yet: design.md, Controls), stop at the
+//! first obstacle and then give up, as retail does (O11). On arrival the item script plays
+//! and the action happens at its event, 7 ticks after arriving at a wall object, 10 on the
+//! floor. Throwing, dropping, moving items between slots and containers, eating and drinking
+//! happen at once. Departures: an order for a busy member waits and a newer one replaces it
+//! (D-C5); no use request is dropped (D-G5); take, put and throw end an item's flight (D-O1);
+//! an item put or dropped on a pit falls in at once (D-O9).
+
+use crate::behaviour::{Item, ItemKind, UseOn};
+use crate::collision::{self, Avoids, Blocker, Mover};
+use crate::party::snap;
+use crate::rules::rand_range;
+use crate::sheet::{Life, Stat};
+use crate::world::{Level, Object, World};
+use crate::{CELL, Mount};
+
+/// Inventory slots: 0 the hand, 1–15 the pack (with the hand, a ring), 16 the armour slot.
+pub const SLOTS: usize = 17;
+pub const HAND: usize = 0;
+pub const ARMOUR_SLOT: usize = 16;
+/// The ring of slots 0–15.
+const RING: usize = 16;
+
+/// A thrown item's flight (retail's thrown slot, `$358E6`: timer, velocity, thrower).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Throw {
+    pub vx: i32,
+    pub vy: i32,
+    /// Flight ticks left: it moves on this tick and every tick down to 0, then lands.
+    pub ticks: i32,
+    /// Height above the floor (`+0x06`, `$DAA8` by `ticks`): 0x12 at the throw.
+    pub height: i32,
+    /// Where the throw started: the object scan's old position, so the thrower (and anyone
+    /// overlapping it) isn't hit.
+    pub from: (i32, i32),
+    /// The member who threw it.
+    pub thrower: Option<usize>,
+}
+
+/// What a member does when it gets there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Act {
+    /// Pick the item up into the hand (`$13B96`).
+    Take(usize),
+    /// Put the hand item down at this point (`$13CA2`).
+    Put(i32, i32),
+    /// Pull a lever or brick (a use request without an item).
+    Operate(usize),
+    /// Use the hand item on a lock, slot, fountain or altar (a use request).
+    Use(usize),
+    /// Drink at a fountain, or eat or drink the item on the floor (`$1379C`).
+    Examine(usize),
+    /// Throw the hand item toward this point (command 5, `$135BA`): at once, no walk.
+    Throw(i32, i32),
+    /// Attack this creature (command 6, `crate::attack`): walk up and swing, or shoot.
+    Attack(usize),
+    /// Shoot the bow once at this floor point (command 6 without a target).
+    Shoot(i32, i32),
+}
+
+/// An order on its way: walking to `at`, then `act`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Order {
+    pub act: Act,
+    /// The approach point (interaction.md, The approach point).
+    pub at: (i32, i32),
+    /// A wall object (its item script's event comes sooner).
+    pub wall: bool,
+}
+
+impl Object {
+    /// Mounted on a wall (wall decals and wall torches).
+    pub fn on_wall(&self) -> bool {
+        matches!(self.mount, Mount::Wall | Mount::WallUpright)
+    }
+
+    /// What kind of item it is, if it is one.
+    pub fn item_kind(&self) -> Option<ItemKind> {
+        self.beh.item.map(|i| i.kind)
+    }
+
+    /// In flight (thrown): pits and plates pass it by (movement.md, Height).
+    pub fn airborne(&self) -> bool {
+        self.thrown.is_some()
+    }
+
+    /// On a north wall (its position on a cell's north edge), else a west wall.
+    fn north_wall(&self) -> bool {
+        self.y & 0xff == 0
+    }
+}
+
+/// A torch's frame (objects.md, torch): lit, 0–3 on a north wall, 4–7 on a west wall, 8–11
+/// off the wall, keeping the flame phase; unlit 12, 13, 14 likewise.
+fn torch_frame(o: &Object) -> u16 {
+    let place = if !o.on_wall() {
+        2
+    } else if o.north_wall() {
+        0
+    } else {
+        1
+    };
+    if o.lit {
+        place * 4 + (o.frame & 3)
+    } else {
+        12 + place
+    }
+}
+
+/// `octlen`: max + min/4 (`$135E2-$135FA`).
+fn octlen(dx: i32, dy: i32) -> i32 {
+    let (a, b) = (dx.abs(), dy.abs());
+    a.max(b) + a.min(b) / 4
+}
+
+impl Level {
+    /// Take in an object from elsewhere: into the `gone` record it once had here (same id),
+    /// else at the end. Its index.
+    pub fn adopt(&mut self, o: Object) -> usize {
+        if o.id != 0
+            && let Some(k) = self
+                .objects
+                .iter()
+                .position(|s| s.gone && s.id == o.id && !s.beh.missile && !s.beh.arrow)
+        {
+            self.objects[k] = o;
+            return k;
+        }
+        self.objects.push(o);
+        self.objects.len() - 1
+    }
+}
+
+impl World {
+    // ------------------------------------------------------------------------------------
+    // Queries
+
+    /// A level by index: the current one or a stored one (None if never built).
+    pub fn level_ref(&self, index: usize) -> Option<&Level> {
+        if index == self.level.index {
+            Some(&self.level)
+        } else {
+            self.stored.get(&index)
+        }
+    }
+
+    /// A level by index, built if never visited.
+    pub(crate) fn level_mut(&mut self, index: usize) -> &mut Level {
+        if index == self.level.index {
+            &mut self.level
+        } else {
+            self.stored
+                .entry(index)
+                .or_insert_with(|| Self::build_level(&self.data, index))
+        }
+    }
+
+    /// The item in member `m`'s slot `s` (an index into the member's level's objects).
+    pub fn slot(&self, m: usize, s: usize) -> Option<usize> {
+        self.party.get(m)?.slots.get(s).copied().flatten()
+    }
+
+    /// The object of an item in member `m`'s slot `s`.
+    pub fn slot_object(&self, m: usize, s: usize) -> Option<&Object> {
+        let i = self.slot(m, s)?;
+        self.level_ref(self.party[m].level)?.objects.get(i)
+    }
+
+    /// What container `i` (on the current level) holds.
+    pub fn contents(&self, i: usize) -> &[usize] {
+        self.level
+            .objects
+            .get(i)
+            .map_or(&[], |o| o.contents.as_slice())
+    }
+
+    /// The weight member `m` carries (`$E178`), in weight units (1/4 kg): its 17 slots and
+    /// what their containers hold, bones counted ×4.
+    pub fn carried_weight(&self, m: usize) -> i32 {
+        let Some(mb) = self.party.get(m) else {
+            return 0;
+        };
+        let Some(lvl) = self.level_ref(mb.level) else {
+            return 0;
+        };
+        let mul = self.rules.rules().party.bones_weight_mul;
+        mb.slots
+            .iter()
+            .flatten()
+            .map(|&i| item_weight(lvl, i, mul, 0))
+            .sum()
+    }
+
+    /// Object `i` (current level) can be taken (`order_take`): a visible item on the floor
+    /// or a wall.
+    pub fn can_take(&self, i: usize) -> bool {
+        self.level
+            .objects
+            .get(i)
+            .is_some_and(|o| o.beh.item.is_some() && !o.hidden && !o.gone && !o.carried)
+    }
+
+    /// Object `i` can be operated (`order_operate`): a visible lever or brick.
+    pub fn can_operate(&self, i: usize) -> bool {
+        self.level.objects.get(i).is_some_and(|o| {
+            !o.hidden
+                && !o.gone
+                && o.beh.gate_input
+                && o.beh.motion == Some(crate::behaviour::Motion::Toggle)
+        })
+    }
+
+    /// Object `i` takes `item` (an object of the current level, or None for an empty hand)
+    /// in a use (`order_use` with that item in the hand): an altar takes anything or nothing;
+    /// a lock, slot or fountain only an item that is neither a weapon nor a spell item
+    /// (interaction.md, Mode 6).
+    pub fn use_accepts(&self, i: usize, item: Option<usize>) -> bool {
+        let Some(uses) = self
+            .level
+            .objects
+            .get(i)
+            .filter(|o| !o.hidden && !o.gone)
+            .and_then(|o| o.beh.uses)
+        else {
+            return false;
+        };
+        uses == UseOn::Altar
+            || item
+                .and_then(|k| self.level.objects.get(k))
+                .and_then(|o| o.beh.item)
+                .is_some_and(|it| {
+                    it.melee.is_none()
+                        && !matches!(it.kind, ItemKind::Bow | ItemKind::Scroll | ItemKind::Book)
+                })
+    }
+
+    /// Would using `item` on object `i` do anything? `use_tick`'s own tests, made before
+    /// the walk: a lock with a key of its code, a slot with a coin its counters still want,
+    /// a fountain with an empty flask, an altar with charges left and bones, a book with a
+    /// worn page or a worn item it can restore. The game's context cursor offers a use only
+    /// then (deviations.md D-C11); `use_accepts` is retail's wider filter.
+    pub fn use_would_act(&self, i: usize, item: Option<usize>) -> bool {
+        let objs = &self.level.objects;
+        let (Some(t), Some(it)) = (
+            objs.get(i).filter(|o| !o.hidden && !o.gone),
+            item.and_then(|k| objs.get(k)).filter(|o| !o.gone),
+        ) else {
+            return false;
+        };
+        let Some(uses) = t.beh.uses else {
+            return false;
+        };
+        let kind = it.item_kind();
+        let worn = |o: &Object| o.charges < o.max_charges;
+        match uses {
+            UseOn::Key => kind == Some(ItemKind::Key) && it.code == t.code,
+            UseOn::Coins => {
+                let f = it.frame as usize;
+                kind == Some(ItemKind::Coin) && f < 3 && t.coins[f] > 0
+            }
+            UseOn::Water => kind == Some(ItemKind::Flask) && it.frame == 0,
+            UseOn::Altar => {
+                t.charges > 0
+                    && match kind {
+                        Some(ItemKind::Bones) => true,
+                        Some(ItemKind::Book) => {
+                            it.contents.iter().any(|&c| objs.get(c).is_some_and(worn))
+                        }
+                        _ => !it.beh.item.unwrap_or_default().no_condition && worn(it),
+                    }
+            }
+        }
+    }
+
+    /// Object `i` can be examined (`order_examine`): a fountain to drink at, or food or a
+    /// flask on the floor.
+    pub fn can_examine(&self, i: usize) -> bool {
+        self.level.objects.get(i).is_some_and(|o| {
+            !o.hidden
+                && !o.gone
+                && (o.beh.uses == Some(UseOn::Water)
+                    || (!o.carried
+                        && matches!(o.item_kind(), Some(ItemKind::Food | ItemKind::Flask))))
+        })
+    }
+
+    /// The armour of the shield member `m` wears (slot 16), by its frame.
+    pub(crate) fn shield_armour(&self, m: usize) -> i32 {
+        match self.slot_object(m, ARMOUR_SLOT) {
+            Some(o) if o.item_kind() == Some(ItemKind::Shield) => {
+                self.rules.rules().armour.shields.at(o.frame as i32)
+            }
+            _ => 0,
+        }
+    }
+
+    /// A type (by name) whose items are of `kind`; the first by name if several.
+    pub(crate) fn type_with_item(&self, kind: ItemKind) -> Option<String> {
+        let mut names: Vec<&String> = self
+            .data
+            .types
+            .iter()
+            .filter(|(_, t)| t.behaviour.item.is_some_and(|i| i.kind == kind))
+            .map(|(n, _)| n)
+            .collect();
+        names.sort();
+        names.first().map(|s| s.to_string())
+    }
+
+    /// Member `m` is here and can act: alive, not falling, not in transit.
+    fn can_act(&self, m: usize) -> bool {
+        self.party.get(m).is_some_and(|mb| {
+            mb.level == self.level.index
+                && mb.life == Life::Alive
+                && (mb.sheet.hp > 0 || mb.powers.invulnerable)
+        })
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Orders: walk there, then act
+
+    /// Take item `i` from the floor or a wall (command 1): the member walks to it and picks
+    /// it up into its hand; the old hand item goes to the first free pack slot, or, with a
+    /// full pack, where the new one was (a torch into the sconce of a wall torch).
+    pub fn order_take(&mut self, m: usize, i: usize) -> bool {
+        self.can_take(i) && self.order(m, Act::Take(i))
+    }
+
+    /// Put the hand item down at (x, y) (command 2): the member walks there and puts it.
+    pub fn order_put(&mut self, m: usize, x: i32, y: i32) -> bool {
+        self.slot(m, HAND).is_some() && self.order(m, Act::Put(snap(x), snap(y)))
+    }
+
+    /// Pull lever or brick `i` (command 3).
+    pub fn order_operate(&mut self, m: usize, i: usize) -> bool {
+        self.can_operate(i) && self.order(m, Act::Operate(i))
+    }
+
+    /// Use the hand item on `i` (command 4): an altar takes anything (or nothing); a lock,
+    /// slot or fountain only an item that is neither a weapon nor a spell item
+    /// (interaction.md, Mode 6).
+    pub fn order_use(&mut self, m: usize, i: usize) -> bool {
+        self.party.get(m).is_some()
+            && self.use_accepts(i, self.slot(m, HAND))
+            && self.order(m, Act::Use(i))
+    }
+
+    /// Examine `i` (command 7): drink at a fountain, or eat or drink food or a flask lying
+    /// on the floor.
+    pub fn order_examine(&mut self, m: usize, i: usize) -> bool {
+        self.can_examine(i) && self.order(m, Act::Examine(i))
+    }
+
+    /// Throw the hand item toward (x, y) (command 5): at once, from where the member stands.
+    pub fn order_throw(&mut self, m: usize, x: i32, y: i32) -> bool {
+        self.slot(m, HAND).is_some() && self.order(m, Act::Throw(x, y))
+    }
+
+    /// Give member `m` an order: now, or once its current action is done (D-C5; a newer
+    /// order replaces a waiting one). An order wakes a sleeper (every panel button does).
+    pub(crate) fn order(&mut self, m: usize, act: Act) -> bool {
+        if !self.can_act(m) {
+            return false;
+        }
+        let Some(o) = self.make_order(act) else {
+            return false;
+        };
+        let swinging = self.swinging(m);
+        let mb = &mut self.party[m];
+        mb.asleep = false;
+        if swinging
+            || mb.acting.is_some()
+            || mb.fall.is_some()
+            || mb.body.transit != 0
+            || mb.body.frozen
+        {
+            mb.next = Some(o);
+        } else {
+            self.start_order(m, o);
+        }
+        true
+    }
+
+    /// The approach point of an act.
+    fn make_order(&self, act: Act) -> Option<Order> {
+        let (at, wall) = match act {
+            Act::Take(i) | Act::Operate(i) | Act::Use(i) | Act::Examine(i) => self.approach(i)?,
+            Act::Put(x, y) | Act::Throw(x, y) | Act::Shoot(x, y) => ((x, y), false),
+            // a creature that died or went meanwhile drops the order that waited for it
+            Act::Attack(i) => {
+                let o = self.level.objects.get(i).filter(|o| o.attackable())?;
+                ((o.x, o.y), false)
+            }
+        };
+        Some(Order { act, at, wall })
+    }
+
+    /// Where a member stands to reach object `i` (interaction.md, The approach point): on
+    /// the floor, its position on the 1/8-cell lattice; on a wall, `$60` (`$C0` for altars
+    /// and fountains) in front of the face.
+    fn approach(&self, i: usize) -> Option<((i32, i32), bool)> {
+        let o = self.level.objects.get(i)?;
+        if !o.on_wall() {
+            return Some(((snap(o.x), snap(o.y)), false));
+        }
+        let d = o.beh.approach.unwrap_or(0x60) as i32;
+        let at = if o.north_wall() {
+            (snap(o.x), snap(o.y + d))
+        } else {
+            (snap(o.x - d), snap(o.y))
+        };
+        Some((at, true))
+    }
+
+    fn start_order(&mut self, m: usize, o: Order) {
+        match o.act {
+            Act::Throw(x, y) => {
+                self.party[m].attack = None;
+                self.throw_hand(m, x, y);
+                return;
+            }
+            Act::Attack(_) | Act::Shoot(..) => {
+                self.start_attack(m, o.act);
+                return;
+            }
+            _ => {}
+        }
+        let mb = &mut self.party[m];
+        mb.attack = None;
+        mb.order = Some(o);
+        mb.target = Some(o.at);
+        mb.heading = None;
+    }
+
+    /// Start an order that waited (D-C5), re-aimed: the object may have moved meanwhile.
+    pub(crate) fn restart_order(&mut self, m: usize, next: Order) {
+        if let Some(o) = self.make_order(next.act) {
+            self.start_order(m, o);
+        }
+    }
+
+    /// Member `m`'s order this tick, before it walks: the action counting down to its event,
+    /// or the walk toward the object, which follows it and is given up when the object is
+    /// gone. True while the member is busy acting (it doesn't walk).
+    pub(crate) fn order_tick(&mut self, m: usize) -> bool {
+        if let Some((act, t)) = self.party[m].acting {
+            self.member_script_step(m);
+            if t > 1 {
+                self.party[m].acting = Some((act, t - 1));
+                return true;
+            }
+            self.party[m].acting = None;
+            self.perform(m, act);
+            if let Some(next) = self.party[m].next.take() {
+                self.restart_order(m, next);
+            }
+            return true;
+        }
+        // an order that waited for a fall, a transit or an action to end (one waiting for a
+        // swing's end starts there: `World::attack_tick`)
+        if self.party[m].order.is_none()
+            && !self.swinging(m)
+            && let Some(next) = self.party[m].next.take()
+        {
+            self.restart_order(m, next);
+        }
+        let Some(mut o) = self.party[m].order else {
+            return false;
+        };
+        // the target object: cancelled when it is gone, hidden, or (to take) carried; a
+        // loose object is followed (`$102E6`)
+        if let Act::Take(i) | Act::Operate(i) | Act::Use(i) | Act::Examine(i) = o.act {
+            let valid = self.level.objects.get(i).is_some_and(|t| {
+                !t.gone
+                    && !t.hidden
+                    && !(t.carried && matches!(o.act, Act::Take(_) | Act::Examine(_)))
+            });
+            if !valid {
+                self.party[m].order = None;
+                return false;
+            }
+            if let Some((at, _)) = self.approach(i)
+                && at != o.at
+            {
+                o.at = at;
+                let mb = &mut self.party[m];
+                mb.order = Some(o);
+                if mb.target.is_some() {
+                    mb.target = Some(at);
+                }
+            }
+        }
+        false
+    }
+
+    /// After member `m`'s walk this tick: arrived at its order's approach point, the item
+    /// script starts (the action comes at its event); stopped anywhere else, the order is
+    /// cancelled (O11).
+    pub(crate) fn order_arrival(&mut self, m: usize) {
+        let mb = &mut self.party[m];
+        let Some(o) = mb.order else { return };
+        if mb.target.is_some() {
+            return;
+        }
+        mb.order = None;
+        if (mb.body.x, mb.body.y) != o.at {
+            return; // blocked on the way: the action is cancelled
+        }
+        let p = &self.rules.rules().party;
+        let t = if o.wall {
+            p.action_ticks_wall
+        } else {
+            p.action_ticks_floor
+        };
+        self.party[m].acting = Some((o.act, t.max(1)));
+        // the item script (`party_arrive_action` `$104BE`), by the wall side of the target
+        // (ctrl `+0x2A` bits 1/2: a wall decal's frames 0–3 stand on a north edge, 4–7 on the
+        // other wall): 7 north, 8 the other; on the floor 9 to take, 10 to put, else 7. Its
+        // event 1 is the action, 7 ticks in at a wall and 10 on the floor.
+        let side = match o.act {
+            Act::Take(i) | Act::Operate(i) | Act::Use(i) | Act::Examine(i) if o.wall => {
+                Some(self.level.objects.get(i).is_some_and(|t| t.frame & 4 != 0))
+            }
+            _ => None,
+        };
+        let script = match (side, o.act) {
+            (Some(false), _) => 7,
+            (Some(true), _) => 8,
+            (None, Act::Take(_)) => 9,
+            (None, Act::Put(..)) => 10,
+            _ => 7,
+        };
+        self.start_member_script(m, script, false);
+    }
+
+    /// The action at the item script's event: with things as they are now, distance not
+    /// re-checked (interaction.md, Arrival and the action).
+    fn perform(&mut self, m: usize, act: Act) {
+        match act {
+            Act::Take(i) => self.pickup(m, i),
+            Act::Put(x, y) => {
+                if let Some(i) = self.shift_out(m) {
+                    self.lay_down(i, x, y);
+                }
+            }
+            Act::Operate(i) => self.uses.push((i, None)),
+            Act::Use(i) => {
+                let item = self.slot(m, HAND);
+                self.uses.push((i, item));
+            }
+            Act::Examine(i) => self.examine(m, i),
+            Act::Throw(x, y) => self.throw_hand(m, x, y),
+            // attacks run in `World::attack_tick`, never as an item action
+            Act::Attack(_) | Act::Shoot(..) => {}
+        }
+    }
+
+    /// `party_pickup` (`$13B96`).
+    fn pickup(&mut self, m: usize, i: usize) {
+        let Some(o) = self.level.objects.get(i) else {
+            return;
+        };
+        // a failed take changes nothing (D-P4)
+        if o.gone || o.hidden || o.carried || o.beh.item.is_none() {
+            return;
+        }
+        let (from, mount, was_wall) = ((o.x, o.y), o.mount, o.on_wall());
+        let o = &mut self.level.objects[i];
+        o.carried = true;
+        o.thrown = None; // D-O1
+        o.frozen = false;
+        o.tele_mark = false;
+        if was_wall {
+            o.mount = Mount::Upright;
+            o.burn = 0;
+        }
+        if o.item_kind() == Some(ItemKind::Torch) {
+            o.frame = torch_frame(o);
+        }
+        let old = self.party[m].slots[HAND].replace(i);
+        if let Some(old) = old {
+            let mb = &mut self.party[m];
+            if let Some(free) = (1..RING).find(|&s| mb.slots[s].is_none()) {
+                mb.slots[free] = Some(old);
+            } else {
+                // a full pack: the old hand item goes where the new one was; a torch into
+                // the sconce of the wall torch it replaces
+                let torch = self.level.objects[old].item_kind() == Some(ItemKind::Torch);
+                if was_wall && torch {
+                    let o = &mut self.level.objects[old];
+                    o.carried = false;
+                    o.mount = mount;
+                    o.x = from.0;
+                    o.y = from.1;
+                    o.frame = torch_frame(o);
+                } else if was_wall {
+                    let b = &self.party[m].body;
+                    let (x, y) = (b.x, b.y);
+                    self.lay_down(old, x, y);
+                } else {
+                    self.lay_down(old, from.0, from.1);
+                }
+            }
+        }
+        self.carry_sync();
+    }
+
+    /// Take the hand item out of the ring (`inv_shift_out` `$13DE8`): slots 1–15 move up,
+    /// so slot 1 becomes the hand.
+    fn shift_out(&mut self, m: usize) -> Option<usize> {
+        let mb = self.party.get_mut(m)?;
+        let i = mb.slots[HAND]?;
+        mb.slots.copy_within(1..RING, 0);
+        mb.slots[RING - 1] = None;
+        Some(i)
+    }
+
+    /// An item comes to rest on the floor at (x, y) (on the 1/8-cell lattice): not carried,
+    /// off any wall; a pit under it takes it at once (D-O9).
+    fn lay_down(&mut self, i: usize, x: i32, y: i32) {
+        let Some(o) = self.level.objects.get_mut(i) else {
+            return;
+        };
+        o.carried = false;
+        o.x = snap(x);
+        o.y = snap(y);
+        if o.on_wall() {
+            o.mount = Mount::Upright;
+        }
+        if o.item_kind() == Some(ItemKind::Torch) {
+            o.frame = torch_frame(o);
+        }
+        let (at, half) = ((o.x, o.y), collision::half_extents(o));
+        for p in &mut self.level.objects {
+            if p.beh.touch == Some(crate::behaviour::Touch::Drop)
+                && !p.hidden
+                && !p.gone
+                && collision::overlap(at, half, (p.x, p.y), collision::half_extents(p))
+            {
+                p.touched = true;
+            }
+        }
+        self.carry_sync();
+    }
+
+    /// Drop the item in slot `s` at member `m`'s feet, at once: closing the inventory with
+    /// an item on the cursor (`$E8B6`, P14). Snapped to 1/8 cell and nudged off walls, as a
+    /// monster's loot (`drop_nudge` `$9860`).
+    pub fn drop_slot(&mut self, m: usize, s: usize) -> bool {
+        if !self.can_act(m) || s >= SLOTS {
+            return false;
+        }
+        let i = if s == HAND {
+            self.shift_out(m)
+        } else {
+            self.party[m].slots[s].take()
+        };
+        let Some(i) = i else { return false };
+        let b = &self.party[m].body;
+        let (x, y) = nudge(&self.level, &self.level.objects[i], b.x, b.y, b.facing);
+        self.lay_down(i, x, y);
+        true
+    }
+
+    /// Swap the items in slots `a` and `b` of member `m` (the inventory screen). The armour
+    /// slot takes only a shield.
+    pub fn move_slot(&mut self, m: usize, a: usize, b: usize) -> bool {
+        if !self.can_act(m) || a >= SLOTS || b >= SLOTS || a == b {
+            return false;
+        }
+        let (ia, ib) = (self.party[m].slots[a], self.party[m].slots[b]);
+        let shield = |i: Option<usize>| {
+            i.is_none_or(|i| self.level.objects[i].item_kind() == Some(ItemKind::Shield))
+        };
+        if (b == ARMOUR_SLOT && !shield(ia)) || (a == ARMOUR_SLOT && !shield(ib)) {
+            return false;
+        }
+        self.party[m].slots.swap(a, b);
+        true
+    }
+
+    /// Rotate member `m`'s ring (slots 0–15, empty ones too) by `steps`: positive moves
+    /// every item one slot down, so slot 1 becomes the hand (panel buttons 0 and 1).
+    pub fn rotate_ring(&mut self, m: usize, steps: i32) {
+        if let Some(mb) = self.party.get_mut(m) {
+            let n = steps.rem_euclid(RING as i32) as usize;
+            mb.slots[..RING].rotate_left(n);
+        }
+    }
+
+    /// Put the item in slot `s` into the container member `m` holds in its hand (the
+    /// inventory's content boxes): a chest takes anything but a chest and puts out a torch;
+    /// a book takes only scrolls; each holds `Rules::items.container_slots`.
+    pub fn slot_to_container(&mut self, m: usize, s: usize) -> bool {
+        if !self.can_act(m) || s == HAND || s >= SLOTS {
+            return false;
+        }
+        let (Some(c), Some(i)) = (self.slot(m, HAND), self.slot(m, s)) else {
+            return false;
+        };
+        let max = self.rules.rules().items.container_slots;
+        let lvl = &mut self.level;
+        let (Some(ck), Some(ik)) = (lvl.objects[c].item_kind(), lvl.objects[i].item_kind()) else {
+            return false;
+        };
+        let fits = match ck {
+            ItemKind::Chest => ik != ItemKind::Chest,
+            ItemKind::Book => ik == ItemKind::Scroll,
+            _ => false,
+        };
+        if !fits || lvl.objects[c].contents.len() >= max {
+            return false;
+        }
+        lvl.objects[c].contents.push(i);
+        let o = &mut lvl.objects[i];
+        if ck == ItemKind::Chest && ik == ItemKind::Torch {
+            // a lit torch put in a chest goes out at once (P3)
+            o.lit = false;
+            o.fade = 0;
+            o.frame = torch_frame(o);
+        }
+        self.party[m].slots[s] = None;
+        true
+    }
+
+    /// Take item `k` (by position) out of the container in member `m`'s hand into slot `s`,
+    /// which must be empty (the armour slot only for a shield).
+    pub fn container_to_slot(&mut self, m: usize, k: usize, s: usize) -> bool {
+        if !self.can_act(m) || s == HAND || s >= SLOTS || self.party[m].slots[s].is_some() {
+            return false;
+        }
+        let Some(c) = self.slot(m, HAND) else {
+            return false;
+        };
+        let Some(&i) = self.level.objects[c].contents.get(k) else {
+            return false;
+        };
+        if s == ARMOUR_SLOT && self.level.objects[i].item_kind() != Some(ItemKind::Shield) {
+            return false;
+        }
+        self.level.objects[c].contents.remove(k);
+        self.party[m].slots[s] = Some(i);
+        true
+    }
+
+    /// Eat or drink the item in slot `s` now (panel button 6 with the hand item, or the
+    /// inventory's mouth zone): food adds its nourishment and is gone; a flask's potion
+    /// takes effect and leaves an empty flask (party.md, Eating and drinking).
+    pub fn consume(&mut self, m: usize, s: usize) -> bool {
+        if !self.can_act(m) {
+            return false;
+        }
+        let Some(i) = self.slot(m, s) else {
+            return false;
+        };
+        self.party[m].asleep = false;
+        self.eat_or_drink(m, i)
+    }
+
+    fn eat_or_drink(&mut self, m: usize, i: usize) -> bool {
+        let o = &self.level.objects[i];
+        let (kind, power, frame) = (o.item_kind(), o.charges, o.frame);
+        let r = self.rules.rules();
+        let p = &r.party;
+        match kind {
+            Some(ItemKind::Food) => {
+                let sh = &mut self.party[m].sheet;
+                sh.food = (sh.food + power).min(p.max_food);
+                self.consume_item(i);
+                true
+            }
+            Some(ItemKind::Flask) => {
+                let pot = r.potions.clone();
+                let (max_force, max_water) = (p.max_force, p.max_water);
+                let what = pot
+                    .frames
+                    .get(frame as usize)
+                    .map_or("empty", |s| s.as_str());
+                let sh = &mut self.party[m].sheet;
+                match what {
+                    "water" => sh.water = pot.water.min(max_water),
+                    "force" => sh.force = (sh.force + power * pot.force_mul).min(max_force),
+                    "heal" => {
+                        if sh.hp < sh.max_hp {
+                            sh.hp = (sh.hp + power * pot.heal_mul).min(sh.max_hp);
+                        }
+                    }
+                    "strength" => self.add_boost(
+                        m,
+                        Stat::Strength,
+                        power / pot.boost_div.max(1),
+                        pot.strength_ticks,
+                    ),
+                    "armour" => self.add_boost(
+                        m,
+                        Stat::Armour,
+                        power / pot.boost_div.max(1),
+                        pot.armour_ticks,
+                    ),
+                    _ => return false,
+                }
+                self.level.objects[i].frame = 0;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Command 7 at its event: a fountain fills the member's water; food or a flask lying
+    /// there is eaten or drunk.
+    fn examine(&mut self, m: usize, i: usize) {
+        let Some(o) = self.level.objects.get(i).filter(|o| !o.gone && !o.hidden) else {
+            return;
+        };
+        if o.beh.uses == Some(UseOn::Water) {
+            let w = self.rules.rules().party.max_water;
+            self.party[m].sheet.water = w;
+        } else if !o.carried {
+            self.eat_or_drink(m, i);
+        }
+    }
+
+    /// Light or put out the torch in member `m`'s hand (panel button 3 held, `$A88E`):
+    /// lighting sets it lit with no light and raises it by 16 a tick; putting out lowers it
+    /// by 16 a tick, then it is out. A torch at fuel 1 can't be lit.
+    pub fn toggle_torch(&mut self, m: usize) -> bool {
+        if !self.can_act(m) {
+            return false;
+        }
+        let Some(i) = self.slot(m, HAND) else {
+            return false;
+        };
+        let min_fuel = self.rules.rules().torch.lit_min_fuel;
+        let o = &mut self.level.objects[i];
+        if o.item_kind() != Some(ItemKind::Torch) {
+            return false;
+        }
+        if o.lit && o.fade >= 0 {
+            o.fade = -1;
+        } else if !o.lit {
+            if o.charges < min_fuel {
+                return false;
+            }
+            o.lit = true;
+            o.fade = 1;
+            o.glow = Some(crate::light::Glow {
+                intensity: 0,
+                mark: 0,
+            });
+            o.frame = torch_frame(o);
+        } else {
+            o.fade = 1;
+        }
+        true
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Throwing (movement.md, Thrown and dropped items)
+
+    /// `cmd_throw` (`$135BA`): face the point, take the hand item out of the ring and send
+    /// it at 0x40 a tick for `octlen(d) >> 6` ticks, capped by strength and weight.
+    fn throw_hand(&mut self, m: usize, x: i32, y: i32) {
+        let Some(i) = self.shift_out(m) else {
+            return;
+        };
+        let (bx, by) = (self.party[m].body.x, self.party[m].body.y);
+        let (dx, dy) = (x - bx, y - by);
+        let r = self.rules.rules();
+        let t = &r.thrown;
+        let (vx, vy) = crate::combat::vec_toward(dx, dy, t.speed);
+        let weight = self.level.objects[i].weight as i32;
+        let ticks = t.flight_ticks(
+            octlen(dx, dy),
+            self.party[m].sheet.strength,
+            weight,
+            r.party.weight_units_per_kg,
+        );
+        if dx != 0 || dy != 0 {
+            self.party[m].body.facing = crate::combat::missile_facing(dx, dy);
+        }
+        let o = &mut self.level.objects[i];
+        o.carried = false;
+        o.x = bx;
+        o.y = by;
+        if o.on_wall() {
+            o.mount = Mount::Upright;
+        }
+        if o.item_kind() == Some(ItemKind::Torch) {
+            o.frame = torch_frame(o);
+        }
+        o.thrown = Some(Throw {
+            vx,
+            vy,
+            ticks,
+            height: 0x12,
+            from: (bx, by),
+            thrower: Some(m),
+        });
+    }
+
+    /// `thrown_items_tick` (`$D96A`), before the object loop: each flying item steps by its
+    /// velocity through the object scan with a 0x40 box (marking the triggers it crosses,
+    /// stopping at walls, solids, members, stairs and exits; flying over pits, plates and
+    /// teleporters). A creature or member it hits takes 1–4 (1 for an item under 1 kg); a
+    /// hit or a wall stops it and caps its time at 8. When its time runs out it lands on the
+    /// 1/8-cell lattice. An item frozen by a teleporter waits.
+    pub(crate) fn thrown_tick(&mut self) {
+        for i in 0..self.level.objects.len() {
+            let o = &self.level.objects[i];
+            let Some(f) = o.thrown else { continue };
+            if o.hidden || o.gone || o.frozen {
+                continue;
+            }
+            let mut f = f;
+            if f.vx != 0 || f.vy != 0 {
+                let to = (o.x + f.vx, o.y + f.vy);
+                let mover = Mover::Other {
+                    me: Some(i),
+                    avoids: Avoids::default(),
+                };
+                let hit = collision::step_check(
+                    &mut self.level,
+                    &self.party,
+                    mover,
+                    to,
+                    f.from,
+                    (0x40, 0x40),
+                );
+                match hit {
+                    None => {
+                        let o = &mut self.level.objects[i];
+                        o.x = to.0;
+                        o.y = to.1;
+                    }
+                    Some(b) => {
+                        self.thrown_hit(i, b);
+                        f.vx = 0;
+                        f.vy = 0;
+                        f.ticks = f.ticks.min(self.rules.rules().thrown.hit_ticks);
+                    }
+                }
+            }
+            let o = &mut self.level.objects[i];
+            if f.ticks <= 0 {
+                // landing (sfx $11)
+                o.thrown = None;
+                o.x = snap(o.x);
+                o.y = snap(o.y);
+                continue;
+            }
+            f.height = self.rules.rules().thrown.height.at(f.ticks);
+            f.ticks -= 1;
+            o.thrown = Some(f);
+        }
+    }
+
+    /// What a thrown item's blocked step hits: a creature with HP loses 1–4, a member takes
+    /// 1–4 into its pending damage (1 for a light item).
+    fn thrown_hit(&mut self, i: usize, b: Blocker) {
+        let t = self.rules.rules().thrown.clone();
+        let units = self.rules.rules().party.weight_units_per_kg as f32;
+        let light = (self.level.objects[i].weight as f32) < t.light_under_kg * units;
+        let creature = match b {
+            Blocker::Object(j) => self.level.objects[j]
+                .monster
+                .as_ref()
+                .is_some_and(|a| a.hp != 0),
+            Blocker::Member(_) => true,
+            Blocker::Wall => false,
+        };
+        if !creature {
+            return;
+        }
+        let d = if light {
+            t.light_damage
+        } else {
+            self.rng.next_u32();
+            rand_range(&self.rng, t.damage[0], t.damage[1])
+        };
+        match b {
+            Blocker::Object(j) => {
+                self.damage_monster(j, d.max(0) as u32);
+            }
+            Blocker::Member(k) => self.damage_member(k, d.max(0) as u32),
+            Blocker::Wall => {}
+        }
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Torches
+
+    /// A torch's tick (`ttorch`): the light rising or fading after lighting or putting out,
+    /// and burning while lit and off a wall: 1 fuel per `burn_ticks`; its light follows the
+    /// fuel, and at fuel 1 it goes out (party.md, Torches).
+    pub(crate) fn torch_tick(&mut self, i: usize) {
+        let tr = &self.rules.rules().torch;
+        let (burn_ticks, step, min_fuel) = (tr.burn_ticks, tr.fade_per_tick, tr.lit_min_fuel);
+        let o = &self.level.objects[i];
+        if !o.lit {
+            return;
+        }
+        let mut fuel = o.charges;
+        let mut burn = o.burn;
+        if !o.on_wall() {
+            if burn == 0 {
+                burn = burn_ticks.max(1);
+            }
+            burn -= 1;
+            if burn == 0 {
+                fuel = (fuel - 1).max(1);
+            }
+        }
+        let target = tr.intensity.get(fuel).clamp(0, 255);
+        let o = &mut self.level.objects[i];
+        o.burn = burn;
+        o.charges = fuel;
+        let g = o.glow.get_or_insert(crate::light::Glow {
+            intensity: target as u8,
+            mark: 0,
+        });
+        let mut now = g.intensity as i32;
+        match o.fade {
+            1 => {
+                now = (now + step).min(target);
+                if now >= target {
+                    o.fade = 0;
+                }
+            }
+            -1 => {
+                now -= step;
+                if now <= 0 {
+                    now = 0;
+                    o.lit = false;
+                    o.fade = 0;
+                }
+            }
+            _ => now = target,
+        }
+        g.intensity = now.clamp(0, 255) as u8;
+        if fuel < min_fuel {
+            o.lit = false;
+            o.fade = 0;
+        }
+        if !o.lit {
+            o.frame = torch_frame(o);
+        }
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Use requests (interaction.md, Wall-mounted inputs; Altars and fountains)
+
+    /// The use queue (`$2D70`), after the object loop: each request reaches its target,
+    /// which reacts on its next tick. A request without an item pulls a lever or brick.
+    pub(crate) fn drain_uses(&mut self) {
+        for (t, item) in std::mem::take(&mut self.uses) {
+            let Some(o) = self.level.objects.get_mut(t).filter(|o| !o.gone) else {
+                continue;
+            };
+            if o.beh.uses.is_some() {
+                o.request = Some(item);
+            } else if item.is_none() && o.beh.operable() {
+                o.change_requested = true;
+            }
+        }
+    }
+
+    /// A use request reaches object `i` on its tick: a lock takes a key of its code (the
+    /// key is consumed; on for ever), a slot a coin its counters still want (consumed; on
+    /// when all are paid), a fountain fills an empty flask, an altar spends a charge on the
+    /// item. Anything else is refused and kept.
+    pub(crate) fn use_tick(&mut self, i: usize) {
+        let Some(item) = self.level.objects[i].request.take() else {
+            return;
+        };
+        let Some(uses) = self.level.objects[i].beh.uses else {
+            return;
+        };
+        let Some(it) = item.filter(|&k| {
+            self.level
+                .objects
+                .get(k)
+                .is_some_and(|o| !o.gone && o.beh.item.is_some())
+        }) else {
+            return;
+        };
+        let kind = self.level.objects[it].item_kind();
+        match uses {
+            UseOn::Key => {
+                let code = self.level.objects[i].code;
+                if kind == Some(ItemKind::Key) && self.level.objects[it].code == code {
+                    self.consume_item(it);
+                    self.level.objects[i].on = true;
+                    if code == self.rules.rules().items.ending_key_code {
+                        self.won = true;
+                    }
+                }
+            }
+            UseOn::Coins => {
+                let f = self.level.objects[it].frame as usize;
+                let lock = &mut self.level.objects[i];
+                if kind == Some(ItemKind::Coin) && f < 3 && lock.coins[f] > 0 {
+                    lock.coins[f] -= 1;
+                    if lock.coins.iter().all(|&c| c == 0) {
+                        lock.on = true;
+                    }
+                    self.consume_item(it);
+                }
+            }
+            UseOn::Water => {
+                let o = &mut self.level.objects[it];
+                let full = self
+                    .rules
+                    .rules()
+                    .potions
+                    .frames
+                    .iter()
+                    .position(|s| s == "water")
+                    .unwrap_or(1) as u16;
+                if kind == Some(ItemKind::Flask) && o.frame == 0 {
+                    o.frame = full;
+                }
+            }
+            UseOn::Altar => self.altar(i, it),
+        }
+    }
+
+    /// An altar's use (`altar`, interaction.md): bones revive their member; a book's pages
+    /// are recharged, a charge each; an item with nothing to restore is ignored; anything
+    /// else is restored to its maximum. Spent, it goes dark and ignores every use.
+    fn altar(&mut self, i: usize, it: usize) {
+        if self.level.objects[i].charges <= 0 {
+            return;
+        }
+        let item: Item = self.level.objects[it].beh.item.unwrap_or_default();
+        match item.kind {
+            ItemKind::Bones => {
+                self.revive(it);
+                self.level.objects[i].charges -= 1;
+            }
+            ItemKind::Book => {
+                for c in self.level.objects[it].contents.clone() {
+                    if self.level.objects[i].charges <= 0 {
+                        break;
+                    }
+                    // every page that holds a scroll, full or not, a charge each
+                    // (interaction.md, Altars: "every non-empty page recharged")
+                    let p = &mut self.level.objects[c];
+                    p.charges = p.max_charges;
+                    self.level.objects[i].charges -= 1;
+                }
+            }
+            _ if item.no_condition => return,
+            _ => {
+                let o = &mut self.level.objects[it];
+                o.charges = o.max_charges;
+                self.level.objects[i].charges -= 1;
+            }
+        }
+        let a = &mut self.level.objects[i];
+        if a.charges <= 0 {
+            a.frame = (a.frame & !3) | 3;
+            a.lit = false;
+        }
+    }
+
+    /// An item is used up (`object_consume` `$2EF4`, `api_9e`): out of any slot or container
+    /// that held it, its record freed (kept in place as `gone`, so events aimed at it are
+    /// skipped: D-G1).
+    pub(crate) fn consume_item(&mut self, i: usize) {
+        // slots index their member's own level: only members here can hold object i
+        let here = self.level.index;
+        for mb in self.party.iter_mut().filter(|mb| mb.level == here) {
+            for s in mb.slots.iter_mut() {
+                if *s == Some(i) {
+                    *s = None;
+                }
+            }
+        }
+        for o in &mut self.level.objects {
+            o.contents.retain(|&c| c != i);
+        }
+        if let Some(o) = self.level.objects.get_mut(i) {
+            o.gone = true;
+            o.hidden = true;
+            o.carried = false;
+            o.contents.clear();
+        }
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Carrying
+
+    /// Carry sync (`$10A5E`): every item a member on this level carries, and the contents
+    /// of every container, take their carrier's position.
+    pub(crate) fn carry_sync(&mut self) {
+        let here = self.level.index;
+        for mb in &self.party {
+            if mb.level != here {
+                continue;
+            }
+            for &i in mb.slots.iter().flatten() {
+                place_at(&mut self.level, i, mb.body.x, mb.body.y, 0);
+            }
+        }
+        for i in 0..self.level.objects.len() {
+            let o = &self.level.objects[i];
+            if !o.contents.is_empty() && !o.gone {
+                let (x, y) = (o.x, o.y);
+                place_at(&mut self.level, i, x, y, 0);
+            }
+        }
+    }
+
+    /// Member `m`'s items take its position, on whichever level it is (after a move).
+    pub(crate) fn sync_member_items(&mut self, m: usize) {
+        let mb = &self.party[m];
+        let (l, x, y, slots) = (mb.level, mb.body.x, mb.body.y, mb.slots);
+        let lvl = self.level_mut(l);
+        for i in slots.into_iter().flatten() {
+            place_at(lvl, i, x, y, 0);
+        }
+    }
+
+    /// Member `m`'s items go with it from level `from` to level `to` (party.md, Levels).
+    pub(crate) fn carry_to_level(&mut self, m: usize, from: usize, to: usize) {
+        if from == to {
+            return;
+        }
+        for s in 0..SLOTS {
+            if let Some(i) = self.party[m].slots[s] {
+                self.party[m].slots[s] = self.transfer(i, from, to);
+            }
+        }
+    }
+
+    /// Move object `i` from level `from` to level `to`, its contents with it: its old record
+    /// stays behind as `gone`; bones take their dead member along. Its new index.
+    pub(crate) fn transfer(&mut self, i: usize, from: usize, to: usize) -> Option<usize> {
+        if from == to {
+            return Some(i);
+        }
+        let src = self.level_mut(from);
+        let o = src.objects.get_mut(i).filter(|o| !o.gone)?;
+        let mut copy = o.clone();
+        o.gone = true;
+        o.hidden = true;
+        let contents = std::mem::take(&mut copy.contents);
+        copy.contents = contents
+            .into_iter()
+            .filter_map(|c| self.transfer(c, from, to))
+            .collect();
+        if let Some(d) = copy.bones_of
+            && let Some(mb) = self.party.get_mut(d)
+        {
+            mb.level = to;
+        }
+        Some(self.level_mut(to).adopt(copy))
+    }
+
+    /// The dead member's inventory laid out in its cell (`$1004C`): x low bytes 0x60..0xC0,
+    /// y 0x40..0xA0, row by row by slot.
+    pub(crate) fn spill_inventory(&mut self, m: usize) {
+        let p = &self.rules.rules().party;
+        let ([x0, x1], [y0, y1], st) = (p.death_layout_x, p.death_layout_y, p.death_layout_step);
+        let st = st.max(1);
+        let cols = ((x1 - x0) / st + 1).max(1);
+        let rows = ((y1 - y0) / st + 1).max(1);
+        let b = &self.party[m].body;
+        let (cx, cy) = (b.x & !(CELL - 1), b.y & !(CELL - 1));
+        for s in 0..SLOTS {
+            let Some(i) = self.party[m].slots[s].take() else {
+                continue;
+            };
+            let k = s as i32;
+            let (x, y) = (
+                cx + x0 + (k % cols) * st,
+                cy + y0 + ((k / cols) % rows) * st,
+            );
+            self.lay_down(i, x, y);
+        }
+    }
+
+    /// A new item of `type_name` straight into member `m`'s slot `slot` (the wizard's kit),
+    /// on the member's level, at its position. Its index, or None if the type is unknown,
+    /// not an item, or the slot is taken.
+    pub fn give_new_item(
+        &mut self,
+        m: usize,
+        type_name: &str,
+        slot: usize,
+        params: serde_json::Value,
+    ) -> Option<usize> {
+        let def = self.data.types.get(type_name)?;
+        def.behaviour.item?;
+        let mb = self.party.get(m)?;
+        if slot >= SLOTS || mb.slots[slot].is_some() || mb.level != self.level.index {
+            return None;
+        }
+        let (x, y) = (mb.body.x, mb.body.y);
+        let frame = params.get("frame").and_then(|v| v.as_u64()).unwrap_or(0) as u16;
+        let i = self.place(type_name, x, y, params);
+        let o = &mut self.level.objects[i];
+        o.carried = true;
+        o.frame = frame;
+        if o.item_kind() == Some(ItemKind::Torch) {
+            o.frame = torch_frame(o);
+        }
+        self.party[m].slots[slot] = Some(i);
+        Some(i)
+    }
+}
+
+/// An item's weight with what it holds; bones ×`mul` (`$E178`).
+fn item_weight(lvl: &Level, i: usize, mul: i32, depth: u32) -> i32 {
+    let Some(o) = lvl.objects.get(i).filter(|o| !o.gone) else {
+        return 0;
+    };
+    let own = o.weight as i32
+        * if o.item_kind() == Some(ItemKind::Bones) {
+            mul
+        } else {
+            1
+        };
+    if depth > 8 {
+        return own;
+    }
+    own + o
+        .contents
+        .iter()
+        .map(|&c| item_weight(lvl, c, mul, depth + 1))
+        .sum::<i32>()
+}
+
+/// Put object `i` and everything it holds at (x, y).
+fn place_at(lvl: &mut Level, i: usize, x: i32, y: i32, depth: u32) {
+    let Some(o) = lvl.objects.get_mut(i) else {
+        return;
+    };
+    o.x = x;
+    o.y = y;
+    if depth > 8 {
+        return;
+    }
+    for c in o.contents.clone() {
+        place_at(lvl, c, x, y, depth + 1);
+    }
+}
+
+/// `drop_nudge` (`$9860`): (x, y) snapped to 1/8 cell, then moved 0x20 off any wall a thin
+/// probe finds north, east, south and west of the item's box (swapped by `facing`).
+pub(crate) fn nudge(lvl: &Level, item: &Object, x: i32, y: i32, facing: u8) -> (i32, i32) {
+    let (hx, hy) = if facing & 2 != 0 {
+        (item.extent.1, item.extent.0)
+    } else {
+        item.extent
+    };
+    let (mut x, mut y) = (snap(x), snap(y));
+    if !collision::wall_free(lvl, x, y - 0x20, 2, hy) {
+        y += 0x20;
+    }
+    if !collision::wall_free(lvl, x + 0x20, y, hx, 2) {
+        x -= 0x20;
+    }
+    if !collision::wall_free(lvl, x, y + 0x20, 2, hy) {
+        y -= 0x20;
+    }
+    if !collision::wall_free(lvl, x - 0x20, y, hx, 2) {
+        x += 0x20;
+    }
+    (x, y)
+}

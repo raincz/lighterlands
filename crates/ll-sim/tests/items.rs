@@ -1,0 +1,741 @@
+//! Items and the inventory (docs/party.md "Inventory", "Commands and the leader", "Torches";
+//! docs/interaction.md; docs/movement.md "Thrown and dropped items"), driven through the
+//! wizard's orders as a redesigned UI will drive them.
+
+use ll_sim::World;
+use ll_sim::items::{ARMOUR_SLOT, HAND};
+use ll_sim::party::Member;
+use ll_sim::sheet::Sheet;
+use serde_json::json;
+
+mod common;
+use common::{at, by_id, give, run_order};
+
+const ROOM: &str = "
+##########################
+#........................#
+#........................#
+#........................#
+#........................#
+#........................#
+#........................#
+##########################
+";
+
+fn obj(w: &World, i: usize) -> (i32, i32) {
+    (w.level.objects[i].x, w.level.objects[i].y)
+}
+
+/// party.md, Inventory (`$13B96`): a take walks to the item (on the 1/8-cell lattice) and,
+/// 10 ticks after arriving (interaction.md, Arrival), puts it in the hand; the old hand item
+/// moves to the first free pack slot. The item is carried: at its carrier's position, not
+/// on the floor.
+#[test]
+fn take_into_the_hand() {
+    let Some(mut w) = common::kitted_wizard_in(ROOM, 3.5, 3.5) else {
+        return;
+    };
+    let sword = w.slot(0, HAND).unwrap();
+    let ration = w.place("tfood", at(6.5), at(3.5), json!({"charges": 50}));
+    assert!(w.order_take(0, ration));
+    let arrive = common::run_until(&mut w, 100, |w| w.party[0].target.is_none()).unwrap();
+    assert_eq!((w.party[0].body.x, w.party[0].body.y), obj(&w, ration));
+    assert_eq!(w.party[0].acting.map(|a| a.1), Some(10));
+    let taken = common::run_until(&mut w, 100, |w| w.slot(0, HAND) == Some(ration)).unwrap();
+    assert_eq!(
+        taken, 10,
+        "the event 10 ticks after arriving (at tick {arrive})"
+    );
+    assert_eq!(w.slot(0, 3), Some(sword), "the first free pack slot");
+    assert!(w.level.objects[ration].carried);
+    w.order_walk(0, at(9.5), at(3.5));
+    run_order(&mut w, 0, 100);
+    assert_eq!(obj(&w, ration), (at(9.5), at(3.5)), "carried along");
+}
+
+/// party.md, Inventory (`$13CA2`): putting down sends the hand item to the point; slots 1–15
+/// move up, so slot 1 becomes the hand.
+#[test]
+fn put_down_shifts_the_ring() {
+    let Some(mut w) = common::kitted_wizard_in(ROOM, 3.5, 3.5) else {
+        return;
+    };
+    let (sword, torch) = (w.slot(0, HAND).unwrap(), w.slot(0, 1).unwrap());
+    assert!(w.order_put(0, at(5.5), at(3.5)));
+    run_order(&mut w, 0, 100);
+    let o = &w.level.objects[sword];
+    assert!(!o.carried);
+    assert_eq!((o.x, o.y), (at(5.5), at(3.5)));
+    assert_eq!(w.slot(0, HAND), Some(torch));
+    assert_eq!(w.slot(0, 15), None);
+    assert_eq!(w.slot_object(0, ARMOUR_SLOT).unwrap().type_name, "shield");
+}
+
+/// interaction.md, Containers (P14): an item dropped from the inventory lands at the feet of
+/// the member it came from, on the 1/8-cell lattice.
+#[test]
+fn drop_at_the_feet() {
+    let Some(mut w) = common::kitted_wizard_in(ROOM, 3.5, 3.5) else {
+        return;
+    };
+    w.party[0].body.x += 0x30;
+    let food = w.slot(0, 2).unwrap();
+    assert!(w.drop_slot(0, 2));
+    assert_eq!(w.slot(0, 2), None);
+    assert_eq!(obj(&w, food), (at(3.5) + 0x20, at(3.5)));
+    assert!(!w.level.objects[food].carried);
+}
+
+/// party.md, Inventory: with a full pack the old hand item is put down where the new one was.
+#[test]
+fn full_pack_take_swaps() {
+    let Some(mut w) = common::wizard_in(ROOM, 3.5, 3.5) else {
+        return;
+    };
+    for s in 0..16 {
+        give(&mut w, 0, "tcoin", s, json!({"frame": 0}));
+    }
+    let old = w.slot(0, HAND).unwrap();
+    let dagger = w.place("tdagger", at(6.25), at(3.5), json!({"charges": 50}));
+    w.order_take(0, dagger);
+    run_order(&mut w, 0, 100);
+    assert_eq!(w.slot(0, HAND), Some(dagger));
+    assert!(!w.level.objects[old].carried);
+    assert_eq!(obj(&w, old), (at(6.25), at(3.5)));
+}
+
+/// interaction.md, The approach point (O11): a walk to an object stops at the first obstacle,
+/// and the take is cancelled there; the item stays on the floor. (No pathfinding yet,
+/// D-C3.)
+#[test]
+fn a_blocked_take_is_cancelled() {
+    let Some(mut w) = common::kitted_wizard_in(ROOM, 3.5, 3.5) else {
+        return;
+    };
+    w.place("ttable", at(8.5), at(3.5), json!(null));
+    let ration = w.place("tfood", at(11.5), at(3.5), json!({"charges": 50}));
+    w.order_take(0, ration);
+    run_order(&mut w, 0, 200);
+    assert!(w.party[0].body.x < at(8.5));
+    assert!(!w.level.objects[ration].carried);
+    assert_ne!(w.slot(0, HAND), Some(ration));
+}
+
+/// D-C5: an order given while the member is busy waits, and runs when it is free.
+#[test]
+fn an_order_while_busy_waits() {
+    let Some(mut w) = common::wizard_in(ROOM, 3.5, 3.5) else {
+        return;
+    };
+    let a = w.place("tcoin", at(5.5), at(3.5), json!({}));
+    let b = w.place("tcoin", at(7.5), at(3.5), json!({}));
+    w.order_take(0, a);
+    common::run_until(&mut w, 100, |w| w.party[0].acting.is_some()).unwrap();
+    assert!(w.order_take(0, b));
+    run_order(&mut w, 0, 200);
+    assert_eq!((w.slot(0, HAND), w.slot(0, 1)), (Some(b), Some(a)));
+}
+
+/// interaction.md, Containers: a chest takes anything but a chest, a book only scrolls, six
+/// each; what a container holds goes where it goes, and weighs with it. A lit torch put in a
+/// chest goes out at once (P3).
+#[test]
+fn containers() {
+    let Some(mut w) = common::kitted_wizard_in(ROOM, 3.5, 3.5) else {
+        return;
+    };
+    let chest = w.place("tchest", at(5.5), at(3.5), json!(null));
+    let inside = w.place(
+        "tdagger",
+        at(5.5),
+        at(3.5),
+        json!({"carried": true, "charges": 50}),
+    );
+    w.level.objects[chest].contents.push(inside);
+    w.order_take(0, chest);
+    run_order(&mut w, 0, 100);
+    assert_eq!(w.slot(0, HAND), Some(chest));
+    assert_eq!(w.contents(chest), [inside]);
+    // chest 40 + dagger 10, the shield, the torch, the ration and the sword
+    assert_eq!(w.carried_weight(0), 40 + 10 + 20 + 13 + 2 + 10);
+    // the torch, lit, into the chest: out at once
+    assert!(w.move_slot(0, 1, 4));
+    let torch = w.slot(0, 4).unwrap();
+    w.level.objects[torch].lit = true;
+    assert!(w.slot_to_container(0, 4));
+    assert!(!w.level.objects[torch].lit);
+    let other = give(&mut w, 0, "tchest", 5, json!(null));
+    assert!(!w.slot_to_container(0, 5), "no chest in a chest");
+    // out again into a free slot; the armour slot takes only a shield
+    assert!(!w.container_to_slot(0, 0, ARMOUR_SLOT));
+    assert!(w.container_to_slot(0, 0, 6));
+    assert_eq!(w.slot(0, 6), Some(inside));
+    assert_eq!(w.contents(chest), [torch]);
+    // the contents follow the carrier
+    w.order_walk(0, at(9.5), at(3.5));
+    run_order(&mut w, 0, 100);
+    assert_eq!(obj(&w, torch), (at(9.5), at(3.5)));
+    // a book takes scrolls only
+    w.party[0].slots.swap(HAND, 5);
+    assert_eq!(w.slot(0, HAND), Some(other));
+    let book = give(&mut w, 0, "tbook", 7, json!(null));
+    let scroll = give(&mut w, 0, "tscroll", 8, json!({"charges": 50}));
+    w.party[0].slots.swap(HAND, 7);
+    assert_eq!(w.slot(0, HAND), Some(book));
+    assert!(!w.slot_to_container(0, 6), "a dagger isn't a page");
+    assert!(w.slot_to_container(0, 8));
+    assert_eq!(w.contents(book), [scroll]);
+}
+
+/// combat.md, Armour: the armour slot takes only a shield, and armour is the worn shield's,
+/// 10–50 by frame (D-P5: always the shield actually worn).
+#[test]
+fn the_armour_slot() {
+    let Some(mut w) = common::kitted_wizard_in(ROOM, 3.5, 3.5) else {
+        return;
+    };
+    assert_eq!(w.armour(0), 10);
+    assert!(!w.move_slot(0, HAND, ARMOUR_SLOT), "a sword isn't worn");
+    give(&mut w, 0, "shield", 5, json!({"frame": 4}));
+    assert!(w.move_slot(0, 5, ARMOUR_SLOT));
+    assert_eq!(w.armour(0), 50);
+    assert!(w.move_slot(0, ARMOUR_SLOT, 9));
+    assert_eq!(w.armour(0), 0);
+}
+
+/// party.md, Torches (P2): lighting sets the torch lit with no light, rising 16 a tick to its
+/// fuel's light (36 at fuel ≥ 20); putting it out lowers it 16 a tick, then it is out.
+#[test]
+fn lighting_and_putting_out_a_torch() {
+    let Some(mut w) = common::kitted_wizard_in(ROOM, 3.5, 3.5) else {
+        return;
+    };
+    w.rotate_ring(0, 1);
+    let torch = w.slot(0, HAND).unwrap();
+    assert_eq!(w.level.objects[torch].type_name, "ttorch");
+    assert!(w.toggle_torch(0));
+    let light = |w: &World| {
+        let o = &w.level.objects[torch];
+        o.lit.then(|| o.glow.map_or(0, |g| g.intensity))
+    };
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        w.step();
+        seen.push(light(&w));
+    }
+    assert_eq!(seen, [Some(16), Some(32), Some(36), Some(36)]);
+    assert!(w.toggle_torch(0));
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        w.step();
+        seen.push(light(&w));
+    }
+    assert_eq!(seen, [Some(20), Some(4), None]);
+}
+
+/// party.md, Light: a lit torch anywhere in a member's inventory lights its cell; a member
+/// has no light of its own (the wizard's light is a power: `Powers::light`).
+#[test]
+fn a_carried_torch_lights_its_carrier() {
+    let Some(mut w) = common::synthetic(ROOM) else {
+        return;
+    };
+    let sheet = Sheet::wizard(w.rules.rules());
+    w.party = vec![Member::mortal(sheet, 0, at(10.5), at(3.5), (0x40, 0x40))];
+    w.step();
+    assert_eq!(w.level.light(10, 3), 0, "dark");
+    let torch = give(&mut w, 0, "ttorch", 3, json!({"charges": 36}));
+    assert!(!w.level.objects[torch].lit);
+    w.rotate_ring(0, 3);
+    w.toggle_torch(0);
+    for _ in 0..4 {
+        w.step();
+    }
+    let bright = w.level.light.iter().filter(|&&l| l == 2).count();
+    assert_eq!(
+        (w.level.light(10, 3), bright),
+        (2, 21),
+        "a full torch's patch"
+    );
+}
+
+/// party.md, Torches (T3): a wall torch never burns; taken, a 36-fuel torch loses 1 fuel per
+/// 92 ticks and goes out at fuel 1, 35 burn steps (3212–3228 ticks in the emulator) after
+/// the take. Its light follows the fuel ($16 at fuel 8–15).
+#[test]
+fn a_taken_torch_burns_out() {
+    let Some(mut w) = common::bare_wizard_on(0, 61.5, 1.5) else {
+        return;
+    };
+    let torch = by_id(&w, 11644);
+    for _ in 0..500 {
+        w.step();
+    }
+    assert_eq!(
+        w.level.objects[torch].charges, 36,
+        "on its wall it never burns"
+    );
+    assert!(w.order_take(0, torch));
+    let t0 = common::run_until(&mut w, 200, |w| w.slot(0, HAND) == Some(torch)).unwrap();
+    assert!(w.level.objects[torch].lit);
+    assert_eq!(
+        w.level.objects[torch].frame & !3,
+        8,
+        "the off-the-wall frames"
+    );
+    let mut at13 = None;
+    let out = common::run_until(&mut w, 4000, |w| {
+        let o = &w.level.objects[torch];
+        if o.charges == 13 && at13.is_none() {
+            at13 = o.glow.map(|g| g.intensity);
+        }
+        !o.lit
+    })
+    .unwrap();
+    // it burns from the tick of the take: out 35·92 ticks on, counting that tick
+    assert_eq!(out, 35 * 92 - 1, "taken at tick {t0}");
+    assert!((3212..=3228).contains(&out));
+    assert_eq!(at13, Some(0x16));
+    let o = &w.level.objects[torch];
+    assert_eq!((o.charges, o.frame), (1, 14));
+    w.rotate_ring(0, 0);
+    assert!(!w.toggle_torch(0), "a burnt-out torch can't be lit");
+}
+
+/// interaction.md, `tlock` (O8): a key of the lock's code is consumed and the lock is on for
+/// ever; a wrong key is refused and kept, and the right key used later still works. Locks
+/// are used from `$60` in front of their wall face.
+#[test]
+fn keys_open_locks() {
+    let Some(mut w) = common::bare_wizard_on(1, 41.5, 6.5) else {
+        return;
+    };
+    let lock = by_id(&w, 10052);
+    assert_eq!(w.level.objects[lock].code, 1);
+    let wrong = give(&mut w, 0, "tkey", HAND, json!({"key_code": 2}));
+    assert!(w.order_use(0, lock));
+    run_order(&mut w, 0, 200);
+    assert_eq!(
+        (w.party[0].body.x, w.party[0].body.y),
+        (at(42.5), at(6.5)),
+        "in front of the west-wall lock"
+    );
+    for _ in 0..3 {
+        w.step();
+    }
+    assert!(!w.level.objects[lock].on);
+    assert_eq!(w.slot(0, HAND), Some(wrong), "kept");
+    w.drop_slot(0, HAND);
+    let key = give(&mut w, 0, "tkey", HAND, json!({"key_code": 1}));
+    w.order_use(0, lock);
+    common::run_until(&mut w, 50, |w| w.level.objects[lock].on).expect("the lock opens");
+    assert!(w.level.objects[key].gone, "consumed");
+    assert_eq!(w.slot(0, HAND), None);
+    assert!(!w.won);
+}
+
+/// party.md, Winning: the code-14 key on the code-14 lock (level 13, lock 12419) ends the
+/// game.
+#[test]
+fn the_ending_lock() {
+    let Some(mut w) = common::bare_wizard_on(12, 40.5, 33.5) else {
+        return;
+    };
+    let lock = by_id(&w, 12419);
+    give(&mut w, 0, "tkey", HAND, json!({"key_code": 14}));
+    w.order_use(0, lock);
+    common::run_until(&mut w, 200, |w| w.won).expect("won");
+}
+
+/// interaction.md, `tslot` (O9): a slot counts coins per type by the coin's frame (0 gold, 1
+/// silver, 2 copper), each matching coin consumed, and is on when every counter is 0. Level
+/// 4's "BREAD - 2 COPPER" slot 10328 takes 3 copper (data as retail, D-G7 parked): two do
+/// nothing visible, the third shows the two rations 10334 and 10337. A coin the slot doesn't
+/// want is refused and kept.
+#[test]
+fn coins_per_type() {
+    let Some(mut w) = common::bare_wizard_on(3, 29.5, 13.5) else {
+        return;
+    };
+    let slot = by_id(&w, 10328);
+    assert_eq!(w.level.objects[slot].coins, [0, 0, 3]);
+    let gold = give(&mut w, 0, "tcoin", HAND, json!({"frame": 0}));
+    w.order_use(0, slot);
+    run_order(&mut w, 0, 200);
+    w.step();
+    w.step();
+    assert_eq!(w.slot(0, HAND), Some(gold), "gold refused");
+    w.drop_slot(0, HAND);
+    let food = [by_id(&w, 10334), by_id(&w, 10337)];
+    for n in 1..=3 {
+        let c = give(&mut w, 0, "tcoin", HAND, json!({"frame": 2}));
+        w.order_use(0, slot);
+        common::run_until(&mut w, 200, |w| w.level.objects[c].gone).expect("paid");
+        assert_eq!(w.level.objects[slot].coins, [0, 0, 3 - n]);
+        assert_eq!(w.level.objects[slot].on, n == 3);
+    }
+    assert!(food.iter().all(|&f| w.level.objects[f].hidden));
+    common::run_until(&mut w, 100, |w| {
+        food.iter().all(|&f| !w.level.objects[f].hidden)
+    })
+    .expect("the bread appears");
+}
+
+/// interaction.md, Altars (O10): one charge restores a worn sword to its maximum, then the
+/// altar is dark (frame 3) and ignores the next.
+#[test]
+fn an_altar_restores_once() {
+    let Some(mut w) = common::bare_wizard_on(2, 50.5, 38.5) else {
+        return;
+    };
+    let altar = by_id(&w, 10208);
+    assert_eq!(w.level.objects[altar].charges, 1);
+    let sword = give(&mut w, 0, "tsword", HAND, json!({"charges": 10, "max": 99}));
+    assert!(w.order_use(0, altar));
+    run_order(&mut w, 0, 200);
+    assert_eq!(
+        (w.party[0].body.x, w.party[0].body.y),
+        (at(51.125), at(38.5)),
+        "$C0 in front of the altar"
+    );
+    w.step();
+    w.step();
+    assert_eq!(w.level.objects[sword].charges, 99);
+    assert_eq!(w.level.objects[altar].charges, 0);
+    assert_eq!(w.level.objects[altar].frame & 3, 3);
+    w.drop_slot(0, HAND);
+    let second = give(&mut w, 0, "tsword", HAND, json!({"charges": 10, "max": 99}));
+    w.order_use(0, altar);
+    run_order(&mut w, 0, 200);
+    w.step();
+    w.step();
+    assert_eq!(w.level.objects[second].charges, 10);
+}
+
+/// combat.md, Resurrection (C12): bones used on an altar revive their member with HP 1 and
+/// the FORCE it had, standing where the bones are: in the cell of whoever carried them; the
+/// bones vanish and the altar's charge is spent.
+#[test]
+fn an_altar_revives_from_bones() {
+    let Some(mut w) = common::bare_wizard_on(2, 50.5, 38.5) else {
+        return;
+    };
+    let altar = by_id(&w, 10208);
+    let r = w.rules.rules();
+    let t = r.party.template("PRIEST").unwrap().clone();
+    let sheet = Sheet::from_template(r, &t, "PRIEST");
+    let (x, y) = (w.party[0].body.x, w.party[0].body.y);
+    w.party
+        .push(Member::mortal(sheet, 2, x + 0x100, y, (0x40, 0x40)));
+    w.party[1].sheet.force = 40;
+    w.party[1].sheet.hp = 0;
+    common::run_until(&mut w, 30, |w| w.party[1].life == ll_sim::sheet::Life::Dead).unwrap();
+    let bones = w
+        .level
+        .objects
+        .iter()
+        .position(|o| o.bones_of == Some(1) && !o.gone)
+        .unwrap();
+    w.order_take(0, bones);
+    run_order(&mut w, 0, 200);
+    assert_eq!(w.slot(0, HAND), Some(bones));
+    w.order_use(0, altar);
+    common::run_until(&mut w, 200, |w| w.party[1].alive()).expect("revived");
+    let (m, c) = (&w.party[1], &w.party[0]);
+    assert_eq!((m.sheet.hp, m.sheet.force), (1, 40));
+    assert_eq!(
+        (m.body.x >> 8, m.body.y >> 8),
+        (c.body.x >> 8, c.body.y >> 8)
+    );
+    assert!(w.level.objects[bones].gone);
+    assert_eq!(w.slot(0, HAND), None);
+    assert_eq!(w.level.objects[altar].charges, 0);
+}
+
+/// interaction.md, Fountains: examining one fills the member's water; an empty flask used on
+/// it becomes a water flask.
+#[test]
+fn fountains() {
+    let Some(mut w) = common::bare_wizard_on(1, 3.5, 20.5) else {
+        return;
+    };
+    let f = by_id(&w, 10044);
+    w.party[0].sheet.water = 10;
+    assert!(w.order_examine(0, f));
+    run_order(&mut w, 0, 200);
+    assert_eq!(w.party[0].sheet.water, 70);
+    let flask = give(
+        &mut w,
+        0,
+        "tflask",
+        HAND,
+        json!({"frame": 0, "charges": 50}),
+    );
+    assert!(w.order_use(0, f));
+    run_order(&mut w, 0, 200);
+    w.step();
+    w.step();
+    assert_eq!(w.level.objects[flask].frame, 1);
+}
+
+/// movement.md, Throw (O1, strength 20): a ration thrown 2.9 cells east flies
+/// `octlen(d) >> 6` = 11 ticks plus the landing at 0x40 a tick. Crossing teleporter 10737 it
+/// is caught, sent to (2.5, 11.5), reappears after the transit and flies on with what was
+/// left of its flight, landing at x 3.25.
+#[test]
+fn a_thrown_ration_through_a_teleporter() {
+    let Some(mut w) = common::bare_wizard_on(5, 16.0, 11.5) else {
+        return;
+    };
+    w.party[0].body.x = at(16.0);
+    w.party[0].body.y = at(11.5);
+    let r = give(&mut w, 0, "tfood", HAND, json!({"charges": 50}));
+    assert!(w.order_throw(0, (18.9 * 256.0) as i32, at(11.5)));
+    assert_eq!(w.slot(0, HAND), None);
+    let t = w.level.objects[r].thrown.unwrap();
+    assert_eq!((t.vx, t.vy, t.ticks), (64, 0, 11));
+    assert_eq!(w.party[0].body.facing, 2);
+    let caught = common::run_until(&mut w, 20, |w| w.level.objects[r].frozen).unwrap();
+    assert_eq!((caught, obj(&w, r).0), (9, at(18.25)));
+    w.step();
+    assert_eq!(obj(&w, r), (at(2.5), at(11.5)), "sent at once");
+    common::run_until(&mut w, 60, |w| w.level.objects[r].thrown.is_none()).unwrap();
+    assert_eq!(obj(&w, r), (at(3.25), at(11.5)));
+    assert!(!w.level.objects[r].carried && !w.level.objects[r].invisible);
+}
+
+/// movement.md, A party member in the throw line (R1_movement_2): a member 0x80–0xBF ahead
+/// blocks the first step and takes the throw's damage, 1 for an item under 1 kg; the item
+/// falls at the thrower's feet.
+#[test]
+fn a_throw_hits_a_member_in_the_line() {
+    let Some(mut w) = common::wizard_in(ROOM, 5.5, 3.5) else {
+        return;
+    };
+    let sheet = Sheet::wizard(w.rules.rules());
+    w.party.push(Member::mortal(
+        sheet,
+        0,
+        at(5.5) + 0xA0,
+        at(3.5),
+        (0x40, 0x40),
+    ));
+    let r = give(&mut w, 0, "tfood", HAND, json!({"charges": 50}));
+    w.order_throw(0, at(12.5), at(3.5));
+    common::run_until(&mut w, 40, |w| w.level.objects[r].thrown.is_none()).unwrap();
+    assert_eq!(w.party[1].damage_taken, 1);
+    assert_eq!(obj(&w, r), (at(5.5), at(3.5)));
+}
+
+/// movement.md, Throw (O2): a thrown item flies over a pit (here level 2's 10085) and lands
+/// beyond it; a strength-20 member throws a ration at most 15 + 1 ticks.
+#[test]
+fn a_thrown_item_flies_over_a_pit() {
+    let Some(mut w) = common::bare_wizard_on(1, 48.5, 41.5) else {
+        return;
+    };
+    let pit = by_id(&w, 10085);
+    let (px, py) = obj(&w, pit);
+    w.party[0].body.x = px - 0x200;
+    w.party[0].body.y = py;
+    let r = give(&mut w, 0, "tfood", HAND, json!({"charges": 50}));
+    w.order_throw(0, px + 0x800, py);
+    assert_eq!(w.level.objects[r].thrown.unwrap().ticks, 15);
+    common::run_until(&mut w, 40, |w| w.level.objects[r].thrown.is_none()).unwrap();
+    for _ in 0..5 {
+        w.step();
+    }
+    let o = &w.level.objects[r];
+    assert!(!o.gone, "not taken by the pit");
+    assert!(o.x > px + 0x100, "beyond it: {:#x}", o.x - px);
+}
+
+/// interaction.md, `tfswitch` (O15): an item taken off a plate by a member who doesn't
+/// touch it leaves the plate pressed (it rescans only after a touch; D-O8 open). The taker
+/// stops on the item's position floored to 1/8 cell, exactly 0x80 from the plate's centre.
+#[test]
+fn a_plate_stays_pressed_when_an_item_is_lifted_off() {
+    let Some(mut w) = common::wizard_in(ROOM, 11.5, 3.5) else {
+        return;
+    };
+    let plate = w.place(
+        "tfswitch",
+        at(16.5),
+        at(3.5),
+        json!({"weight_min": 2, "weight_max": 2}),
+    );
+    let ration = w.place("tfood", at(16.5) - 0x7D, at(3.5), json!({"charges": 50}));
+    w.step();
+    assert!(w.level.objects[plate].on, "the ration presses it");
+    w.order_take(0, ration);
+    run_order(&mut w, 0, 200);
+    assert_eq!(w.party[0].body.x, at(16.0));
+    assert_eq!(w.slot(0, HAND), Some(ration));
+    for _ in 0..20 {
+        w.step();
+    }
+    assert!(w.level.objects[plate].on, "still pressed");
+}
+
+/// interaction.md, Level 8 "STAND THE SACRIFICE HERE" (O7): plates weigh a member ×4 (360)
+/// plus what it carries; one coin is too much for a plate that wants exactly 360.
+#[test]
+fn plates_weigh_carried_items() {
+    let Some(mut w) = common::wizard_in(ROOM, 5.5, 3.5) else {
+        return;
+    };
+    let plate = w.place(
+        "tfswitch",
+        at(8.5),
+        at(3.5),
+        json!({"weight_min": 360, "weight_max": 360}),
+    );
+    w.order_walk(0, at(8.5), at(3.5));
+    run_order(&mut w, 0, 100);
+    w.step();
+    assert!(w.level.objects[plate].on, "an empty-handed member: 360");
+    w.order_walk(0, at(5.5), at(3.5));
+    run_order(&mut w, 0, 100);
+    give(&mut w, 0, "tcoin", HAND, json!({"frame": 1}));
+    w.order_walk(0, at(8.5), at(3.5));
+    run_order(&mut w, 0, 100);
+    w.step();
+    assert!(!w.level.objects[plate].on, "carrying a coin: 361");
+}
+
+/// party.md, Levels: a member's items, and what their containers hold, go with it to
+/// another level, still carried.
+#[test]
+fn items_go_with_their_member() {
+    let Some(mut w) = common::kitted_wizard_in(ROOM, 3.5, 3.5) else {
+        return;
+    };
+    let chest = give(&mut w, 0, "tchest", 5, json!(null));
+    let coin = w.place("tcoin", at(3.5), at(3.5), json!({"carried": true}));
+    w.level.objects[chest].contents.push(coin);
+    let before = w.party[0].slots.iter().flatten().count();
+    w.move_member_to(0, 1, at(10.5), at(10.5));
+    assert_eq!(w.level.index, 1);
+    assert_eq!(w.party[0].slots.iter().flatten().count(), before);
+    let chest = w.slot(0, 5).unwrap();
+    let inside = w.contents(chest)[0];
+    let o = &w.level.objects[inside];
+    assert!(o.carried && !o.gone && o.type_name == "tcoin");
+    assert_eq!((o.x, o.y), (w.party[0].body.x, w.party[0].body.y));
+    assert!(w.stored[&0].objects[coin].gone, "left behind as gone");
+}
+
+/// A teleport during an action drops it: the take was aimed at an object where the member
+/// was, and must not fire wherever it lands (review of the item stage; retail clears the
+/// command queue at a level change, party.md, Level entry).
+#[test]
+fn a_teleport_drops_the_action_under_way() {
+    let Some(mut w) = common::wizard_in(ROOM, 3.5, 3.5) else {
+        return;
+    };
+    let coin = w.place("tcoin", at(5.5), at(3.5), json!({}));
+    w.order_take(0, coin);
+    common::run_until(&mut w, 100, |w| w.party[0].acting.is_some()).unwrap();
+    w.move_member_to(0, w.level.index, at(9.5), at(5.5));
+    for _ in 0..30 {
+        w.step();
+    }
+    assert_eq!(w.slot(0, HAND), None, "nothing taken from afar");
+    assert!(!w.level.objects[coin].carried);
+}
+
+/// D-C5: the newest order wins. A walk given while a take waits behind an action replaces
+/// it; the waiting take must not come back when the action ends.
+#[test]
+fn a_walk_replaces_a_waiting_order() {
+    let Some(mut w) = common::wizard_in(ROOM, 3.5, 3.5) else {
+        return;
+    };
+    let a = w.place("tcoin", at(5.5), at(3.5), json!({}));
+    let b = w.place("tcoin", at(5.5), at(1.5), json!({}));
+    w.order_take(0, a);
+    common::run_until(&mut w, 100, |w| w.party[0].acting.is_some()).unwrap();
+    assert!(w.order_take(0, b), "waits behind the take under way");
+    w.order_walk(0, at(8.5), at(5.5));
+    run_order(&mut w, 0, 300);
+    assert!(!w.level.objects[b].carried, "the waiting take was replaced");
+    let p = &w.party[0].body;
+    assert_eq!((p.x, p.y), (at(8.5), at(5.5)), "the walk went through");
+}
+
+/// objects.md, Inventory icons: the bake's rules pick retail's icons (checked against the
+/// emulator, `tools/retail_cases/ICONS.py`): a scroll by its spell, blank when spent or
+/// beyond its holder's magic level; a torch lit, burnt out or unlit; a key by frame & 7; a
+/// chest open only in the shown member's hand.
+#[test]
+fn inventory_icons() {
+    let Some(mut w) = common::wizard_in(ROOM, 3.5, 3.5) else {
+        return;
+    };
+    let mut slot = 5;
+    let mut item = |w: &mut World, t: &str, p: serde_json::Value| {
+        slot += 1;
+        give(w, 0, t, slot, p)
+    };
+    let fireball = item(
+        &mut w,
+        "tscroll",
+        json!({"charges": 50, "max": 50, "spell": 0}),
+    );
+    let freeze = item(
+        &mut w,
+        "tscroll",
+        json!({"charges": 50, "max": 50, "spell": 4}),
+    );
+    let spent = item(
+        &mut w,
+        "tscroll",
+        json!({"charges": 1, "max": 50, "spell": 1}),
+    );
+    let key = item(&mut w, "tkey", json!({"key_code": 3}));
+    let torch = item(&mut w, "ttorch", json!({"fuel": 1, "max_fuel": 36}));
+    w.level.objects[key].frame = 15;
+    w.party[0].sheet.magic_level = 2;
+    let icon = |w: &World, i| w.item_icon(i, None);
+    assert_eq!(icon(&w, fireball), Some(3));
+    assert_eq!(icon(&w, freeze), Some(0));
+    assert_eq!(icon(&w, spent), Some(0));
+    assert_eq!(icon(&w, key), Some(7));
+    assert_eq!(icon(&w, torch), Some(1));
+    w.level.objects[torch].lit = true;
+    assert_eq!(icon(&w, torch), Some(0));
+    w.party[0].sheet.magic_level = 4;
+    assert_eq!(icon(&w, freeze), Some(2));
+    // a chest shows open in the hand of the member whose inventory is shown
+    w.party[0].slots[HAND] = None;
+    let chest = give(&mut w, 0, "tchest", HAND, json!(null));
+    assert_eq!(w.item_icon(chest, None), Some(0));
+    assert_eq!(w.item_icon(chest, Some(0)), Some(1));
+    // types without icons have none
+    let lever = w.place("tlever", at(5.0), at(5.0), json!(null));
+    assert_eq!(w.item_icon(lever, Some(0)), None);
+}
+
+/// Taking from the floor plays the item script 9 (`party_arrive_action` `$104BE`): facing
+/// south, then the reach frames 5–7 in image set 7, the item taken at its event 1, 10
+/// ticks after arriving.
+#[test]
+fn taking_plays_the_pickup_script() {
+    let Some(mut w) = common::kitted_wizard_in(ROOM, 3.5, 3.5) else {
+        return;
+    };
+    let ration = w.place("tfood", at(6.5), at(3.5), json!({"charges": 50}));
+    assert!(w.order_take(0, ration));
+    common::run_until(&mut w, 100, |w| w.party[0].acting.is_some()).unwrap();
+    let mut seen = Vec::new();
+    for _ in 0..12 {
+        w.step();
+        let b = &w.party[0].body;
+        seen.push((b.facing, b.frame));
+    }
+    assert!(
+        seen.iter().any(|&(f, fr)| f == 7 && (5..=7).contains(&fr)),
+        "the reach frames: {seen:?}"
+    );
+    assert!(w.level.objects[ration].carried);
+}

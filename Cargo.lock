@@ -1077,6 +1077,7 @@ dependencies = [
  "ll-input",
  "ll-render",
  "ll-sim",
+ "serde_json",
 ]
 
 [[package]]
@@ -1135,8 +1136,10 @@ dependencies = [
 name = "ll-input"
 version = "0.1.0"
 dependencies = [
+ "ll-import",
  "ll-render",
  "ll-sim",
+ "serde_json",
 ]
 
 [[package]]

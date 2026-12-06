@@ -18,6 +18,23 @@ max_water = 70           # party.md: a water flask or fountain sets 70
 max_force = 70           # balance.md "Damage taken by a member": max 70
 carry_base_kg = 30       # balance.md "Survival": capacity = strength + 30 kg
 overload_speed_div = 2   # balance.md "Survival": over capacity, walking is half speed
+bones_weight_mul = 4     # party.md "Inventory": bones weigh x4 in encumbrance and on plates
+weight_units_per_kg = 4  # party.md "Inventory": weights are in 1/4 kg
+body_weight = 90         # movement.md: tplayer +0x26 = 90 (22.5 kg), x4 on floor plates
+plate_weight_mul = 4
+# interaction.md "Arrival and the action": event 1 of the item scripts, in ticks after
+# arrival: 7 for a wall object (scripts 7/8), 10 on the floor (scripts 9/$A)
+action_ticks_wall = 7
+action_ticks_floor = 10
+# combat.md "Death and resurrection": HP 0 to the death event took 9-10 ticks (S3); the
+# revival script 5 plays 8 ticks
+death_ticks = 10
+revive_ticks = 8
+# combat.md "The death event": the inventory is laid out in the member's cell at x low
+# bytes 0x60..0xC0 and y low bytes 0x40..0xA0, row by row
+death_layout_x = [0x60, 0xC0]
+death_layout_y = [0x40, 0xA0]
+death_layout_step = 0x20
 
 [party.creation]
 # balance.md "Character creation": four sliders summing to 125-175
@@ -52,6 +69,31 @@ combat_level = 1
 magic_level = 2
 strength = 12
 hp = 18
+
+# The wizard (design.md "Wizard mode"): one fixed character with special powers. Its sheet
+# starts from a quickstart template: the WARRIOR, the strongest fighter (combat level 2,
+# strength 20 so 50 kg capacity, 20 HP), as the wizard is to fight, carry and wear things.
+[wizard]
+template = "WARRIOR"
+name = "WIZARD"
+# Its kit (slot 0 the hand, 1-15 the pack, 16 the armour slot): a full sword in hand, the
+# commonest shield (frame 0: armour 10) worn, a spare unlit 36-fuel torch and a ration.
+# Types the bake lacks are skipped.
+[[wizard.kit]]
+type = "tsword"
+slot = 0
+charges = 99
+[[wizard.kit]]
+type = "shield"
+slot = 16
+[[wizard.kit]]
+type = "ttorch"
+slot = 1
+charges = 36
+[[wizard.kit]]
+type = "tfood"
+slot = 2
+charges = 50
 
 # ---------------------------------------------------------------------------------------------
 [experience]
@@ -139,8 +181,9 @@ damage = [4, 8, 12, 16, 16, 20, 20, 20, 24, 24, 24, 24, 28, 28, 28, 28]
 # Charges per shot by a random draw (k in {2,2,3,4}, cost k - 1), clamped to leave 1 charge.
 cost_draw = [1, 1, 2, 3]
 min_charges = 1             # the bow never fires at 1 charge
-first_shot_ticks = 7
-shot_ticks = 25
+first_shot_ticks = 7        # the first arrow 7 ticks after the order (C10, R4_party_2)
+shot_ticks = 25             # then one every 25
+arrow_speed = 64            # combat.md "The arrow": 0x40 a tick toward the target
 # The arrow's armour table tmissile+$126 by defence / 10: 11 entries, 0..10. Retail reads on
 # past the end (index 11 is a 0, then pixel data); no retail defence gets there (party armour
 # <= 50, monsters <= 99). Clamped to index 10, so more defence never cuts less (D-T3).
@@ -151,6 +194,22 @@ armour = [0, 0, 1, 1, 2, 3, 4, 5, 5, 6, 7]
 damage = [1, 4]
 light_damage = 1
 light_under_kg = 1.0
+# movement.md "Thrown and dropped items" (cmd_throw $135BA, thrown_items_tick $D96A)
+speed = 64                  # 0x40 toward the target
+# Flight ticks: octlen(d) >> 6 (octlen = max + min/4), capped at
+# max(min_ticks, range[strength] - (weight / 4 - free_kg)). range is $13695 by strength 0-99,
+# read from the Amiga program. R[0] reads a variable in retail; it holds R[1] here (D-T6).
+min_ticks = 6
+free_kg = 4
+range = [
+   8,  8,  8,  8,  8,  8,  8,  9,  9,  9,  9,  9,  9, 10, 10, 10, 10, 10, 10, 11,
+  11, 11, 11, 11, 11, 12, 12, 12, 12, 12, 13, 13, 13, 13, 13, 13, 14, 14, 14, 14,
+  14, 14, 15, 15, 15, 15, 15, 15, 16, 16, 16, 16, 16, 17, 17, 17, 17, 17, 17, 18,
+  18, 18, 18, 18, 18, 19, 19, 19, 19, 19, 19, 20, 20, 20, 20, 20, 21, 21, 21, 21,
+  21, 21, 22, 22, 22, 22, 22, 22, 23, 23, 23, 23, 23, 23, 24, 24, 24, 24, 24, 25,
+]
+height = [0, 3, 6, 9, 12, 15, 17, 18]   # $DAA8: height by remaining flight ticks (18 beyond)
+hit_ticks = 8               # a hit or a wall stops it: velocity 0, flight time capped at 8
 
 [falls]
 pit_damage = [5, 20]        # combat.md "Damage sources": rand_range(5, 20), ignores armour
@@ -180,6 +239,8 @@ ration = 50                 # a ration's +0x1E (most food)
 
 [potions]
 # balance.md "Potions", party.md flask frames (all placed flasks have power 50)
+# What a flask's frame holds (party.md "Eating and drinking"): frame 0 is an empty flask
+frames = ["empty", "water", "force", "strength", "armour", "heal"]
 water = 70                  # sets water to 70
 force_mul = 1               # FORCE + power (cap max FORCE)
 heal_mul = 1                # HP + power (cap max HP)
@@ -195,6 +256,12 @@ burn_ticks = 92             # 1 fuel per 92 ticks while carried or loose; never 
 # its own cell only, 3-7 $0E, 8-15 $16, 16-19 $20, >= 20 $24.
 intensity = [[0, 0], [3, 14], [8, 22], [16, 32], [20, 36]]
 lit_min_fuel = 2            # at fuel 1 the torch goes out and can't be relit
+fade_per_tick = 16          # lighting raises the light by 16 a tick, putting out lowers it (P2)
+
+[items]
+# party.md "Winning": using the code-14 key on the code-14 lock (level 13) plays the ending
+ending_key_code = 14
+container_slots = 6         # interaction.md "Containers": a chest's or book's six slots
 
 # ---------------------------------------------------------------------------------------------
 [magic]

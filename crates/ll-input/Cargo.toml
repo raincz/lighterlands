@@ -8,3 +8,7 @@ description = "Lighterlands input to commands: cursor pickers and camera control
 [dependencies]
 ll-sim = { path = "../ll-sim" }
 ll-render = { path = "../ll-render" }
+
+[dev-dependencies]
+ll-import = { path = "../ll-import" }
+serde_json.workspace = true

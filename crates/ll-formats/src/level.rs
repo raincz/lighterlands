@@ -176,6 +176,12 @@ pub enum Params {
         charges: u8,
         max: u8,
     },
+    /// Scroll (16): an item whose `+0x29` is its spell (magic.md, The spells).
+    Scroll {
+        charges: u8,
+        max: u8,
+        spell: u8,
+    },
     /// Altar (41): remaining uses (+0x12).
     Altar {
         uses: u16,
@@ -269,6 +275,7 @@ pub enum ParamKind {
     Coins,
     Torch,
     Item,
+    Scroll,
     Altar,
     Monster,
 }
@@ -282,7 +289,8 @@ pub fn shadowlands_layout(kind: u16) -> RecordLayout {
         4 | 9 => KeyCode,
         21 => Coins,
         1 => Torch,
-        11 | 15 | 16 | 22 | 27 | 29 | 30 | 40 | 49 | 50 | 51 | 53 | 54 | 55 => Item,
+        16 => Scroll,
+        11 | 15 | 22 | 27 | 29 | 30 | 40 | 49 | 50 | 51 | 53 | 54 | 55 => Item,
         41 => Altar,
         31..=37 | 56..=61 => Monster,
         _ => None,
@@ -353,6 +361,11 @@ pub fn object_record_as(
         ParamKind::Item => Params::Item {
             charges: r[0x1e],
             max: r[0x1f],
+        },
+        ParamKind::Scroll => Params::Scroll {
+            charges: r[0x1e],
+            max: r[0x1f],
+            spell: r[0x29],
         },
         ParamKind::Altar => Params::Altar { uses: w(0x12) },
         ParamKind::Monster => Params::Monster(MonsterParams {

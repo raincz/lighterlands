@@ -73,8 +73,8 @@ pub fn type_info(kind: u16, class: u16) -> TypeInfo {
             ..prop("upright")
         },
         _ if class & CLASS_WALL != 0 => prop("wall"),
-        // chests and books hold other objects, as in Shadowlands
-        2 | 15 => TypeInfo {
+        // chests and books hold other objects, and a scroll holds its spell, as in Shadowlands
+        2 | 15 | 16 => TypeInfo {
             record: level::shadowlands_layout(kind),
             ..prop("upright")
         },
@@ -162,12 +162,27 @@ pub fn load(s: &Sources) -> Result<Pieces> {
         beyond: Beyond::LevelFloorTile,
         // a new game starts in the tutorial corridor, file 12 (shadoworlds-mechanics.md)
         behaviour,
+        // the first 62 type slots follow Shadowlands' table (same names and class flags);
+        // the new carryables (barrels, batteries, stocks…) are plain items until mapped
+        item_kind: |k| {
+            if k < 62 {
+                super::shadowlands::item_kind(k)
+            } else {
+                None
+            }
+        },
         start_level: 11,
         // `$CEEA`: level word +0x24 != 0 and level index != 4 (shadoworlds-mechanics.md, Day
         // and night)
         daylight: |index, palette| palette != 0 && index != 4,
         // its own AI generator's attacks aren't decoded yet (deviations.md D-W3)
         fireball: None,
+        // the first 62 type slots follow Shadowlands' table, so type 28 is its `tmissile`
+        // too (unchecked: whether a Shadoworlds bow shoots it isn't traced)
+        arrow: Some(28),
+        // the inventory screen's palette (`$1056A`: palettes `$46FF0` + 4 × 32)
+        inventory_palette: 4,
+        spell_icons: &super::SPELL_ICONS,
         provenance,
     })
 }

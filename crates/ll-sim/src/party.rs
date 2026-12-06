@@ -1,23 +1,39 @@
 //! Party members: for now the wizard, one fixed character with special powers that drives
 //! the world while it is built (design.md, Wizard mode). Walking follows retail
-//! (movement.md, Party members: `$1028E`, step `$10B4C`, check `$98F4`).
+//! (movement.md, Party members: `$1028E`, step `$10B4C`, check `$98F4`); the character
+//! sheet and its life are in `sheet.rs`, items and orders on objects in `items.rs`.
 
 use crate::CELL;
 use crate::behaviour::Behaviour;
 use crate::collision::{self, Blocker, Mover};
+use crate::items::{Act, Order, SLOTS};
+use crate::sheet::{Life, Sheet};
 use crate::world::{Object, World};
 
 /// What the wizard can do that a party member can't.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Powers {
+    /// Never dies: hits still come off HP, which may go below 0 (`Sheet::hp`), and are
+    /// counted in `Member::damage_taken`.
     pub invulnerable: bool,
+    /// FORCE is refilled after every tick's damage, so it always soaks its share.
     pub infinite_force: bool,
+    /// Its own light, a full torch's (`WIZARD_LIGHT`, in `body.glow` while `body.lit`), on
+    /// top of any lit torch it carries; a party member's light comes only from its torches.
+    pub light: bool,
 }
 
 impl Powers {
     pub const WIZARD: Powers = Powers {
         invulnerable: true,
         infinite_force: true,
+        light: true,
+    };
+    /// An ordinary member's.
+    pub const NONE: Powers = Powers {
+        invulnerable: false,
+        infinite_force: false,
+        light: false,
     };
 }
 
@@ -36,17 +52,43 @@ pub struct Member {
     /// movement). Takes precedence over `target`.
     pub heading: Option<u8>,
     pub powers: Powers,
-    /// Damage taken in all, never reset: the pending damage of every hit before FORCE soaks
-    /// its share (`World::damage_member`), so an invulnerable member keeps count of what
-    /// would have hurt it.
+    /// Damage taken in all, never reset: every hit as it lands, before FORCE soaks its
+    /// share (`World::damage_member`). So it measures what the world dealt, the same for a
+    /// mortal and an invulnerable member; what got through shows in HP and FORCE.
     pub damage_taken: u64,
+    /// Damage of this tick waiting to be applied through FORCE (ctrl `+0x44`).
+    pub pending: i32,
     /// Distance per step on each axis the facing points along, in position units (retail
     /// 0x20: 1/8 cell per tick; the wizard can change it).
     pub step: i32,
     /// Falling through a pit (script `$10`): where it lands and the fall's ticks so far.
     pub fall: Option<Fall>,
-    /// Armour (record `+0x22`): lowers monster to-hit 1:1 and cuts melee damage by band.
-    pub armour: i32,
+    /// The character sheet.
+    pub sheet: Sheet,
+    /// Alive, dying, dead (bones) or reviving.
+    pub life: Life,
+    /// Asleep (record `+0x07` bit 5): the metabolism runs fast; damage through FORCE or an
+    /// order wakes it.
+    pub asleep: bool,
+    /// Carrying more than its capacity (record `+0x07` bit 6): half step.
+    pub overloaded: bool,
+    /// Inventory (ctrl `+0x08..+0x28`): indices into its level's objects. Slot 0 the hand,
+    /// 1–15 the pack (0–15 a ring), 16 the armour slot (`crate::items`).
+    pub slots: [Option<usize>; SLOTS],
+    /// The order it is walking to carry out (take, put, operate, use, examine).
+    pub order: Option<Order>,
+    /// The action under way: its event comes when the count runs out.
+    pub acting: Option<(Act, u32)>,
+    /// An order given while it was busy, carried out when it is free (D-C5).
+    pub next: Option<Order>,
+    /// The attack under way (`crate::attack`).
+    pub attack: Option<crate::attack::Attack>,
+    /// Damage it dealt in all with its blows, never reset (ctrl `+0x46` accumulated).
+    pub damage_dealt: u64,
+    /// Its melee blows so far, those that hit, and its bow shots.
+    pub blows: u32,
+    pub hits: u32,
+    pub shots: u32,
 }
 
 /// A fall in progress (movement.md, Landing).
@@ -106,8 +148,9 @@ pub fn snap(v: i32) -> i32 {
 }
 
 impl Member {
-    /// The wizard, standing at (x, y) on `level`, facing south.
-    pub fn wizard(level: usize, x: i32, y: i32, extent: (i32, i32)) -> Member {
+    /// The wizard with sheet `sheet`, standing at (x, y) on `level`, facing south, with
+    /// nothing in its hands (`World::spawn_wizard` gives it its kit).
+    pub fn wizard(sheet: Sheet, level: usize, x: i32, y: i32, extent: (i32, i32)) -> Member {
         let body = Object {
             beh: Behaviour {
                 creature: true,
@@ -137,24 +180,70 @@ impl Member {
             heading: None,
             powers: Powers::WIZARD,
             damage_taken: 0,
+            pending: 0,
             step: RETAIL_STEP,
             fall: None,
-            armour: 0,
+            sheet,
+            life: Life::Alive,
+            asleep: false,
+            overloaded: false,
+            slots: [None; SLOTS],
+            order: None,
+            acting: None,
+            next: None,
+            attack: None,
+            damage_dealt: 0,
+            blows: 0,
+            hits: 0,
+            shots: 0,
         }
     }
-}
 
-impl Member {
-    /// Alive (HP ≠ 0, the AI's test): always, until members have hit points.
+    /// An ordinary member: mortal, no FORCE refill, no light of its own.
+    pub fn mortal(sheet: Sheet, level: usize, x: i32, y: i32, extent: (i32, i32)) -> Member {
+        let mut m = Member::wizard(sheet, level, x, y, extent);
+        m.powers = Powers::NONE;
+        m.body.lit = false;
+        m.body.glow = None;
+        m
+    }
+
+    /// Alive in the AI's sense (HP ≠ 0, `$1543E`): not dying, dead or at HP 0. An
+    /// invulnerable member counts as alive at any HP.
     pub fn alive(&self) -> bool {
-        true
+        matches!(self.life, Life::Alive | Life::Reviving(_))
+            && (self.sheet.hp > 0 || self.powers.invulnerable)
+    }
+
+    /// Busy with something that holds its orders: acting, swinging, falling, dying,
+    /// reviving.
+    pub fn busy(&self) -> bool {
+        self.acting.is_some()
+            || self.attack.is_some_and(|a| a.swing.is_some())
+            || self.fall.is_some()
+            || self.life != Life::Alive
     }
 }
 
 impl World {
-    /// Put the wizard at (x, y) on `level` (entering it), replacing any party.
+    /// Put the wizard at (x, y) on `level` (entering it), replacing any party: its sheet
+    /// from the rules' wizard template, its kit (`Rules::wizard`) in its slots.
     pub fn spawn_wizard(&mut self, level: usize, x: i32, y: i32) {
         self.enter_level(level);
+        self.party = vec![self.new_wizard(level, x, y)];
+        for k in self.rules.rules().wizard.kit.clone() {
+            let mut params = serde_json::json!({"frame": k.frame});
+            if let Some(c) = k.charges {
+                params["charges"] = c.into();
+                params["max"] = c.into();
+            }
+            self.give_new_item(0, &k.type_name, k.slot, params);
+        }
+        self.carry_sync();
+    }
+
+    /// The wizard as a member (no kit), at (x, y) on `level`.
+    pub fn new_wizard(&self, level: usize, x: i32, y: i32) -> Member {
         let extent = self
             .data
             .sprites
@@ -162,34 +251,66 @@ impl World {
             .and_then(|s| s.as_ref())
             .and_then(|s| s.extent)
             .map_or((0x40, 0x40), |[ex, ey]| (ex as i32, ey as i32));
-        self.party = vec![Member::wizard(level, x, y, extent)];
+        let mut m = Member::wizard(Sheet::wizard(self.rules.rules()), level, x, y, extent);
+        m.body.weight = self.rules.rules().party.body_weight.clamp(0, 255) as u8;
+        m
     }
 
     /// Order member `m` to walk to (x, y); it goes in a straight line and stops at the first
-    /// obstacle, as in retail (pathfinding comes later: design.md, Controls).
+    /// obstacle, as in retail (pathfinding comes later: design.md, Controls). It ends an
+    /// attack (D-C6), after the swing under way.
     pub fn order_walk(&mut self, m: usize, x: i32, y: i32) {
+        self.end_attack_for_walk(m);
         if let Some(mb) = self.party.get_mut(m) {
             mb.target = Some((snap(x), snap(y)));
             mb.heading = None;
+            mb.order = None;
+            mb.next = None;
+            mb.asleep = false;
         }
     }
 
     /// Walk member `m` in direction `dir` (0 north, clockwise) until told otherwise; None
     /// stops it. Keyboard walking: it turns toward the direction first, as any walk does.
     pub fn order_heading(&mut self, m: usize, dir: Option<u8>) {
+        if dir.is_some() {
+            self.end_attack_for_walk(m);
+        }
         if let Some(mb) = self.party.get_mut(m) {
             mb.heading = dir;
             if dir.is_some() {
                 mb.target = None;
+                mb.order = None;
+                mb.next = None;
+                mb.asleep = false;
             }
         }
     }
 
-    /// Stop member `m` where it is.
+    /// Stop member `m` where it is (an attack after the swing under way).
     pub fn order_stop(&mut self, m: usize) {
+        self.end_attack_for_walk(m);
         if let Some(mb) = self.party.get_mut(m) {
             mb.target = None;
             mb.heading = None;
+            mb.order = None;
+            mb.next = None;
+        }
+    }
+
+    /// Put member `m` to sleep, or wake it (the inventory's eye button, `$E250`): asleep its
+    /// metabolism runs fast and it takes no orders until woken.
+    pub fn set_asleep(&mut self, m: usize, asleep: bool) {
+        if let Some(mb) = self.party.get_mut(m)
+            && (!asleep || mb.alive())
+        {
+            mb.asleep = asleep;
+            if asleep {
+                mb.target = None;
+                mb.heading = None;
+                mb.order = None;
+                mb.attack = None;
+            }
         }
     }
 
@@ -213,8 +334,20 @@ impl World {
                 self.fall_tick(m);
                 continue;
             }
+            if !matches!(self.party[m].life, Life::Alive) || self.party[m].asleep {
+                continue;
+            }
+            if self.order_tick(m) {
+                continue;
+            }
+            if self.attack_tick(m) {
+                continue;
+            }
             self.walk_tick(m);
-            let scripts = self.scripts("tplayer").cloned();
+            self.order_arrival(m);
+            if self.party[m].acting.is_some() {
+                continue; // its item script started on arrival
+            }
             let mb = &mut self.party[m];
             let script = if mb.target.is_some() || mb.heading.is_some() {
                 1
@@ -222,13 +355,41 @@ impl World {
                 0
             };
             mb.body.anim.start(script);
-            if let Some(s) = &scripts {
-                let out = mb.body.anim.step(s, &mut self.rng);
-                if let Some(f) = out.frame {
-                    mb.body.frame = f as u16;
-                }
-            }
+            self.member_script_step(m);
         }
+    }
+
+    /// One step of member `m`'s animation script: its frame, and its facing ops (`83 f`,
+    /// `88`/`89`), which retail applies to the member's real facing. The swing and item
+    /// scripts show their frames in image set 7 and set the facing back at their end
+    /// (combat.md, Party animation scripts).
+    pub(crate) fn member_script_step(&mut self, m: usize) {
+        let Some(s) = self.scripts("tplayer").cloned() else {
+            return;
+        };
+        let mb = &mut self.party[m];
+        let out = mb.body.anim.step(&s, &mut self.rng);
+        if let Some(f) = out.frame {
+            mb.body.frame = f as u16;
+        }
+        if let Some(f) = out.facing {
+            mb.body.facing = f & 7;
+        }
+        mb.body.facing = (mb.body.facing as i8 + out.turn).rem_euclid(8) as u8;
+    }
+
+    /// Start member `m`'s script `script` at its directional entry: scripts with four
+    /// entries (`83 f 84 d` each) are entered at `+0x1D` = (facing & 6) · 2, the entry for
+    /// the quarter the member faces (`$10560`, `party_bow_reaim` `$1074A`).
+    pub(crate) fn start_member_script(&mut self, m: usize, script: u8, directional: bool) {
+        let mb = &mut self.party[m];
+        mb.body.anim.script = script;
+        mb.body.anim.pos = if directional {
+            (mb.body.facing & 6) as u16 * 2
+        } else {
+            0
+        };
+        mb.body.anim.wait = 0;
     }
 
     /// Member `m` starts falling through a pit (`tpit+$110-$142`): it stops, stands at the
@@ -264,15 +425,19 @@ impl World {
 
     /// Retail walking (`$1028E`): turn 45° toward the target or take one step, never both.
     fn walk_tick(&mut self, m: usize) {
+        let div = self.rules.rules().party.overload_speed_div.max(1);
         let mb = &mut self.party[m];
         let (x, y) = (mb.body.x, mb.body.y);
+        // overloaded, half the step (`$10CEE`)
+        let step = if mb.overloaded {
+            (mb.step / div).max(1)
+        } else {
+            mb.step
+        };
         let (dir, to) = if let Some(d) = mb.heading {
             // a held direction: a full step on each axis it points along
             let (sx, sy) = STEP[d as usize & 7];
-            (
-                d & 7,
-                (x + sx.signum() * mb.step, y + sy.signum() * mb.step),
-            )
+            (d & 7, (x + sx.signum() * step, y + sy.signum() * step))
         } else {
             let Some((tx, ty)) = mb.target else { return };
             let Some(dir) = direction(tx - x, ty - y) else {
@@ -282,7 +447,7 @@ impl World {
             // one step on each axis the facing points along, never past the target (a step
             // size other than retail's 0x20 doesn't divide the distance)
             let (sx, sy) = STEP[dir as usize];
-            let clamp = |s: i32, left: i32| s.signum() * mb.step.min(left.abs());
+            let clamp = |s: i32, left: i32| s.signum() * step.min(left.abs());
             (dir, (x + clamp(sx, tx - x), y + clamp(sy, ty - y)))
         };
         let facing = mb.body.facing & 7;
@@ -336,11 +501,20 @@ impl World {
     /// that level: the view follows at the end of the tick (`World::step`).
     pub(crate) fn place_member(&mut self, m: usize, level: usize, x: i32, y: i32) {
         let (sx, sy) = SPOT[m % 4];
+        let from = self.party[m].level;
+        self.carry_to_level(m, from, level);
         let mb = &mut self.party[m];
         mb.body.x = (x & !(CELL - 1)) | sx;
         mb.body.y = (y & !(CELL - 1)) | sy;
         mb.level = level;
         mb.target = None;
+        mb.attack = None;
+        // whatever it was doing or about to do points at objects where it was: dropped
+        // (retail clears the command queue at a level change, party.md, Level entry)
+        mb.order = None;
+        mb.next = None;
+        mb.acting = None;
+        self.sync_member_items(m);
     }
 
     /// The nearest lattice point to (x, y) on the current level where a member's box is free
@@ -381,11 +555,20 @@ impl World {
     /// Teleport member `m` to exactly (x, y) on `level` (snapped to the lattice), entering
     /// that level when it is another one. Wizard mode.
     pub fn move_member_to(&mut self, m: usize, level: usize, x: i32, y: i32) {
+        let from = self.party[m].level;
+        self.carry_to_level(m, from, level);
         let mb = &mut self.party[m];
         mb.body.x = snap(x);
         mb.body.y = snap(y);
         mb.level = level;
         mb.target = None;
+        mb.attack = None;
+        // whatever it was doing or about to do points at objects where it was: dropped
+        // (retail clears the command queue at a level change, party.md, Level entry)
+        mb.order = None;
+        mb.next = None;
+        mb.acting = None;
+        self.sync_member_items(m);
         self.enter_level(level);
     }
 

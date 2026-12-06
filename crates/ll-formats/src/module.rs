@@ -260,9 +260,19 @@ pub fn anim_scripts(d: &[u8]) -> Option<(Vec<u16>, Vec<u8>)> {
     if base == 0 || base >= d.len() {
         return None;
     }
-    let mut offs = Vec::new();
-    for i in 0..7 {
+    // The offset table runs up to the first script (offsets count from the table): 7
+    // entries for the monsters, 20 for the party's `tplayer` (combat.md, Party animation
+    // scripts). Unused entries are 0.
+    let mut offs: Vec<u16> = Vec::new();
+    let mut first = u16::MAX;
+    for i in 0..32 {
+        if 2 * i as u16 >= first {
+            break;
+        }
         let o = r.u16(base + 2 * i).ok()?;
+        if o != 0 {
+            first = first.min(o);
+        }
         offs.push(o);
     }
     // The block runs up to the next handler entry (tick/init) or the pixel data.
@@ -274,4 +284,277 @@ pub fn anim_scripts(d: &[u8]) -> Option<(Vec<u16>, Vec<u8>)> {
         }
     }
     Some((offs, d.get(base..end)?.to_vec()))
+}
+
+/// One inventory icon's size in the module: 16 rows of 4 plane words (the sprite pixel
+/// layout at 16 px wide, docs/objects.md "Inventory icons").
+pub const ICON_BYTES: usize = 128;
+/// An icon is 16×16 pixels.
+pub const ICON_SIZE: usize = 16;
+
+/// A condition an icon handler tests (docs/objects.md, Inventory icons).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IconWhen {
+    /// The record's lit bit (`+0x15` bit 6): torches.
+    Lit,
+    /// Spent: `+0x1E` is 1 (torches, scrolls).
+    Spent,
+    /// The holder's magic level (ctrl `+0x3B`) is below the spell's minimum (`api $C2`):
+    /// scrolls.
+    Unreadable,
+    /// The inventory screen is open and the item is in the hand of the member it shows
+    /// (Shadowlands), or of any member (`any`, Shadoworlds): chests and books show open.
+    Open { any: bool },
+}
+
+/// How an icon handler picks its icon (an index into `Icons::images`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IconPick {
+    Index(u8),
+    /// The record's frame (`+0x0A`), masked (`and`), or less `wrap` when at least `wrap`.
+    Frame {
+        mask: Option<u16>,
+        wrap: Option<u16>,
+    },
+    /// By the record's spell (`+0x29`) through the program's spell icon table (`api $C6`,
+    /// Shadowlands `$13E0C`); the table isn't in the module.
+    Spell,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IconCase {
+    /// None: the default, taken when no earlier case applies.
+    pub when: Option<IconWhen>,
+    pub pick: IconPick,
+}
+
+/// A type's inventory icons (module `+0x04`) and the rule its handler applies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Icons {
+    /// 16×16 palette indices each, colour 0 transparent (the blitter's mask is the OR of
+    /// the four planes, `$65CC`).
+    pub images: Vec<Vec<u8>>,
+    /// Tested in order; the last has no condition.
+    pub cases: Vec<IconCase>,
+    /// The handler tests something the rule can't say (Shadoworlds' `tsword`: its holder's
+    /// `+0x15` bit 4); `cases` gives its default icon.
+    pub unmodelled: bool,
+}
+
+/// `pat` at `at` in `d`, `None` bytes matching anything.
+fn sig_at(d: &[u8], at: usize, pat: &[Option<u8>]) -> bool {
+    d.get(at..at + pat.len())
+        .is_some_and(|s| s.iter().zip(pat).all(|(b, p)| p.is_none_or(|p| p == *b)))
+}
+
+/// The first offset of `pat` in `d`.
+fn sig(d: &[u8], pat: &[Option<u8>]) -> Option<usize> {
+    (0..d.len()).find(|&i| sig_at(d, i, pat))
+}
+
+/// A byte pattern: literals, `_` for any byte.
+macro_rules! pat {
+    (@ _) => { None };
+    (@ $b:literal) => { Some($b) };
+    ($($b:tt)*) => { &[$(pat!(@ $b)),*] };
+}
+
+/// The features of an icon handler that decide its rule, read from its code: 68000 on the
+/// Amiga and ST (big-endian modules), 8086 on DOS. The handlers of both games use a handful
+/// of idioms (docs/objects.md, Inventory icons), matched here by their instruction bytes.
+#[derive(Default)]
+struct Handler {
+    base: Option<usize>,
+    frame: bool,
+    mask: Option<u16>,
+    wrap: Option<u16>,
+    added: bool,
+    lit: bool,
+    spent: bool,
+    spell: bool,
+    open: bool,
+    any_hand: bool,
+    holder_bit: bool,
+}
+
+fn handler_68k(code: &[u8], at: usize) -> Handler {
+    let w = |i: usize| u16::from_be_bytes([code[i], code[i + 1]]);
+    // lea d16(pc),a2 / a3: the first icon
+    let base = sig(code, pat!(0x45 0xfa _ _))
+        .or_else(|| sig(code, pat!(0x47 0xfa _ _)))
+        .map(|i| (at + i + 2).wrapping_add_signed(w(i + 2) as i16 as isize));
+    // move.w $a(a1),d0, then andi.w #m,d0 or cmpi.w #n,d0
+    let frame = sig(code, pat!(0x30 0x29 0x00 0x0a));
+    let after = |op: u8| {
+        frame
+            .filter(|&i| sig_at(code, i + 4, &[Some(op), Some(0x40)]) && i + 8 <= code.len())
+            .map(|i| w(i + 6))
+    };
+    Handler {
+        base,
+        frame: frame.is_some(),
+        mask: after(0x02),
+        wrap: after(0x0c),
+        added: sig(code, pat!(0xd4 0xc0)).is_some(), // adda.w d0,a2
+        lit: sig(code, pat!(0x08 0x29 0x00 0x06 0x00 0x15)).is_some(), // btst #6,$15(a1)
+        spent: sig(code, pat!(0x0c 0x29 0x00 0x01 0x00 0x1e)).is_some(), // cmpi.b #1,$1e(a1)
+        spell: sig(code, pat!(0x10 0x29 0x00 0x29)).is_some(), // move.b $29(a1),d0
+        open: sig(code, pat!(0x08 0x2e 0x00 0x00 _ _)).is_some(), // btst #0,d16(a6)
+        any_hand: sig(code, pat!(0xb0 0x6b 0x00 0xbe)).is_some(), // cmp.w $be(a3),d0
+        holder_bit: sig(code, pat!(0x08 0x2b 0x00 0x04 0x00 0x15)).is_some(),
+    }
+}
+
+fn handler_x86(code: &[u8]) -> Handler {
+    let w = |i: usize| u16::from_le_bytes([code[i], code[i + 1]]);
+    // lea bx/si/dx,[imm16]: the first icon (an offset into the module)
+    let base = [0x1e, 0x36, 0x16]
+        .iter()
+        .filter_map(|&r| sig(code, &[Some(0x8d), Some(r), None, None]))
+        .min()
+        .map(|i| w(i + 2) as usize);
+    // mov ax,[di+0xa], then and ax,imm16 or cmp ax,imm16
+    let frame = sig(code, pat!(0x8b 0x45 0x0a));
+    let after = |op: u8| {
+        frame
+            .filter(|&i| code.get(i + 3) == Some(&op) && i + 6 <= code.len())
+            .map(|i| w(i + 4))
+    };
+    Handler {
+        base,
+        frame: frame.is_some(),
+        mask: after(0x25),
+        wrap: after(0x3d),
+        added: sig(code, pat!(0x03 0xd8)).is_some(), // add bx,ax
+        lit: sig(code, pat!(0xf6 0x45 0x15 0x40)).is_some(), // test byte [di+0x15],0x40
+        spent: sig(code, pat!(0x80 0x7d 0x1e 0x01)).is_some(), // cmp byte [di+0x1e],1
+        spell: sig(code, pat!(0x8a 0x45 0x29)).is_some(), // mov al,[di+0x29]
+        open: sig(code, pat!(0xf6 0x86 _ _ 0x01)).is_some(), // test byte [bp+d16],1
+        any_hand: sig(code, pat!(0x3b 0x84 0xbe 0x00)).is_some(), // cmp ax,[si+0xbe]
+        holder_bit: sig(code, pat!(0xf6 0x44 0x15 0x10)).is_some(),
+    }
+}
+
+/// A carryable type's inventory icons: module `+0x04` (`object_icon` `$11C18`). Positive:
+/// one icon at `module + value`. Negative: the handler at `module − value` returns one of
+/// several, which `Icons::cases` restates. None for types that aren't items (module class
+/// bit 8), have no icon, or whose handler isn't understood.
+pub fn icons(d: &[u8]) -> Option<Icons> {
+    if d.len() < 0x4c || d[0x24] & 0x01 == 0 {
+        return None;
+    }
+    let r = R {
+        d,
+        e: detect_endian(d),
+    };
+    let end = (r.u16(0x08).ok()? as usize).min(d.len());
+    let v = r.u16(0x04).ok()? as i16;
+    let fixed = |base: usize, n: usize| -> Option<Icons> {
+        let images = icon_images(d, base, n, end);
+        (!images.is_empty()).then_some(Icons {
+            images,
+            cases: vec![IconCase {
+                when: None,
+                pick: IconPick::Index(0),
+            }],
+            unmodelled: false,
+        })
+    };
+    if v == 0 {
+        return None;
+    }
+    if v > 0 {
+        return fixed(v as usize, 1);
+    }
+    // the handler runs up to the next entry point or the pixel data
+    let at = -(v as i32) as usize;
+    let mut stop = (r.u16(0x0a).ok()? as usize).min(end);
+    for h in [0x02usize, 0x06, 0x0c] {
+        let e = r.u16(h).ok()? as usize;
+        if e > at && e < stop {
+            stop = e;
+        }
+    }
+    let code = d.get(at..stop.max(at))?;
+    let h = match r.e {
+        Endian::Big => handler_68k(code, at),
+        Endian::Little => handler_x86(code),
+    };
+    let base = h.base?;
+    let available = end.saturating_sub(base) / ICON_BYTES;
+    let case = |when, pick| IconCase { when, pick };
+    let (cases, n, unmodelled) = if h.spell {
+        // a spent or unreadable scroll shows the blank parchment, icon 0
+        let cases = vec![
+            case(Some(IconWhen::Spent), IconPick::Index(0)),
+            case(Some(IconWhen::Unreadable), IconPick::Index(0)),
+            case(None, IconPick::Spell),
+        ];
+        (cases, available, false)
+    } else if h.open {
+        let cases = vec![
+            case(Some(IconWhen::Open { any: h.any_hand }), IconPick::Index(1)),
+            case(None, IconPick::Index(0)),
+        ];
+        (cases, 2, false)
+    } else if h.lit {
+        // icon 0 lit; each further test that fails steps one icon on
+        let mut cases = vec![case(Some(IconWhen::Lit), IconPick::Index(0))];
+        if h.spent {
+            cases.push(case(Some(IconWhen::Spent), IconPick::Index(1)));
+        }
+        let n = cases.len();
+        cases.push(case(None, IconPick::Index(n as u8)));
+        (cases, n + 1, false)
+    } else if h.holder_bit {
+        (vec![case(None, IconPick::Index(0))], 2, true)
+    } else if h.frame && h.added {
+        let pick = IconPick::Frame {
+            mask: h.mask,
+            wrap: h.wrap,
+        };
+        let n = match (h.mask, h.wrap) {
+            (Some(m), _) => available.min(m as usize + 1),
+            (_, Some(w)) => available.min(w as usize),
+            _ => available,
+        };
+        (vec![case(None, pick)], n, false)
+    } else {
+        // the frame is read but never added (Shadoworlds' tbow): always the first icon
+        (vec![case(None, IconPick::Index(0))], 1, !h.frame)
+    };
+    let images = icon_images(d, base, n, end);
+    if images.is_empty() {
+        return None;
+    }
+    Some(Icons {
+        images,
+        cases,
+        unmodelled,
+    })
+}
+
+/// `n` icons from `base`, as many as fit before `end`.
+fn icon_images(d: &[u8], base: usize, n: usize, end: usize) -> Vec<Vec<u8>> {
+    (0..n)
+        .map_while(|k| {
+            let o = base + k * ICON_BYTES;
+            (o + ICON_BYTES <= end).then(|| decode_icon(&d[o..o + ICON_BYTES]))
+        })
+        .collect()
+}
+
+/// One icon: 16 rows of 4 big-endian plane words (the same bytes on DOS).
+fn decode_icon(src: &[u8]) -> Vec<u8> {
+    let mut px = vec![0u8; ICON_SIZE * ICON_SIZE];
+    for y in 0..ICON_SIZE {
+        for p in 0..4 {
+            let o = y * 8 + p * 2;
+            let word = u16::from_be_bytes([src[o], src[o + 1]]);
+            for b in 0..16 {
+                px[y * 16 + b] |= (((word >> (15 - b)) & 1) as u8) << p;
+            }
+        }
+    }
+    px
 }

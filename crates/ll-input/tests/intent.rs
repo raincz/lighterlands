@@ -1,0 +1,120 @@
+//! What a click with the game's normal cursor means (`ll_input::intent`): retail's cursor
+//! modes folded into one (interaction.md "From click to action"; deviations.md D-C11), over
+//! the sim's own checks, so the cursor only offers what the order would accept.
+
+#[path = "../../ll-sim/tests/common/mod.rs"]
+mod common;
+
+use common::{at, by_id, give};
+use ll_input::{Intent, intent};
+use ll_sim::items::HAND;
+use serde_json::json;
+
+/// interaction.md, Mode 6: a lock takes a key, not a weapon and not an empty hand; an item on
+/// the cursor is judged instead of the hand's.
+#[test]
+fn a_lock_takes_the_key() {
+    let Some(mut w) = common::bare_wizard_on(1, 41.5, 6.5) else {
+        return;
+    };
+    let lock = by_id(&w, 10052);
+    assert_eq!(intent(&w, 0, lock, None), None, "empty hand");
+    let sword = give(&mut w, 0, "tsword", HAND, json!({}));
+    assert_eq!(intent(&w, 0, lock, None), None, "a weapon");
+    let key = give(&mut w, 0, "tkey", 1, json!({"key_code": 1}));
+    assert_eq!(
+        intent(&w, 0, lock, Some(key)),
+        Some(Intent::Use(lock)),
+        "key on the cursor"
+    );
+    assert_eq!(
+        intent(&w, 0, lock, Some(sword)),
+        None,
+        "sword on the cursor"
+    );
+    assert!(w.move_slot(0, 1, HAND));
+    assert_eq!(
+        intent(&w, 0, lock, None),
+        Some(Intent::Use(lock)),
+        "key in the hand"
+    );
+}
+
+/// Creatures are attacked, except rats (combat.md, C4); items are taken; nothing but a use
+/// is meant with an item on the cursor.
+#[test]
+fn monsters_and_items() {
+    let Some(mut w) = common::wizard_in("......\n......\n......", 0.5, 0.5) else {
+        return;
+    };
+    let p = json!({"hp": 200, "home": [0, 0], "range": [64, 64]});
+    let m = w.place("monster5", at(3.5), at(1.5), p.clone());
+    let rat = w.place("trat", at(4.5), at(1.5), p);
+    let food = w.place("tfood", at(2.5), at(2.5), json!({}));
+    assert_eq!(intent(&w, 0, m, None), Some(Intent::Attack(m)));
+    assert_eq!(intent(&w, 0, rat, None), None, "rats can't be attacked");
+    assert_eq!(intent(&w, 0, food, None), Some(Intent::Take(food)));
+    let key = give(&mut w, 0, "tkey", 1, json!({}));
+    assert_eq!(intent(&w, 0, food, Some(key)), None);
+    assert_eq!(intent(&w, 0, m, Some(key)), None);
+}
+
+/// A fountain fills the empty flask in the hand (use), else gives a drink (examine). An
+/// altar is offered only for what its charge would restore (`use_would_act`, D-C11): not
+/// for an empty hand or a sword in perfect condition, which retail would take and waste the
+/// altar's single charge on; a worn sword, yes.
+#[test]
+fn fountains_and_altars() {
+    let Some(mut w) = common::wizard_in("......\n......\n......", 0.5, 0.5) else {
+        return;
+    };
+    let f = w.place("fountain", at(3.0), at(1.0), json!({}));
+    let a = w.place("altar", at(5.0), at(1.0), json!({}));
+    w.level.objects[a].charges = 1; // every retail altar has one use (interaction.md)
+    assert_eq!(intent(&w, 0, f, None), Some(Intent::Drink(f)));
+    assert_eq!(intent(&w, 0, a, None), None, "nothing in hand to restore");
+    give(&mut w, 0, "tflask", HAND, json!({}));
+    assert_eq!(intent(&w, 0, f, None), Some(Intent::Use(f)));
+    let sword = give(&mut w, 0, "tsword", 1, json!({}));
+    let full = w.level.objects[sword].max_charges;
+    w.level.objects[sword].charges = full;
+    assert_eq!(intent(&w, 0, a, Some(sword)), None, "a perfect sword");
+    w.level.objects[sword].charges = full - 10;
+    assert_eq!(intent(&w, 0, a, Some(sword)), Some(Intent::Use(a)), "a worn one");
+}
+
+/// Signs are read and levers pulled, on a retail level: every object's intent agrees with the
+/// sim's checks, in the cursor's order.
+#[test]
+fn every_object_on_level_3() {
+    let Some(w) = common::bare_wizard_on(2, 22.5, 49.5) else {
+        return;
+    };
+    let (mut read, mut operate) = (0, 0);
+    for (i, o) in w.level.objects.iter().enumerate() {
+        let want = if o.gone || o.hidden {
+            None
+        } else if w.message(i).is_some() {
+            read += 1;
+            Some(Intent::Read(i))
+        } else if o.attackable() {
+            Some(Intent::Attack(i))
+        } else if w.can_take(i) {
+            Some(Intent::Take(i))
+        } else if w.can_operate(i) {
+            operate += 1;
+            Some(Intent::Operate(i))
+        } else if w.use_would_act(i, None) {
+            Some(Intent::Use(i))
+        } else if w.can_examine(i) && o.beh.uses.is_some() {
+            Some(Intent::Drink(i))
+        } else {
+            None
+        };
+        assert_eq!(intent(&w, 0, i, None), want, "object {i} ({})", o.type_name);
+    }
+    assert!(
+        read > 0 && operate > 0,
+        "level 3 has signs ({read}) and levers ({operate})"
+    );
+}

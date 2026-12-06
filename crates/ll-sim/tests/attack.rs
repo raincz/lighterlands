@@ -1,0 +1,522 @@
+//! The party's attacks with the wizard (combat.md "The attack", "The swing", "To-hit and
+//! damage", "Ranged attacks", "Armour", "Experience and levels"; balance.md "Hitting",
+//! "Damage"). Retail numbers are pinned through the world: every blow's wear, roll and
+//! damage follow the retail RNG order, from the state before the tick (a frozen monster draws
+//! nothing, so the blow is the tick's only draw). Departures: the clicked creature is the
+//! one hit (D-C1, D-C2), orders wait for a swing's end and a walk ends the attack (D-C5,
+//! D-C6), swings play in full (D-F1).
+
+use ll_sim::items::HAND;
+use ll_sim::monster::{CHASE, MELEE};
+use ll_sim::rules::WeaponState;
+use ll_sim::{CELL, World};
+use serde_json::json;
+
+mod common;
+use common::{at, give};
+
+const ROOM: &str = "
+########################################
+#......................................#
+#......................................#
+#......................................#
+#......................................#
+#......................................#
+#......................................#
+#......................................#
+########################################
+";
+
+/// A monster of type `ty` at (x, y) cells facing west, its territory the whole map.
+fn monster(w: &mut World, ty: &str, x: f32, y: f32, params: serde_json::Value) -> usize {
+    let mut p = json!({"hp": 200, "home": [0, 0], "range": [64, 64]});
+    if let (Some(p), serde_json::Value::Object(extra)) = (p.as_object_mut(), params) {
+        p.extend(extra);
+    }
+    let i = w.place(ty, at(x), at(y), p);
+    w.level.objects[i].facing = 6;
+    i
+}
+
+fn hp(w: &World, i: usize) -> u16 {
+    w.level.objects[i].monster.as_ref().unwrap().hp
+}
+
+/// Run member 0's attack on frozen creature `i` for `ticks`, checking every blow against the
+/// retail order (`$1077C`, `party_to_hit` `$1175A`): XP +20; with a weapon the wear roll
+/// (`rng & 3 == 0`, never below 1); the d100 roll at the to-hit chance with the condition
+/// bonus; the damage `rand_range` from the state the roll left, with the strength bonus and
+/// the defence band cut; XP + 2·damage. The game ticks of the blows and of the swings' starts.
+fn melee_check(w: &mut World, i: usize, ticks: u32) -> (Vec<u64>, Vec<u64>) {
+    let (mut blows, mut starts) = (Vec::new(), Vec::new());
+    let hand = w.slot(0, HAND);
+    let defence = w.level.objects[i].monster.as_ref().unwrap().defence as i32;
+    for _ in 0..ticks {
+        let rng = w.rng.clone();
+        let (n, hp0, xp0) = (w.party[0].blows, hp(w, i), w.party[0].sheet.combat_xp);
+        let cond0 = hand.map(|h| w.level.objects[h].charges);
+        w.step();
+        if w.party[0]
+            .attack
+            .and_then(|a| a.swing)
+            .is_some_and(|s| s.t == 0)
+        {
+            starts.push(w.tick);
+        }
+        if w.party[0].blows == n {
+            assert_eq!(hp(w, i), hp0, "damage only on a blow");
+            continue;
+        }
+        blows.push(w.tick);
+        let mut r = rng;
+        let cond = cond0.map(|c| {
+            let wear = r.next_u32() & 3 == 0;
+            if wear && c > 1 { c - 1 } else { c }
+        });
+        let weapon = hand.zip(cond).map(|(h, c)| {
+            let o = &w.level.objects[h];
+            WeaponState {
+                damage: o.beh.item.unwrap().melee.unwrap(),
+                condition: c,
+                max_condition: o.max_charges,
+            }
+        });
+        if let (Some(h), Some(c)) = (hand, cond) {
+            assert_eq!(w.level.objects[h].charges, c, "the wear roll");
+        }
+        let sh = &w.party[0].sheet;
+        let chance = w
+            .rules
+            .to_hit_chance(sh.combat_level, defence, weapon.map(|w| w.condition));
+        let d = w
+            .rules
+            .roll_hit(&mut r, chance)
+            .then(|| w.rules.melee_damage(&r, weapon, sh.strength, defence));
+        assert_eq!(r.0, w.rng.0, "the blow is the tick's last draw");
+        let got = hp0 - hp(w, i);
+        assert_eq!(got as i32, d.unwrap_or(0), "blow {}", blows.len());
+        assert_eq!(
+            sh.combat_xp - xp0,
+            20 + 2 * d.unwrap_or(0),
+            "XP: 20 a swing, 2 a point"
+        );
+    }
+    (blows, starts)
+}
+
+fn gaps(t: &[u64]) -> Vec<u64> {
+    t.windows(2).map(|p| p[1] - p[0]).collect()
+}
+
+/// combat.md "The swing", "Cadence" (T7, C1; balance.md "Hitting"): a sword blow lands 11
+/// ticks after its swing starts and a swing starts every 16 ticks; all of them play in full
+/// (D-F1). To-hit (combat level 2, condition bonus), the band cut of defence 40 (−⌊d/20⌋),
+/// strength 20's bonus 0, wear 1 in 4 and XP follow the retail formulas blow by blow.
+#[test]
+fn sword_swings_every_16_ticks() {
+    let Some(mut w) = common::wizard_in(ROOM, 4.5, 4.5) else {
+        return;
+    };
+    let sword = give(&mut w, 0, "tsword", HAND, json!({"charges": 99, "max": 99}));
+    let i = monster(
+        &mut w,
+        "monster5",
+        7.5,
+        4.5,
+        json!({"hp": 3000, "defence": 40}),
+    );
+    w.level.objects[i].frozen = true;
+    assert!(w.order_attack(0, i));
+    let (blows, starts) = melee_check(&mut w, i, 16 * 40);
+    assert!(blows.len() >= 38, "{} blows", blows.len());
+    assert!(gaps(&blows).iter().all(|&g| g == 16), "{:?}", gaps(&blows));
+    assert_eq!(blows[0] - starts[0], 11, "the blow 11 ticks into the swing");
+    assert!(
+        w.level.objects[sword].charges < 99,
+        "worn: {}",
+        w.level.objects[sword].charges
+    );
+    // it walked up to the monster and touches it
+    let (mx, ox) = (w.party[0].body.x, w.level.objects[i].x);
+    assert_eq!(ox - mx, 0x80, "boxes touching");
+    // the swing script sets the facing as retail does: image set 7 during the swing, 0 at
+    // its end; the direction is in the entry it plays (`a_swing_plays_its_directions_entry`)
+    assert!(
+        matches!(w.party[0].body.facing, 0 | 7),
+        "facing {}",
+        w.party[0].body.facing
+    );
+}
+
+/// combat.md "Cadence": with an empty hand the member punches, the blow 3 ticks in and a
+/// punch every 14 ticks, for fist damage 1–6 (strength 20: no bonus).
+#[test]
+fn fists_punch_every_14_ticks() {
+    let Some(mut w) = common::wizard_in(ROOM, 4.5, 4.5) else {
+        return;
+    };
+    let i = monster(&mut w, "monster5", 6.5, 4.5, json!({"hp": 3000}));
+    w.level.objects[i].frozen = true;
+    assert!(w.order_attack(0, i));
+    let (blows, starts) = melee_check(&mut w, i, 14 * 40);
+    assert!(blows.len() >= 38, "{} blows", blows.len());
+    assert!(gaps(&blows).iter().all(|&g| g == 14), "{:?}", gaps(&blows));
+    assert_eq!(blows[0] - starts[0], 3, "the blow 3 ticks into the punch");
+    assert!(w.party[0].damage_dealt as usize <= 6 * blows.len());
+}
+
+/// combat.md "Weapons", "Torch" (C9, R1_combat_2): a torch is a melee weapon whose condition
+/// is its fuel: 1–8 at full fuel, the top point gone after the first wear (`f = 253`: 7),
+/// and an unlit torch still wears 1 in 4 blows without burning.
+#[test]
+fn a_torch_is_a_weapon() {
+    let Some(mut w) = common::wizard_in(ROOM, 4.5, 4.5) else {
+        return;
+    };
+    let torch = give(&mut w, 0, "ttorch", HAND, json!({"charges": 36, "max": 36}));
+    let i = monster(&mut w, "monster5", 6.5, 4.5, json!({"hp": 3000}));
+    w.level.objects[i].frozen = true;
+    assert!(w.order_attack(0, i));
+    let (blows, _) = melee_check(&mut w, i, 16 * 60);
+    assert!(blows.len() >= 55);
+    let fuel = w.level.objects[torch].charges;
+    assert!((1..36).contains(&fuel), "fuel {fuel}");
+    assert!(!w.level.objects[torch].lit);
+}
+
+/// combat.md "Killing", monsters.md "Death": the blows only lower HP; at 0 the monster dies
+/// on its own next AI tick and its record goes. The attack ends with it, and the member stops.
+#[test]
+fn a_kill_ends_the_attack() {
+    let Some(mut w) = common::wizard_in(ROOM, 4.5, 4.5) else {
+        return;
+    };
+    give(&mut w, 0, "tsword", HAND, json!({"charges": 99, "max": 99}));
+    let i = monster(
+        &mut w,
+        "monster5",
+        7.5,
+        4.5,
+        json!({"hp": 30, "aggression": 9}),
+    );
+    assert!(w.order_attack(0, i));
+    common::run_until(&mut w, 2000, |w| w.level.objects[i].gone).expect("killed");
+    assert!(w.party[0].damage_dealt >= 30);
+    assert!(w.party[0].hits >= 2);
+    assert!(
+        w.party[0].attack.is_none(),
+        "the attack ends with the target"
+    );
+    let x = w.party[0].body.x;
+    for _ in 0..50 {
+        w.step();
+    }
+    assert_eq!(w.party[0].body.x, x, "the member stands");
+    assert!(!w.order_attack(0, i), "nothing left to attack");
+}
+
+/// combat.md "Experience and levels": combat XP must exceed the threshold (800 from level
+/// 2); the level-up comes on the next tick, subtracts it and raises max strength by 4–8 and
+/// max HP by 5–12, not the current values.
+#[test]
+fn swings_raise_the_combat_level() {
+    let Some(mut w) = common::wizard_in(ROOM, 4.5, 4.5) else {
+        return;
+    };
+    let i = monster(&mut w, "monster5", 6.5, 4.5, json!({"hp": 3000}));
+    w.level.objects[i].frozen = true;
+    w.party[0].sheet.combat_xp = 785;
+    let sh = w.party[0].sheet.clone();
+    assert!(w.order_attack(0, i));
+    common::run_until(&mut w, 200, |w| w.party[0].blows == 1).expect("a punch");
+    let xp = w.party[0].sheet.combat_xp;
+    assert!(xp >= 805, "{xp}");
+    w.step();
+    let now = &w.party[0].sheet;
+    assert_eq!(now.combat_level, sh.combat_level + 1);
+    assert_eq!(now.combat_xp, xp - 800);
+    assert!((4..=8).contains(&(now.max_strength - sh.max_strength)));
+    assert!((5..=12).contains(&(now.max_hp - sh.max_hp)));
+    assert_eq!((now.strength, now.hp), (sh.strength, sh.hp));
+}
+
+/// design.md "An attack order attacks", D-C1 (retail C3): two monsters touch the member's
+/// front face side by side; retail's reach slab takes the first in table order. Here every
+/// blow lands on the one that was clicked.
+#[test]
+fn the_clicked_monster_is_hit() {
+    let Some(mut w) = common::wizard_in(ROOM, 4.5, 4.5) else {
+        return;
+    };
+    give(&mut w, 0, "tsword", HAND, json!({"charges": 99, "max": 99}));
+    w.party[0].body.facing = 2;
+    let (mx, my) = (w.party[0].body.x, w.party[0].body.y);
+    // both overlap retail's slab (y within 0x38 of the member's), touching each other
+    let other = w.place(
+        "monster5",
+        mx + 0x80,
+        my - 0x50,
+        json!({"hp": 500, "home": [0, 0], "range": [64, 64]}),
+    );
+    let target = w.place(
+        "monster5",
+        mx + 0x80,
+        my + 0x30,
+        json!({"hp": 500, "home": [0, 0], "range": [64, 64]}),
+    );
+    for k in [other, target] {
+        w.level.objects[k].frozen = true;
+    }
+    assert!(w.order_attack(0, target));
+    for _ in 0..200 {
+        w.step();
+    }
+    assert!(w.party[0].hits >= 5, "{} hits", w.party[0].hits);
+    assert_eq!(hp(&w, other), 500, "the other monster isn't touched");
+    assert_eq!(hp(&w, target) as u64, 500 - w.party[0].damage_dealt);
+}
+
+/// D-C1, D-C2 (retail C3: the member bumps the nearer of two monsters in a line and fights
+/// it): ordered onto the farther one, the member walks up to the nearer one and stops; it
+/// never swings at it, and keeps its order on the farther one (walks are still straight:
+/// pathfinding comes later).
+#[test]
+fn a_monster_in_the_way_isn_t_hit() {
+    let Some(mut w) = common::wizard_in(ROOM, 4.5, 4.5) else {
+        return;
+    };
+    give(&mut w, 0, "tsword", HAND, json!({"charges": 99, "max": 99}));
+    let near = monster(&mut w, "monster5", 6.5, 4.5, json!({"hp": 500}));
+    let far = monster(&mut w, "monster5", 7.5, 4.5, json!({"hp": 500}));
+    for k in [near, far] {
+        w.level.objects[k].frozen = true;
+    }
+    assert!(w.order_attack(0, far));
+    for _ in 0..200 {
+        w.step();
+    }
+    assert_eq!(
+        w.party[0].blows, 0,
+        "no swing at the wrong monster or at air"
+    );
+    assert_eq!((hp(&w, near), hp(&w, far)), (500, 500));
+    assert_eq!(
+        w.level.objects[near].x - w.party[0].body.x,
+        0x80,
+        "pressed against it"
+    );
+    assert_eq!(w.party[0].attack.and_then(|a| a.target), Some(far));
+    // the bump alerted the one in the way (`party_bump_creature`)
+    assert_eq!(w.level.objects[near].monster.as_ref().unwrap().state, CHASE);
+}
+
+/// A wall between the member and the monster means it isn't in reach (design.md "No probe
+/// exploits"): with only a thin wall edge between them, their boxes 0x10 apart, no blow is
+/// struck; without the wall the same spot is in reach.
+#[test]
+fn no_blows_through_a_wall() {
+    for wall in [true, false] {
+        let Some(mut w) = common::wizard_in(ROOM, 4.75, 2.5) else {
+            return;
+        };
+        if wall {
+            let width = w.level.width;
+            for y in 1..8 {
+                w.level.tiles[(y * width + 5) as usize].block_west = true;
+            }
+            w.level.walls_version += 1;
+        }
+        let i = monster(&mut w, "monster5", 5.3125, 2.5, json!({"hp": 500}));
+        w.level.objects[i].frozen = true;
+        assert_eq!(w.in_melee_reach(0, i), !wall);
+        assert!(w.order_attack(0, i));
+        for _ in 0..100 {
+            w.step();
+        }
+        assert_eq!(w.party[0].blows == 0, wall, "wall {wall}");
+    }
+}
+
+/// combat.md "Ranged attacks", C10 (tools/retail_cases/C10.py): combat 1, magic 2, a
+/// 15-charge bow against a still monster of defence 0. The first arrow comes 7 ticks after
+/// the order, then one every 25; each shot costs 1–3 charges (the last clamped to leave 1),
+/// gives 20 XP and an arrow of 8 / 12 / 16 for cost 1 / 2 / 3; at 1 charge the bow stops for
+/// good. With defence 45 the arrow armour table takes 2 (index 4).
+#[test]
+fn the_bow() {
+    for (defence, cut) in [(0, 0), (45, 2)] {
+        let Some(mut w) = common::wizard_in(ROOM, 13.5, 4.5) else {
+            return;
+        };
+        w.party[0].sheet.combat_level = 1;
+        w.party[0].sheet.magic_level = 2;
+        let bow = give(&mut w, 0, "tbow", HAND, json!({"charges": 15, "max": 15}));
+        let i = monster(
+            &mut w,
+            "monster4",
+            20.5,
+            4.5,
+            json!({"hp": 999, "defence": defence}),
+        );
+        w.level.objects[i].frozen = true;
+        assert!(w.order_attack(0, i));
+        let start = w.tick;
+        let (mut shots, mut drops) = (Vec::new(), Vec::new());
+        let (mut ch, mut h) = (15, 999);
+        for _ in 0..600 {
+            w.step();
+            let c = w.level.objects[bow].charges;
+            if c != ch {
+                shots.push((w.tick - start, ch - c));
+                ch = c;
+            }
+            if hp(&w, i) != h {
+                drops.push(h - hp(&w, i));
+                h = hp(&w, i);
+            }
+        }
+        assert_eq!(ch, 1, "it stops at 1 charge");
+        assert!(
+            shots.iter().all(|&(_, c)| (1..=3).contains(&c)),
+            "{shots:?}"
+        );
+        assert_eq!(shots[0].0, 7, "the first arrow 7 ticks after the order");
+        let times: Vec<u64> = shots.iter().map(|s| s.0).collect();
+        assert!(gaps(&times).iter().all(|&g| g == 25), "{times:?}");
+        let want: Vec<u16> = shots
+            .iter()
+            .map(|&(_, c)| (4 * (c + 1) - cut) as u16)
+            .collect();
+        assert_eq!(drops, want, "damage by cost, less the armour table");
+        assert_eq!(w.party[0].sheet.combat_xp, 20 * shots.len() as i32);
+        assert!(w.party[0].attack.is_none());
+        assert!(!w.order_attack(0, i), "the bow doesn't fire at 1");
+        // no arrow left flying
+        assert!(w.level.objects.iter().all(|o| !o.beh.arrow || o.gone));
+        // not alerted (no alert on arrow hits)
+        assert_ne!(w.level.objects[i].monster.as_ref().unwrap().state, MELEE);
+    }
+}
+
+/// combat.md "Ranged attacks": a shot at a floor point fires once.
+#[test]
+fn a_shot_at_the_floor_fires_once() {
+    let Some(mut w) = common::wizard_in(ROOM, 4.5, 4.5) else {
+        return;
+    };
+    let bow = give(&mut w, 0, "tbow", HAND, json!({"charges": 50, "max": 50}));
+    assert!(w.order_shoot(0, at(10.5), at(4.5)));
+    for _ in 0..100 {
+        w.step();
+    }
+    assert_eq!(w.party[0].shots, 1);
+    assert!(w.level.objects[bow].charges < 50);
+    assert!(w.party[0].attack.is_none());
+}
+
+/// combat.md "Throwing", movement.md "Flight": a thrown item hitting a creature takes 1–4
+/// HP, with no roll, no XP and no alert.
+#[test]
+fn a_throw_at_a_monster() {
+    let Some(mut w) = common::wizard_in(ROOM, 4.5, 4.5) else {
+        return;
+    };
+    give(&mut w, 0, "tsword", HAND, json!({"charges": 99, "max": 99}));
+    let i = monster(&mut w, "monster5", 7.5, 4.5, json!({"hp": 100}));
+    w.level.objects[i].frozen = true;
+    let state = w.level.objects[i].monster.as_ref().unwrap().state;
+    assert!(w.order_throw(0, at(7.5), at(4.5)));
+    for _ in 0..40 {
+        w.step();
+    }
+    let lost = 100 - hp(&w, i);
+    assert!((1..=4).contains(&lost), "{lost}");
+    assert_eq!(w.party[0].sheet.combat_xp, 0);
+    assert_eq!(w.level.objects[i].monster.as_ref().unwrap().state, state);
+}
+
+/// combat.md "Armour": the worn shield is the armour monsters roll against (frame 4: 50),
+/// lowering their to-hit 1:1 and cutting their damage by band, exactly as the same armour
+/// on the sheet.
+#[test]
+fn the_shield_is_armour() {
+    let run = |shield: bool| {
+        let mut w = common::wizard_in(ROOM, 6.5, 4.5)?;
+        let i = monster(
+            &mut w,
+            "monster5",
+            7.5,
+            4.5,
+            json!({"attack": 40, "damage_class": 8, "aggression": 9}),
+        );
+        if shield {
+            give(&mut w, 0, "shield", 16, json!({"frame": 4}));
+        } else {
+            w.party[0].sheet.armour = 50;
+        }
+        assert_eq!(w.armour(0), 50);
+        let a = w.level.objects[i].monster.as_mut().unwrap();
+        a.state = CHASE;
+        a.target = Some(0);
+        for _ in 0..2000 {
+            w.step();
+        }
+        let a = w.level.objects[i].monster.as_ref().unwrap();
+        Some((a.blows, a.hits, w.party[0].damage_taken))
+    };
+    let (Some(with), Some(sheet)) = (run(true), run(false)) else {
+        return;
+    };
+    assert_eq!(with, sheet);
+    assert!(with.0 > 20 && with.1 > 0, "{with:?}");
+}
+
+/// D-C5, D-C6: an order given mid-swing waits for the swing's end (its blow still lands);
+/// a walk ends the attack after the swing, an item order replaces it.
+#[test]
+fn orders_wait_for_the_swing() {
+    let Some(mut w) = common::wizard_in(ROOM, 4.5, 4.5) else {
+        return;
+    };
+    give(&mut w, 0, "tsword", HAND, json!({"charges": 99, "max": 99}));
+    let i = monster(&mut w, "monster5", 6.5, 4.5, json!({"hp": 3000}));
+    w.level.objects[i].frozen = true;
+    assert!(w.order_attack(0, i));
+    common::run_until(&mut w, 100, |w| w.swinging(0)).expect("a swing");
+    w.order_walk(0, at(2.5), at(4.5));
+    assert!(w.swinging(0), "the swing goes on");
+    common::run_until(&mut w, 20, |w| w.party[0].blows == 1).expect("its blow lands");
+    common::run_until(&mut w, 20, |w| !w.swinging(0)).expect("the swing ends");
+    assert!(w.party[0].attack.is_none(), "the walk ended the attack");
+    common::run_until(&mut w, 200, |w| w.party[0].body.x == at(2.5)).expect("walked off");
+
+    // an item order mid-swing waits, then replaces the attack
+    let ration = w.place("tfood", at(3.5), at(4.5), json!({"charges": 50}));
+    assert!(w.order_attack(0, i));
+    common::run_until(&mut w, 200, |w| w.swinging(0)).expect("a swing");
+    assert!(w.order_take(0, ration));
+    assert!(w.party[0].next.is_some(), "waiting");
+    common::run_until(&mut w, 300, |w| w.level.objects[ration].carried).expect("taken");
+    assert!(w.party[0].attack.is_none());
+}
+
+/// combat.md "The attack", C4: rats can't be attacked (neither solid nor a creature), and
+/// an item in the hand that is neither a weapon nor a bow makes no attack; nor does a bow at
+/// its last charge.
+#[test]
+fn what_can_t_be_attacked() {
+    let Some(mut w) = common::wizard_in(ROOM, 4.5, 4.5) else {
+        return;
+    };
+    let rat = monster(&mut w, "trat", 6.5, 4.5, json!({"hp": 30}));
+    assert!(!w.order_attack(0, rat), "a rat");
+    let m = monster(&mut w, "monster5", 8.5, 4.5, json!({"hp": 30}));
+    let ration = give(&mut w, 0, "tfood", HAND, json!({"charges": 50}));
+    assert!(!w.order_attack(0, m), "a ration in hand");
+    assert!(w.drop_slot(0, HAND));
+    assert!(!w.order_attack(0, ration), "an item");
+    give(&mut w, 0, "tbow", HAND, json!({"charges": 1, "max": 15}));
+    assert!(!w.order_attack(0, m), "a bow at 1 charge");
+    assert!(w.party[0].attack.is_none());
+    let _ = CELL;
+}

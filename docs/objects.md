@@ -98,7 +98,7 @@ Frames come in sets of 8: 0–3 the door, 4–7 the same door as an orange outli
 |---|---|
 | all objects | `+0x1A` **weight**, summed by floor switches (×4 for party members and bones). Table 120, bones 90, humanoid monsters 70, chest 40, shield 20, weapons 8–10, coins and keys 1. Only `objects_setup_level` (`$3752`) and the bones allocation (`$11118`) write it; nothing changes it at run time. Setup leaves it as saved for the input types (module `+0x27` bit 0: tslot, tlever, tlock, tfswitch, tbrick, tlswitch), where 46 retail records hold a value other than the module's `+0x26`. A freed record keeps its `+0x1A`, and `object_alloc` reuses the slot without clearing it. |
 | carryable items | `+0x1E`/`+0x1F` current/max (bytes): food 50 for most rations (4–55 in all; nourishment, party.md), bows 10–99 (charges, 1–3 per shot), weapons 23–99 (condition, worn by swings), torches (fuel), scrolls (power; 1 = spent), default 50/50 (combat.md, magic.md) |
-| book (15), scroll (16) | a scroll holds a spell (`+0x29`) and its power; a book holds up to 6 scrolls as pages (magic.md). Their module code only picks the inventory icon. A successful cast sets the scroll's `+0x1E` to 1. |
+| book (15), scroll (16) | a scroll holds a spell (`+0x29`) and its power; a book holds up to 6 scrolls as pages (magic.md). Their module code only picks the inventory icon (see Inventory icons). A successful cast sets the scroll's `+0x1E` to 1. |
 | chest (2) | the inventory's six content boxes work only while the shown member's hand holds a chest or book (O14). A lit torch moved into a chest goes out at once (`+0x15` `$48` → `$08`) and doesn't burn there (P3). |
 | lock (9) | a key is accepted when its code matches; it is consumed (type −1) and the lock turns on (`+0x14` = `$10`) about 30–36 ticks after the use command (O8). |
 | coin slot (21) | coin counters (in place of a weight): gold `+0x1A`, copper `+0x20`, silver `+0x21`. Each matching coin is consumed and lowers its counter; the slot turns on when all three are 0. The level 4 bread shop starts at 3 copper, so two coins do nothing visible and the third shows two rations (O8, O9). |
@@ -115,7 +115,7 @@ Lever→door and similar wiring goes through the gate table, not object links; s
 | Header word | Handler | Called from |
 |---|---|---|
 | `+0x02` | animation script table (monsters; not code, see monsters.md) | `$11278` |
-| `+0x04` | **inventory icon**: positive = icon at `module + value`; negative = code at `module − value` that returns the icon (e.g. a scroll's icon by spell and readability) | `$11C18` |
+| `+0x04` | **inventory icon**: positive = icon at `module + value`; negative = code at `module − value` that returns the icon in `a2` (e.g. a scroll's icon by spell and readability); see Inventory icons | `$11C18` |
 | `+0x06` | **init**, at level setup | `$3766` |
 | `+0x0C` | **tick** | `$FAC0` |
 
@@ -129,6 +129,33 @@ Handlers get the record in `a0` and the engine API/globals block `$32F5E` in `a6
 - `$156` map row table
 
 `tools/dismod.py` disassembles a module with these entry points labelled.
+
+## Inventory icons
+Every carryable type (module class bit 8) has 16×16 inventory icons in its module, separate from its world frames. The inventory screen, the cursor item and the hand box of the main screen's portraits show them; the world never does.
+
+**Lookup** (`object_icon_entry` `$11C14` → `object_icon` `$11C18`; a1 = the record): module word `+0x04`. Positive: the icon is at `module + value`. Negative: `jsr` to `module − value` with a6 = the api block `$32F5E`; the handler leaves the icon's address in `a2` (`$11C2C` copies it to a1). Callers: the inventory slots, worn shield and container boxes (`$F406`, `$F43E`, `$F486`, `$F4EE`), the cursor item (`$E666`, `$EE26`, `$EF90`), and the portrait's hand box on the main screen (`$121BC`).
+
+**Format** (the blit `sub_6578` `$6578` → `$65CC`, called with d7 = 16 rows): 16 px wide, 16 rows, each row 4 plane words (plane 0 first), 128 bytes per icon: the sprites' own pixel layout at width 16. The blitter's first pass ORs the four planes into a mask (`$65D8`–`$6648`: A, B, C at +0, +2, +4, modulo 6, minterm `$FE`, then plane 3), so colour 0 is transparent. The pixel bytes are the same in the Amiga and DOS modules.
+
+**Palette:** the inventory screen fades in `PALETTES.DAT` entry 4 (`$E7A4`: `move.l #$4AEA0, $14CC4`, the palettes loaded at `$4AE20`, + 4 × 32), whatever the level's palette; no level uses entry 4. Shadoworlds the same (`$1056A`: `$47070` = `$46FF0` + 4 × 32). The main screen's hand box draws on the game screen, in the level's palette. Confirmed in the emulator (`tools/retail_cases/ICONS.py`): the copper palette with the inventory open is entry 4.
+
+**The handlers** (Shadowlands Amiga; `icon k` = the k-th icon from the first `lea` target):
+| Type | Rule | Code |
+|---|---|---|
+| weapons (`taxe` … `tstick`), `tbow`, `tbones` | one icon (positive `+0x04`) | |
+| `tsword`, `tcoin`, `tfood`, `tflask`, `shield` | icon `frame` (`+0x0A`) | `tsword+$64` |
+| `tkey` | icon `frame & 7` (frames 8–15 repeat 0–7) | `tkey+$C4` |
+| `ttorch` | lit (`+0x15` bit 6): icon 0; else `+0x1E` = 1: icon 1; else icon 2 | `ttorch+$F4` |
+| `tchest`, `tbook` | icon 1 (open) if the inventory is shown (`$358D4` bit 0, `$2976(a6)`) and the item is the hand item of the member it shows (`$358D0`, `$2972(a6)`); else icon 0 | `tchest+$4C` |
+| `tscroll` | icon 0 (blank parchment) if spent (`+0x1E` = 1) or its spell's minimum level (`spell_min_level` `$13E2C`, `api $C2`) is above the holder's magic level (ctrl `+0x3B`, the holder from `+0x16`); else icon `spell_icon_tab[spell]` (`$13E0C`, `api $C6`: 3 3 1 1 2 1 1 4 2 3 2 3 4 2 2) | `tscroll+$4C` |
+
+Confirmed in the emulator (`ICONS.py`, compared by `ICONS_compare.py`): an open chest in hand, shield 3, flask 1, food 2, keys 0, 3 and 7, swords 0–3, a lit and an unlit torch, a spent LIGHT, an unreadable FREEZE (magic level 2) and a FIREBALL scroll all match the bake's icons pixel for pixel, by colour index.
+
+**DOS** (`TYPES/*.OVR`, 8086): the same handlers, rules and icon bytes, except `TSWORD.OVR`: its handler (`+$6C` `lea bx,[0x74]`) points at the module's pixel data, not at its icons, so a sword's frame 0 and 1 show its world frames 0 and 1 in the inventory, and frames 2–3 the Amiga's icons 0–1. Read from the code, not played. Retail swords all have frame 0.
+
+**Shadoworlds** (Amiga and DOS `T.BLK` alike): the same mechanism with small changes. The torch has no spent icon (lit 0, else 1); a chest or book shows open in any member's hand while the inventory is shown (`+$6A`–`+$80`: the four members' hand words at ctrl `+$08`, `+$BE`, `+$174`, `+$22A`); keys pick `frame`, less 9 from frame 9 on; `tbow` computes `frame × 128` but never adds it, so it always shows its first icon; bones, barrels, batteries and stocks go by frame. `tsword` shows icon 1 when its holder's record has `+0x15` bit 4 (and sets ctrl `+0x2B` bit 1), a state not decoded yet; the bake gives it icon 0.
+
+**The bake** restates each handler as an ordered list of cases (`ll_formats::module::icons`, matching the handlers' instruction idioms on both CPUs; docs/importer.md, `types.json` `icon`). The engine evaluates them (`ll_sim::icon`): the holder of an item in a chest or book is the member carrying the container.
 
 ## Type modules (sprite frames, sometimes code)
 

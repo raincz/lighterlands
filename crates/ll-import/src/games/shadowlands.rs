@@ -42,6 +42,26 @@ pub fn type_info(kind: u16) -> TypeInfo {
     }
 }
 
+/// What a carryable retail type is to the party (`ll_sim::behaviour::ItemKind`): party.md
+/// (Inventory, Eating and drinking), interaction.md (locks, slots, containers), combat.md
+/// (Armour, bones). Weapons, staffs and sticks are plain items with a melee range.
+pub fn item_kind(kind: u16) -> Option<&'static str> {
+    Some(match kind {
+        1 => "torch",   // ttorch
+        2 => "chest",   // tchest
+        4 => "key",     // tkey
+        12 => "bones",  // tbones
+        15 => "book",   // tbook
+        16 => "scroll", // tscroll
+        22 => "coin",   // tcoin
+        27 => "food",   // tfood
+        29 => "bow",    // tbow
+        30 => "flask",  // tflask
+        40 => "shield", // shield: the armour slot takes only type 40 (combat.md, Armour)
+        _ => return None,
+    })
+}
+
 pub fn load(s: &Sources) -> Result<Pieces> {
     let data = s.primary("Shadowlands")?;
     let mut provenance = vec![("data".to_string(), data.id.clone())];
@@ -105,11 +125,17 @@ pub fn load(s: &Sources) -> Result<Pieces> {
         sky_floor_tiles: &[],
         beyond: beyond_tile(s, &mut provenance).map_or(Beyond::None, Beyond::Program),
         behaviour: super::behaviour,
+        item_kind,
         start_level: 0,
         // `light_reset` `$B70E`: palette index `$3381C` == 1 (levels 1, 7, 13; party.md)
         daylight: |_, palette| palette == 1,
         // `monster_ranged_1`/`_3` `$155C2`/`$1569C` spawn type `$11`, `tfireb` (monsters.md)
         fireball: Some(0x11),
+        // the party bow's arrow, `tmissile` (type 28; combat.md "The arrow")
+        arrow: Some(28),
+        // the inventory screen's palette (`$E7A4`: `$4AEA0` = palettes + 4 × 32)
+        inventory_palette: 4,
+        spell_icons: &super::SPELL_ICONS,
         provenance,
     })
 }

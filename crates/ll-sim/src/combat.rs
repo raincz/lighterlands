@@ -59,7 +59,7 @@ pub fn volley_spread(vx: i32, vy: i32) -> [(i32, i32); 2] {
 
 /// A launched missile's facing (`projectile_launch` `$140C8`): `(atan256(v) + $50) & $E0`
 /// >> 5, atan256 0 = east, clockwise. Only the picture uses it.
-fn missile_facing(vx: i32, vy: i32) -> u8 {
+pub(crate) fn missile_facing(vx: i32, vy: i32) -> u8 {
     let a = ((vy as f64).atan2(vx as f64) * 128.0 / std::f64::consts::PI).floor() as i32;
     (((a + 0x50) & 0xE0) >> 5) as u8
 }
@@ -100,15 +100,6 @@ pub fn area_cells(lvl: &Level, c: (i32, i32)) -> Vec<((i32, i32), usize)> {
 }
 
 impl World {
-    /// Member `m` takes `amount` pending damage (ctrl `+0x44`, before FORCE soaks its share:
-    /// combat.md, Damage, HP and FORCE). It is counted in `damage_taken`; the members have no
-    /// hit points yet, so nothing else changes (and the wizard is invulnerable anyway).
-    pub fn damage_member(&mut self, m: usize, amount: u32) {
-        if let Some(mb) = self.party.get_mut(m) {
-            mb.damage_taken += amount as u64;
-        }
-    }
-
     /// Monster `i` loses `amount` hit points, down to 0 (party blows, missiles, area damage,
     /// the wizard's DAMAGE tool). At 0 it starts dying on its next AI tick (`$154B4`). Whether
     /// this hit brought its HP to 0; false for anything already at 0, without hit points or
@@ -132,9 +123,10 @@ impl World {
     /// member's armour; on a hit, damage by its class `$151B8` with the armour band cut, into
     /// the member's pending damage.
     pub(crate) fn monster_blow(&mut self, i: usize, m: usize) {
-        let Some(armour) = self.party.get(m).map(|mb| mb.armour) else {
+        if m >= self.party.len() {
             return;
-        };
+        }
+        let armour = self.armour(m);
         let a = self.level.objects[i].monster.as_mut().expect("a monster");
         a.blows += 1;
         let div = self.rules.rules().to_hit.monster_dark_attack_div.max(1);
@@ -223,11 +215,15 @@ impl World {
         Some(self.alloc_object(ball))
     }
 
-    /// A new runtime object (`object_alloc` `$11120`): into the slot of a spent missile, else
-    /// appended. Only missiles' slots are reused, so gate and carried indices stay valid.
+    /// A new runtime object (`object_alloc` `$11120`): into the slot of a spent missile or
+    /// arrow, else appended. Only their slots are reused, so gate and carried indices stay
+    /// valid.
     pub(crate) fn alloc_object(&mut self, o: Object) -> usize {
         let objects = &mut self.level.objects;
-        match objects.iter().position(|s| s.gone && s.beh.missile) {
+        match objects
+            .iter()
+            .position(|s| s.gone && (s.beh.missile || s.beh.arrow))
+        {
             Some(k) => {
                 objects[k] = o;
                 k

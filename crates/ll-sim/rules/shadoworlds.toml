@@ -10,6 +10,11 @@
 inherits = "shadowlands"
 game = "shadoworlds"
 
+[items]
+# Shadowlands' winning lock; Shadoworlds' ending isn't mapped (TODO shadoworlds-mechanics.md)
+ending_key_code = -1
+container_slots = 6
+
 [magic]
 # shadoworlds-mechanics.md "Summary": no magic; the spell code is unreachable.
 available = false

@@ -109,7 +109,7 @@ fn rat_bites() {
         let Some(mut w) = common::wizard_in(ROOM, 6.5, 4.5) else {
             return;
         };
-        w.party[0].armour = armour;
+        w.party[0].sheet.armour = armour;
         let i = monster(&mut w, "trat", 6.0, 4.5, 2, json!({"period": 1}));
         let a = ai(&mut w, i);
         a.state = CHASE;
@@ -133,7 +133,7 @@ fn class_and_armour_worked_examples() {
     let Some(mut w) = common::wizard_in(ROOM, 6.5, 4.5) else {
         return;
     };
-    w.party[0].armour = 99;
+    w.party[0].sheet.armour = 99;
     let i = monster(
         &mut w,
         "monster7",
@@ -154,7 +154,7 @@ fn class_and_armour_worked_examples() {
         let Some(mut w) = common::wizard_in(ROOM, 6.5, 4.5) else {
             return;
         };
-        w.party[0].armour = 99;
+        w.party[0].sheet.armour = 99;
         let i = monster(
             &mut w,
             "monster7",
@@ -480,4 +480,33 @@ fn the_wizard_carries_a_light() {
             assert_eq!(count(2) + count(1), 0, "dark");
         }
     }
+}
+
+/// The swing script has four directional entries (`83 07 84 d` each) and is entered at
+/// `+0x1D` = (facing & 6)·2 (`$10560`): a member swinging at a monster due east plays the
+/// east entry, frames 16–19, in image set 7, never the north entry's 12–15 (which would
+/// look like a swing to the north-west).
+#[test]
+fn a_swing_plays_its_directions_entry() {
+    let Some(mut w) = common::kitted_wizard_in(ROOM, 6.5, 4.5) else {
+        return;
+    };
+    let i = monster(&mut w, "monster7", 7.0, 4.5, 6, json!({"period": 1}));
+    assert!(w.order_attack(0, i));
+    let mut frames = std::collections::BTreeSet::new();
+    for _ in 0..40 {
+        w.step();
+        let b = &w.party[0].body;
+        if b.facing == 7 {
+            frames.insert(b.frame);
+        }
+    }
+    assert!(
+        frames.iter().any(|f| (16..=19).contains(f)),
+        "east entry: {frames:?}"
+    );
+    assert!(
+        !frames.iter().any(|f| (12..=15).contains(f)),
+        "not the north entry: {frames:?}"
+    );
 }

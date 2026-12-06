@@ -162,6 +162,82 @@ fn type_modules_parse_and_match_across_platforms() {
 }
 
 #[test]
+fn inventory_icons_amiga_and_dos() {
+    use ll_formats::module::{self, IconPick, IconWhen, TYPE_NAMES};
+    let Some(adf) = load(SKR2) else { return };
+    let amiga = |n: &str| module::icons(&dos2_file(&adf, &format!("{n}.obj")));
+    // every carryable type has icons; the rules (docs/objects.md, Inventory icons)
+    let mut with = Vec::new();
+    for name in &TYPE_NAMES[1..] {
+        if let Some(i) = amiga(name) {
+            assert!(!i.unmodelled, "{name}");
+            with.push((*name, i.images.len()));
+        }
+    }
+    assert_eq!(
+        with,
+        [
+            ("ttorch", 3),
+            ("tchest", 2),
+            ("tkey", 8),
+            ("tsword", 4),
+            ("tbones", 1),
+            ("tbook", 2),
+            ("tscroll", 5),
+            ("tcoin", 3),
+            ("tfood", 5),
+            ("tbow", 1),
+            ("tflask", 6),
+            ("shield", 5),
+            ("taxe", 1),
+            ("tdaxe", 1),
+            ("thammer", 1),
+            ("tdagger", 1),
+            ("tstaff", 1),
+            ("tstick", 1),
+        ]
+    );
+    let torch = amiga("ttorch").unwrap();
+    let whens: Vec<_> = torch.cases.iter().map(|c| (c.when, c.pick)).collect();
+    assert_eq!(
+        whens,
+        [
+            (Some(IconWhen::Lit), IconPick::Index(0)),
+            (Some(IconWhen::Spent), IconPick::Index(1)),
+            (None, IconPick::Index(2)),
+        ]
+    );
+    assert_eq!(amiga("tscroll").unwrap().cases[2].pick, IconPick::Spell);
+    assert_eq!(
+        amiga("tkey").unwrap().cases[0].pick,
+        IconPick::Frame {
+            mask: Some(7),
+            wrap: None
+        }
+    );
+    assert_eq!(
+        amiga("tchest").unwrap().cases[0].when,
+        Some(IconWhen::Open { any: false })
+    );
+    // DOS: the same rules and pixels, except the sword, whose handler points at its world
+    // frames (`TSWORD.OVR` +$6C `lea bx,[0x74]`, the pixel data's start)
+    for name in &TYPE_NAMES[1..] {
+        let Some(d) = load(&format!("dos/TYPES/{}.OVR", module::dos_stem(name))) else {
+            continue;
+        };
+        let (a, d) = (amiga(name), module::icons(&d));
+        if *name == "tsword" {
+            let (a, d) = (a.unwrap(), d.unwrap());
+            assert_eq!(a.cases, d.cases);
+            assert_eq!(d.images.len(), 6);
+            assert_eq!(a.images[..], d.images[2..]);
+            continue;
+        }
+        assert_eq!(a, d, "{name}");
+    }
+}
+
+#[test]
 fn logic_gates_resolve_to_objects() {
     use ll_formats::{level, logic};
     let (Some(ex), Some(spr)) = (load("dos/GRA/EXPRESS.PAK"), load("dos/GRA/SPRITES.PAK")) else {
@@ -295,5 +371,61 @@ fn beyond_tiles() {
         // black with six stars
         assert_eq!(colours(&t), [0, 6, 7, 13, 14].into());
         assert_eq!(t.iter().filter(|&&c| c != 0 && c != 7).count(), 6);
+    }
+}
+
+#[test]
+fn shadoworlds_inventory_icons() {
+    use ll_formats::blk;
+    use ll_formats::module::{self, IconPick, IconWhen, SW_TYPE_NAMES};
+    let Some(d2) = load(SWA2) else { return };
+    let amiga = |n: &str| module::icons(&dos2_file(&d2, &format!("{n}.obj")));
+    let pick = |n: &str| {
+        amiga(n)
+            .unwrap()
+            .cases
+            .iter()
+            .map(|c| (c.when, c.pick))
+            .collect::<Vec<_>>()
+    };
+    // the torch has no spent icon; chests and books open in any member's hand
+    assert_eq!(
+        pick("ttorch"),
+        [
+            (Some(IconWhen::Lit), IconPick::Index(0)),
+            (None, IconPick::Index(1))
+        ]
+    );
+    assert_eq!(
+        pick("tbook")[0],
+        (Some(IconWhen::Open { any: true }), IconPick::Index(1))
+    );
+    assert_eq!(
+        pick("tkey"),
+        [(
+            None,
+            IconPick::Frame {
+                mask: None,
+                wrap: Some(9)
+            }
+        )]
+    );
+    // the bow reads its frame but never adds it: always the first icon
+    assert_eq!(pick("tbow"), [(None, IconPick::Index(0))]);
+    assert!(amiga("tsword").unwrap().unmodelled);
+    // DOS `T.BLK` entry k is type k: the same icons and rules
+    let blk_path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../gamedata/shadoworlds/dos/T.BLK");
+    let Ok(t) = std::fs::read(blk_path) else {
+        eprintln!("skipping: gamedata/shadoworlds/dos/T.BLK not present");
+        return;
+    };
+    let entries = blk::entries(&t).unwrap();
+    for (k, name) in SW_TYPE_NAMES.iter().enumerate().skip(1) {
+        let Some(&e) = entries.get(k) else { continue };
+        if e.starts_with(b"ICE!") || e.starts_with(b"Ice!") {
+            continue;
+        }
+        assert_eq!(amiga(name), module::icons(e), "{name}");
     }
 }

@@ -45,8 +45,18 @@ pub trait GameRules: Send + Sync {
     /// Monster melee damage on a hit, by damage class, before FORCE (monsters.md, `$151B8`).
     fn monster_melee_damage(&self, rng: &Rng, class: i32, armour: i32) -> i32;
 
+    /// An arrow's power at the shot (its `+0x1E`, `$1076C`): by the shooter's combat and magic
+    /// levels and the shot's charge cost (combat.md "Bow").
+    fn arrow_power(&self, combat_level: i32, magic_level: i32, cost: i32) -> i32;
+
+    /// What an arrow of `power` does on impact against `defence` (armour); 0 means no damage
+    /// (combat.md "The arrow").
+    fn arrow_cut(&self, power: i32, defence: i32) -> i32;
+
     /// Arrow damage on impact; 0 means no damage (combat.md "The arrow").
-    fn arrow_damage(&self, combat_level: i32, magic_level: i32, cost: i32, defence: i32) -> i32;
+    fn arrow_damage(&self, combat_level: i32, magic_level: i32, cost: i32, defence: i32) -> i32 {
+        self.arrow_cut(self.arrow_power(combat_level, magic_level, cost), defence)
+    }
 
     /// Damage per projectile of spell `id`, or None for a non-damage spell or no magic.
     fn spell_damage(&self, id: usize, power: i32, magic_level: i32) -> Option<i32>;
@@ -142,10 +152,13 @@ impl GameRules for Shadowlands {
         self.armour_cut(d, armour).unwrap_or(d)
     }
 
-    fn arrow_damage(&self, combat_level: i32, magic_level: i32, cost: i32, defence: i32) -> i32 {
+    fn arrow_power(&self, combat_level: i32, magic_level: i32, cost: i32) -> i32 {
         let bow = &self.rules.bow;
-        let d = bow.damage.at((combat_level + magic_level) / 2 + cost - 1);
-        (d - bow.armour.at(defence / 10)).max(0)
+        bow.damage.at((combat_level + magic_level) / 2 + cost - 1)
+    }
+
+    fn arrow_cut(&self, power: i32, defence: i32) -> i32 {
+        (power - self.rules.bow.armour.at(defence / 10)).max(0)
     }
 
     fn spell_damage(&self, id: usize, power: i32, magic_level: i32) -> Option<i32> {

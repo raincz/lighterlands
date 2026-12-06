@@ -100,6 +100,33 @@ fn party_values() {
     // balance.md "Character creation"
     assert_eq!(r.party.creation.strength, [5, 20]);
     assert_eq!(r.party.creation.hp, [10, 30]);
+    // party.md "Inventory": capacity (strength + 30)·4 in 1/4 kg
+    assert_eq!(r.party.capacity(20), 200);
+    // the wizard starts from a template that exists, and a bad one is rejected
+    assert!(r.party.template(&r.wizard.template).is_some());
+    assert!(Rules::parse("inherits = \"shadowlands\"\n[wizard]\ntemplate = \"NOBODY\"\n").is_err());
+}
+
+/// movement.md "Throw": flight ticks are `octlen(d) >> 6`, capped at
+/// `max(6, R[strength] − (weight/4 − 4))`. O1: strength 20, a ration (2), 2.9 cells → 11;
+/// O2: the cap for strength 20 and a ration is 15. R[0] holds R[1] (D-T6).
+#[test]
+fn thrown_flight_ticks() {
+    let r = sl();
+    let t = &r.thrown;
+    assert_eq!(t.range.len(), 100);
+    assert_eq!((t.range.at(1), t.range.at(20), t.range.at(99)), (8, 11, 25));
+    assert_eq!(t.flight_ticks(742, 20, 2, 4), 11);
+    assert_eq!(t.flight_ticks(0x1000, 20, 2, 4), 15);
+    // a 2.5 kg sword: 11 − (2 − 4) = 13; a heavy chest (10 kg): 11 − 6 = 5 → at least 6
+    assert_eq!(t.flight_ticks(0x1000, 20, 10, 4), 13);
+    assert_eq!(t.flight_ticks(0x1000, 20, 40, 4), 6);
+    assert_eq!(
+        t.flight_ticks(0x1000, 0, 2, 4),
+        t.flight_ticks(0x1000, 1, 2, 4)
+    );
+    assert_eq!(t.height.at(1), 3);
+    assert_eq!(t.height.at(40), 18);
 }
 
 #[test]

@@ -94,6 +94,28 @@ pub struct Object {
     pub carried: bool,
     /// A missile in flight or bursting (`crate::combat`).
     pub flight: Option<crate::combat::Flight>,
+    /// A thrown item in flight (`crate::items`).
+    pub thrown: Option<crate::items::Throw>,
+    /// A container's contents (chests, books): indices into the same level's objects.
+    pub contents: Vec<usize>,
+    /// An item's `+0x1E` / `+0x1F`: condition, charges, fuel, power or nourishment, and its
+    /// maximum; an altar's uses left.
+    pub charges: i32,
+    pub max_charges: i32,
+    /// A key's or lock's code (`+0x20`); −1 none.
+    pub code: i32,
+    /// A coin slot's counters still wanted: gold, silver, copper (by coin frame).
+    pub coins: [i32; 3],
+    /// A lit torch off its wall: game ticks to its next fuel point (`ttorch+$150`); 0 until
+    /// it starts counting.
+    pub burn: u32,
+    /// A torch's light rising (1) after lighting, or fading (−1) after putting out.
+    pub fade: i8,
+    /// Bones: the member they belong to.
+    pub bones_of: Option<usize>,
+    /// A use request waiting for its next tick (`+0x14` bit 6, `+0x1C`): the item used, or
+    /// None.
+    pub request: Option<Option<usize>>,
 }
 
 impl Object {
@@ -140,8 +162,27 @@ impl Object {
             extent: (0, 0),
             glow: o.glow,
             carried: o.carried,
-            ..Object::blank()
+            contents: o.contents.clone(),
+            ..Object::blank().with_params(&o.params)
         }
+    }
+
+    /// The typed state its record parameters give: charges / fuel / uses and their maximum,
+    /// a key or lock code, a slot's coin counters.
+    fn with_params(mut self, p: &serde_json::Value) -> Object {
+        let int = |k: &str| p.get(k).and_then(|v| v.as_i64()).map(|v| v as i32);
+        self.charges = int("charges").or(int("fuel")).or(int("uses")).unwrap_or(0);
+        self.max_charges = int("max")
+            .or(int("max_fuel"))
+            .or(int("uses"))
+            .unwrap_or(self.charges);
+        self.code = int("key_code").unwrap_or(-1);
+        if let Some(c) = p.get("coins_required").and_then(|v| v.as_array()) {
+            for (k, v) in c.iter().take(3).enumerate() {
+                self.coins[k] = v.as_i64().unwrap_or(0) as i32;
+            }
+        }
+        self
     }
 
     /// An object with nothing set: the base the constructors fill in.
@@ -182,6 +223,16 @@ impl Object {
             glow: None,
             carried: false,
             flight: None,
+            thrown: None,
+            contents: Vec::new(),
+            charges: 0,
+            max_charges: 0,
+            code: -1,
+            coins: [0; 3],
+            burn: 0,
+            fade: 0,
+            bones_of: None,
+            request: None,
         }
     }
 
@@ -300,6 +351,11 @@ pub struct World {
     pub rng: Rng,
     /// The game's rules (`rules/<game>.toml`) and the per-game formulas over them.
     pub rules: Box<dyn GameRules>,
+    /// Use requests made this tick (target, item), reaching their targets after the object
+    /// loop (`$2D70`; unbounded: D-G5).
+    pub uses: Vec<(usize, Option<usize>)>,
+    /// The ending's lock was opened (party.md, Winning).
+    pub won: bool,
 }
 
 impl World {
@@ -319,6 +375,8 @@ impl World {
             tick: 0,
             rng: Rng(0x2b41_1d87),
             rules,
+            uses: Vec::new(),
+            won: false,
         };
         w.level.init();
         w
@@ -339,6 +397,8 @@ impl World {
         let glow = params
             .get("glow")
             .and_then(|g| serde_json::from_value(g.clone()).ok());
+        // a new object weighs what its module says (`objects_setup_level` `$3734`)
+        let weight = def.map_or(0, |t| t.weight);
         let mut o = Object {
             arch,
             beh,
@@ -347,11 +407,12 @@ impl World {
             y,
             lit: glow.is_some(),
             glow,
+            weight,
             carried: params.get("carried").and_then(|v| v.as_bool()) == Some(true),
             monster: beh.monster.then(|| MonsterAi::from_params(&params)),
-            params,
-            ..Object::blank()
+            ..Object::blank().with_params(&params)
         };
+        o.params = params;
         if let Some(Some(st)) = self.data.sprites.get(type_name)
             && let Some([ex, ey]) = st.extent
         {
@@ -364,7 +425,7 @@ impl World {
         self.level.objects.len() - 1
     }
 
-    fn build_level(data: &GameData, index: usize) -> Level {
+    pub(crate) fn build_level(data: &GameData, index: usize) -> Level {
         let lf = &data.levels[index];
         let (w, h) = (lf.width as i32, lf.height as i32);
         let slot = |v: i8| (v >= 0).then_some(v as u8);
@@ -615,7 +676,10 @@ impl World {
         }
     }
 
-    /// Advance one tick.
+    /// Advance one tick, in retail's order (`game_tick_objects` `$FA52`, then the main
+    /// loop's damage, use queue, events and gates): the members' life (metabolism,
+    /// level-ups, boosts, encumbrance, dying), the members' orders and walks, thrown items,
+    /// the object loop, the use queue, the gates, then the members' pending damage.
     pub fn step(&mut self) {
         self.tick += 1;
         let carried: Vec<_> = self
@@ -624,9 +688,15 @@ impl World {
             .filter_map(|m| m.body.glow.map(|g| (m.body.cell(), g)))
             .collect();
         self.level.relight_with(carried);
+        self.party_life_tick();
         self.party_tick();
+        self.carry_sync();
+        self.thrown_tick();
         self.update_objects();
+        self.carry_sync();
+        self.drain_uses();
         self.run_logic();
+        self.apply_damage();
         // the view follows the leader to the level a teleporter took it to
         if let Some(l) = self.party.first().map(|m| m.level)
             && l != self.level.index
@@ -681,6 +751,12 @@ impl World {
             if self.level.objects[i].door_step != 0 {
                 self.step_door(i);
             }
+            if self.level.objects[i].request.is_some() {
+                self.use_tick(i);
+            }
+            if self.level.objects[i].item_kind() == Some(crate::behaviour::ItemKind::Torch) {
+                self.torch_tick(i);
+            }
             match self.level.objects[i].beh.touch {
                 Some(Touch::Drop) => self.pit_tick(i),
                 Some(Touch::Send) => self.teleporter_tick(i),
@@ -693,6 +769,10 @@ impl World {
             }
             if o.beh.missile {
                 self.missile_tick(i);
+                continue;
+            }
+            if o.beh.arrow {
+                self.arrow_tick(i);
                 continue;
             }
             if let Some(ai) = self.level.objects[i].monster.as_mut() {
@@ -795,34 +875,41 @@ impl World {
             self.carry_follow(i);
             return;
         }
-        let o = &mut self.level.objects[i];
-        let mut copy = o.clone();
-        o.gone = true;
-        o.hidden = true;
-        if copy.beh.missile {
+        if self.level.objects[i].beh.missile || self.level.objects[i].beh.arrow {
+            let o = &mut self.level.objects[i];
+            o.gone = true;
+            o.hidden = true;
             return;
         }
-        copy.x = x;
-        copy.y = y;
-        let carried = copy.monster.as_ref().and_then(|a| a.carries);
-        let item = carried.and_then(|c| {
-            let it = self.level.objects.get_mut(c).filter(|it| !it.gone)?;
-            let mut item = it.clone();
-            it.gone = true;
-            it.hidden = true;
-            item.x = x;
-            item.y = y;
-            Some(item)
-        });
-        let dest = self
-            .stored
-            .entry(level)
-            .or_insert_with(|| Self::build_level(&self.data, level));
-        if let Some(a) = copy.monster.as_mut() {
-            a.carries = item.is_some().then_some(dest.objects.len() + 1);
+        let here = self.level.index;
+        let carried = self.level.objects[i]
+            .monster
+            .as_ref()
+            .and_then(|a| a.carries);
+        // the object and what it holds (`contents_follow` `$13D4A`); a thrown item's flight
+        // ends (its slot is cancelled)
+        let Some(k) = self.transfer(i, here, level) else {
+            return;
+        };
+        let item = carried.and_then(|c| self.transfer(c, here, level));
+        let dest = self.level_mut(level);
+        let o = &mut dest.objects[k];
+        o.x = x;
+        o.y = y;
+        o.thrown = None;
+        if let Some(a) = o.monster.as_mut() {
+            a.carries = item;
         }
-        dest.objects.push(copy);
-        dest.objects.extend(item);
+        if let Some(c) = item {
+            let it = &mut dest.objects[c];
+            it.x = x;
+            it.y = y;
+        }
+        for c in dest.objects[k].contents.clone() {
+            let it = &mut dest.objects[c];
+            it.x = x;
+            it.y = y;
+        }
     }
 
     /// A pit's tick (`tpit+$58`): after a touch it scans for 4 ticks, with a 0x60 box against
@@ -860,7 +947,14 @@ impl World {
         }
         for j in 0..self.level.objects.len() {
             let o = &mut self.level.objects[j];
-            if j == i || o.hidden || o.gone || o.carried || o.transit != 0 || o.beh.pit_proof {
+            if j == i
+                || o.hidden
+                || o.gone
+                || o.carried
+                || o.airborne()
+                || o.transit != 0
+                || o.beh.pit_proof
+            {
                 continue;
             }
             if !collision::overlap(at, half, (o.x, o.y), collision::half_extents(o)) {
@@ -990,21 +1084,32 @@ impl World {
             !o.hidden
                 && !o.gone
                 && o.transit == 0
+                && !o.airborne()
                 && collision::overlap(at, half, (o.x, o.y), collision::half_extents(o))
         };
+        let p = &self.rules.rules().party;
+        let (member_mul, bones_mul) = (p.plate_weight_mul as u64, p.bones_weight_mul as u64);
         let members: u64 = self
             .party
             .iter()
             .filter(|m| m.level == here && on(&m.body))
-            .map(|m| m.body.weight as u64 * 4)
+            .map(|m| m.body.weight as u64 * member_mul)
             .sum();
+        // carried items count where their carrier stands (they sit at its position)
         let objects: u64 = self
             .level
             .objects
             .iter()
             .enumerate()
             .filter(|&(j, o)| j != i && on(o))
-            .map(|(_, o)| o.weight as u64)
+            .map(|(_, o)| {
+                o.weight as u64
+                    * if o.item_kind() == Some(crate::behaviour::ItemKind::Bones) {
+                        bones_mul
+                    } else {
+                        1
+                    }
+            })
             .sum();
         let sum = members + objects;
         let p = &mut self.level.objects[i];
@@ -1034,9 +1139,9 @@ fn apply_action(lvl: &mut Level, target: usize, action: u16) {
     match action & 0xf {
         0 | 1 => o.change_requested = true,
         2 => {
-            // `evt_hide` `$2C52`: wakes every trigger first; a teleporter stays shown one more
-            // tick (`defers_hide`)
-            if o.hidden {
+            // `evt_hide` `$2C52`: refused for a carried or hidden object; wakes every trigger
+            // first; a teleporter stays shown one more tick (`defers_hide`)
+            if o.hidden || o.carried {
                 return;
             }
             lvl.arm_triggers();

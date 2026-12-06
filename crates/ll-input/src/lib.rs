@@ -106,6 +106,85 @@ pub fn click_command(world: &World, i: usize) -> Option<Command> {
     command_for(world, i, take)
 }
 
+/// What a member's click on an object means with the game's normal cursor (retail's cursor
+/// modes folded into one, interaction.md "From click to action"; design.md, Controls). The
+/// front end turns each into the member's order (`World::order_*`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Intent {
+    /// Show its message (signs, plaques).
+    Read(usize),
+    /// Attack the creature (`World::order_attack`).
+    Attack(usize),
+    /// Walk to the item and take it (`World::order_take`).
+    Take(usize),
+    /// Pull the lever or brick (`World::order_operate`).
+    Operate(usize),
+    /// Use the hand item on the lock, slot, fountain or altar (`World::order_use`).
+    Use(usize),
+    /// Drink at the fountain (`World::order_examine`).
+    Drink(usize),
+}
+
+/// The intent of member `m`'s click on object `i`. `holding`: the item (an object of the
+/// current level) on the cursor, to be put into the hand first; then only a use is meant,
+/// on what that item would do something with. Without it: read, attack, take, operate, use
+/// the hand item (when the use would do something: `World::use_would_act`, so a casual
+/// click never spends an altar on a sword in perfect condition), or drink, in that order.
+pub fn intent(world: &World, m: usize, i: usize, holding: Option<usize>) -> Option<Intent> {
+    let o = world.level.objects.get(i)?;
+    if o.gone || o.hidden {
+        return None;
+    }
+    if let Some(item) = holding {
+        return world.use_would_act(i, Some(item)).then_some(Intent::Use(i));
+    }
+    if world.message(i).is_some() {
+        Some(Intent::Read(i))
+    } else if o.attackable() {
+        Some(Intent::Attack(i))
+    } else if world.can_take(i) {
+        Some(Intent::Take(i))
+    } else if world.can_operate(i) {
+        Some(Intent::Operate(i))
+    } else if world.use_would_act(i, world.slot(m, ll_sim::items::HAND)) {
+        Some(Intent::Use(i))
+    } else if world.can_examine(i) && o.beh.uses.is_some() {
+        Some(Intent::Drink(i))
+    } else {
+        None
+    }
+}
+
+/// The object under window pixel `cursor` that member `m` has an intent for (see `intent`),
+/// and that intent.
+pub fn pick_intent(
+    world: &World,
+    cam: &Camera,
+    size: (u32, u32),
+    cursor: (f32, f32),
+    m: usize,
+    holding: Option<usize>,
+) -> Option<Intent> {
+    let i = pick_where(world, cam, size, cursor, |i, _| {
+        intent(world, m, i, holding).is_some()
+    })?;
+    intent(world, m, i, holding)
+}
+
+impl Intent {
+    /// The object it acts on.
+    pub fn object(self) -> usize {
+        match self {
+            Intent::Read(i)
+            | Intent::Attack(i)
+            | Intent::Take(i)
+            | Intent::Operate(i)
+            | Intent::Use(i)
+            | Intent::Drink(i) => i,
+        }
+    }
+}
+
 /// Keep the view's centre over the level proper: columns 1 to w−2, rows 0 to h−2 (the cells
 /// around them are the edge ring, which the original draws but never lets anyone enter).
 pub fn clamp_focus(cam: &mut Camera, world: &World) {

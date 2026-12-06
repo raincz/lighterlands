@@ -3,15 +3,35 @@
 //! running world. Development controls live in the editor, `ll-editor`.
 //!
 //!   Q / E   rotate        wheel / Z / X   zoom        R   reset the view
-//!   click   read a sign   Esc             close / quit
+//!   click   read a sign   Esc             close (message, cursor item, inventory, tool) / quit
 //!   without --wizard:  WASD / arrows move the view
 //!   with --wizard (design.md, Wizard mode): one fixed character with special powers, the
 //!   view follows it
 //!     WASD / arrows   walk (relative to the screen)
-//!     click           walk there (straight, stops at the first obstacle), or read a sign
+//!     click, with the normal cursor (what it would act on is highlighted):
+//!       a sign: read it; a monster: attack it (walk up and swing, or shoot with a bow);
+//!       an item: walk there and take it into the hand; a lever or brick: pull it;
+//!       a lock, slot, fountain or altar the hand item fits: use the hand item on it;
+//!       a fountain otherwise: drink; anywhere else: walk there (straight, stops at the first
+//!       obstacle)
+//!     Shift+click     throw the item on the cursor, else the hand item, toward that point
+//!     Ctrl+click      shoot the bow in the hand at that point
+//!     the character panel (top left): name, HP (the wizard's may go below 0), FORCE, food
+//!     and water, the hand and the worn shield; click it (or press I) to open or close
+//!     the inventory: the ring of slots 0-15 (0 is the hand), the worn shield, the boxes of
+//!     a chest or book in the hand, the sheet, and EAT / LIGHT / SLEEP buttons
+//!     an item on the cursor: click a slot (panel or inventory) to pick its item up, another
+//!       slot to swap them, the same slot to put it back; then
+//!       click the character    eat or drink it
+//!       click a container box  put it into the chest or book in the hand (a box with no
+//!                              item on the cursor takes its item out to a free slot)
+//!       click a lock, slot, fountain or altar   put it in the hand and use it there
+//!       click the floor        put it in the hand, walk there and put it down
+//!     I inventory   F eat or drink the hand item   T light or put out the hand torch
+//!     [ / ] rotate the ring of slots
 //!     the WIZARD panel (top right): the wizard's step size in percent of a cell per tick
 //!     (retail 12.5; click < or >, or press , and .), the damage it has taken in all, then
-//!     the cursor tools;
+//!     the cursor tools; tools override the normal cursor;
 //!     click a tool or press its number to select it, again to go back to the normal cursor
 //!     (Esc also does):
 //!       1 TELEPORT   the wizard jumps to the clicked spot
@@ -23,20 +43,27 @@
 //!                    dies as from a blow, playing its death and dropping what it carries
 //!
 //! usage: lighterlands [--game shadowlands|shadoworlds] [--data <BAKE_DIR>] [--level N]
-//!                     [--wizard [--at X,Y] [--tool N]] [--size WxH] [--shot out.png [--ticks N]]
+//!                     [--wizard [--at X,Y] [--tool N] [--inventory]] [--size WxH]
+//!                     [--shot out.png [--ticks N]]
 //!   --game G: play game G (sl/sw for short; default shadowlands), baked or updated first
 //!             from gamedata/G/ when needed (gamedata/README.md); --data opens a bake as it is
 //!   --level N: start on level N (a developer switch until there is a party and saving)
 //!   --wizard: play the wizard; --at X,Y puts it there (in cells; default: the free spot
-//!             nearest the level's centre); --tool N starts with tool N selected
+//!             nearest the level's centre); --tool N starts with tool N selected;
+//!             --inventory starts with the inventory open
 //!   --shot: render one frame headless after N ticks and exit
 
+mod cursor;
+mod hud;
+
 use anyhow::{Context, Result, bail};
-use ll_input::{CameraControl, Command, click_command, pick, pick_any, pick_where};
+use hud::{Hud, View, Zone};
+use ll_input::{CameraControl, Intent, pick, pick_any, pick_intent, pick_where};
 use ll_render::glam::Vec2;
 use ll_render::surface::WindowSurface;
 use ll_render::winit;
 use ll_render::{Camera, Renderer, ui};
+use ll_sim::items::HAND;
 use ll_sim::{CELL, Game, TICK_HZ, World};
 use std::path::PathBuf;
 use std::time::Instant;
@@ -48,6 +75,8 @@ struct Args {
     at: Option<(f32, f32)>,
     /// The wizard tool selected at start (index into `TOOLS`).
     tool: Option<usize>,
+    /// Start with the inventory open.
+    inventory: bool,
     size: (u32, u32),
     shot: Option<PathBuf>,
     ticks: u64,
@@ -60,6 +89,7 @@ fn parse_args() -> Result<Args> {
         wizard: false,
         at: None,
         tool: None,
+        inventory: false,
         size: (1280, 800),
         shot: None,
         ticks: 0,
@@ -84,6 +114,7 @@ fn parse_args() -> Result<Args> {
             }
             "--shot" => a.shot = Some(PathBuf::from(v()?)),
             "--wizard" => a.wizard = true,
+            "--inventory" => a.inventory = true,
             "--tool" => {
                 let n: usize = v()?.parse()?;
                 anyhow::ensure!((1..=TOOLS.len()).contains(&n), "--tool 1-{}", TOOLS.len());
@@ -161,12 +192,18 @@ fn main() -> Result<()> {
         let px = ll_render::capture(&gpu, args.size, |view| {
             r.render(&gpu, &world, &cam, view, w, h, 0.0)?;
             if !world.party.is_empty() {
-                let mut menu = ui::Overlay::new(&gpu, &args.data, ll_render::COLOR_FORMAT)?;
-                menu.anchor = ui::Anchor::TopRight;
+                let mut hud = Hud::new(&gpu, &args.data, ll_render::COLOR_FORMAT)?;
                 let lines = menu_lines(&world.party[0]);
-                let style = menu_style(args.tool);
-                menu.set_message(&gpu, Some((&lines, style)));
-                menu.draw(&gpu, view, w, h, cam.zoom);
+                let v = View {
+                    member: Some(0),
+                    inventory: args.inventory,
+                    held: None,
+                    menu: Some((&lines, menu_style(args.tool))),
+                    message: None,
+                    cursor: None,
+                };
+                hud.update(&gpu, &world, &v, args.size, cam.zoom);
+                hud.draw(&gpu, view, w, h, cam.zoom);
             }
             Ok(())
         })?;
@@ -177,6 +214,7 @@ fn main() -> Result<()> {
     let event_loop = EventLoop::new()?;
     let app_wizard = !world.party.is_empty();
     let args_tool = args.tool.filter(|_| app_wizard).map(|k| TOOLS[k].0);
+    let inventory = args.inventory && app_wizard;
     let mut app = App {
         cam: initial_camera(&world),
         args,
@@ -194,7 +232,11 @@ fn main() -> Result<()> {
         key_walking: false,
         shown: None,
         tool: args_tool,
+        inventory,
+        held: None,
+        held_item: None,
         shift: false,
+        ctrl: false,
         display: event_loop.owned_display_handle(),
     };
     event_loop.run_app(&mut app)?;
@@ -223,17 +265,26 @@ struct App {
     shown: Option<Vec<String>>,
     /// The wizard's cursor tool; None is the normal cursor.
     tool: Option<Tool>,
-    /// Shift is held (the DAMAGE tool kills).
+    /// The inventory panel is open.
+    inventory: bool,
+    /// The slot whose item is on the cursor. The item stays in its slot until it is placed
+    /// (deviations.md D-C11).
+    held: Option<usize>,
+    /// The object on the cursor, so `held` follows it when the inventory shifts (a put or
+    /// throw rotates the ring, a take replaces the hand).
+    held_item: Option<usize>,
+    /// Shift is held (throw; the DAMAGE tool kills).
     shift: bool,
+    /// Ctrl is held (shoot).
+    ctrl: bool,
     display: winit::event_loop::OwnedDisplayHandle,
 }
 
 struct WindowState {
     win: WindowSurface,
     renderer: Renderer,
-    overlay: ui::Overlay,
-    /// The wizard's tool panel (top right).
-    menu: ui::Overlay,
+    /// The panels: character, inventory, WIZARD, cursor item, message.
+    hud: Hud,
 }
 
 /// The wizard's cursor tools, in panel order (key = position + 1).
@@ -255,20 +306,16 @@ const TOOLS: [(Tool, &str); 4] = [
 /// Hit points the DAMAGE tool takes per click: a few clicks kill most monsters.
 const TOOL_DAMAGE: u32 = 25;
 
+/// The member the player controls (the wizard; the party comes later).
+const ME: usize = 0;
+
 impl App {
     fn init(&mut self, el: &ActiveEventLoop) -> Result<()> {
         let title = format!("Lighterlands: {}", self.world.data.game.title());
         let win = WindowSurface::new(el, &self.display, &title, self.args.size)?;
         let renderer = Renderer::new(&win.gpu, &self.args.data, win.format())?;
-        let overlay = ui::Overlay::new(&win.gpu, &self.args.data, win.format())?;
-        let mut menu = ui::Overlay::new(&win.gpu, &self.args.data, win.format())?;
-        menu.anchor = ui::Anchor::TopRight;
-        self.state = Some(WindowState {
-            win,
-            renderer,
-            overlay,
-            menu,
-        });
+        let hud = Hud::new(&win.gpu, &self.args.data, win.format())?;
+        self.state = Some(WindowState { win, renderer, hud });
         Ok(())
     }
 
@@ -280,14 +327,14 @@ impl App {
         self.controls
             .update(&mut self.cam, &self.world, dt, width, false);
         // the wizard walks in the held keys' direction (renewed each frame: the view may turn)
-        if !self.world.party.is_empty() {
+        if self.wizard() {
             let held = ll_input::walk_direction(&self.cam, &self.controls.held);
             if let Some(dir) = held {
-                self.world.order_heading(0, Some(dir));
+                self.world.order_heading(ME, Some(dir));
                 self.key_walking = true;
             } else if self.key_walking {
                 self.key_walking = false;
-                self.world.order_stop(0);
+                self.world.order_stop(ME);
             }
         }
         // the world runs at a fixed tick, and stops while a message is up
@@ -299,10 +346,35 @@ impl App {
                 self.acc -= step;
             }
         }
+        self.follow_held();
         // the view follows the wizard
         if let Some(p) = wizard_at(&self.world) {
             self.cam.focus = p;
             ll_input::clamp_focus(&mut self.cam, &self.world);
+        }
+    }
+
+    /// Keep the cursor on the same item: newly picked up, remember which object it is; when
+    /// the inventory has shifted, find its slot again; when no slot holds it any more (eaten,
+    /// thrown, burnt out, put down, the wizard died…), clear the cursor. Run after every
+    /// click and every tick.
+    fn follow_held(&mut self) {
+        let slot = |s: usize| self.world.slot(ME, s);
+        match (self.held, self.held_item) {
+            (None, _) => self.held_item = None,
+            (Some(s), None) => {
+                self.held_item = slot(s);
+                if self.held_item.is_none() {
+                    self.held = None;
+                }
+            }
+            (Some(s), Some(obj)) if slot(s) == Some(obj) => {}
+            (Some(_), Some(obj)) => {
+                self.held = (0..ll_sim::items::SLOTS).find(|&k| slot(k) == Some(obj));
+                if self.held.is_none() {
+                    self.held_item = None;
+                }
+            }
         }
     }
 
@@ -312,7 +384,7 @@ impl App {
 
     /// Change the wizard's step size by `n` increments of `STEP_INC` % of a cell.
     fn change_step(&mut self, n: i32) {
-        let Some(m) = self.world.party.get_mut(0) else {
+        let Some(m) = self.world.party.get_mut(ME) else {
             return;
         };
         let pct = (m.step as f32 * 100.0 / CELL as f32 / STEP_INC).round() + n as f32;
@@ -332,13 +404,26 @@ impl App {
         }
     }
 
-    /// The object the cursor is on, as the current tool sees it.
-    fn hovered(&self) -> Option<usize> {
+    /// The window size and the cursor, when the cursor is on the world (not on a panel).
+    fn world_cursor(&self) -> Option<((u32, u32), (f32, f32))> {
         let (st, c) = (self.state.as_ref()?, self.cursor?);
         let size = st.win.size();
-        if self.wizard() && st.menu.contains(c, size.0, size.1, self.cam.zoom) {
+        (!st.hud.covers(c, size, self.cam.zoom)).then_some((size, c))
+    }
+
+    /// What a click with the normal cursor would do to the object under it.
+    fn intent(&self) -> Option<Intent> {
+        let (size, c) = self.world_cursor()?;
+        if !self.wizard() || self.shift || self.ctrl {
             return None;
         }
+        let holding = self.held.and_then(|s| self.world.slot(ME, s));
+        pick_intent(&self.world, &self.cam, size, c, ME, holding)
+    }
+
+    /// The object the cursor is on, as the current tool (or the normal cursor) sees it.
+    fn hovered(&self) -> Option<usize> {
+        let (size, c) = self.world_cursor()?;
         match self.tool {
             Some(Tool::Operate) => {
                 pick_where(&self.world, &self.cam, size, c, |_, o| o.beh.operable())
@@ -347,11 +432,26 @@ impl App {
             Some(Tool::Damage) => pick_where(&self.world, &self.cam, size, c, |_, o| {
                 o.monster.as_ref().is_some_and(|a| a.hp != 0)
             }),
-            _ => pick(&self.world, &self.cam, size, c).filter(|&i| self.world.message(i).is_some()),
+            Some(Tool::Teleport) => None,
+            None if self.wizard() => self.intent().map(Intent::object),
+            None => {
+                pick(&self.world, &self.cam, size, c).filter(|&i| self.world.message(i).is_some())
+            }
         }
     }
 
+    /// A left click. When it changes which slot is on the cursor (a pick-up, a swap, a
+    /// put-back), the cursor learns the new item.
     fn click(&mut self) {
+        let before = self.held;
+        self.click_inner();
+        if self.held != before {
+            self.held_item = None;
+        }
+        self.follow_held();
+    }
+
+    fn click_inner(&mut self) {
         if self.shown.take().is_some() {
             return;
         }
@@ -359,30 +459,11 @@ impl App {
             return;
         };
         let size = st.win.size();
-        if self.wizard() && st.menu.contains(c, size.0, size.1, self.cam.zoom) {
-            let (row, col) = (
-                st.menu.line_at(c, size.0, size.1, self.cam.zoom),
-                st.menu.column_at(c, size.0, size.1, self.cam.zoom),
-            );
-            match (row, col) {
-                // the speed line's arrows
-                (Some(0), Some(col)) => {
-                    let line = &menu_lines(&self.world.party[0])[0];
-                    let at = |ch| line.find(ch).map(|i| line[..i].chars().count());
-                    if Some(col) == at('<') {
-                        self.change_step(-1);
-                    } else if Some(col) == at('>') {
-                        self.change_step(1);
-                    }
-                }
-                // the entries after the header
-                (Some(n), _) => {
-                    if let Some(&(t, _)) = n.checked_sub(HEADER).and_then(|k| TOOLS.get(k)) {
-                        self.toggle_tool(t);
-                    }
-                }
-                _ => {}
-            }
+        if let Some(z) = st.hud.zone_at(c, size, self.cam.zoom) {
+            self.panel_click(z);
+            return;
+        }
+        if st.hud.covers(c, size, self.cam.zoom) {
             return;
         }
         let ground = ll_input::ground_point(&self.cam, size, c);
@@ -393,7 +474,7 @@ impl App {
         match self.tool {
             Some(Tool::Teleport) => {
                 let level = self.world.level.index;
-                self.world.move_member_to(0, level, x, y);
+                self.world.move_member_to(ME, level, x, y);
             }
             Some(Tool::Operate) => {
                 if let Some(i) = self.hovered() {
@@ -414,14 +495,151 @@ impl App {
                     }
                 }
             }
-            None => match self.hovered().and_then(|i| click_command(&self.world, i)) {
-                Some(Command::Read(i)) => {
+            None if self.wizard() => self.world_click(x, y),
+            None => {
+                if let Some(i) = self.hovered() {
                     self.shown = self.world.message(i).map(<[String]>::to_vec);
                 }
-                // the normal cursor walks the wizard
-                _ if self.wizard() => self.world.order_walk(0, x, y),
-                _ => {}
+            }
+        }
+    }
+
+    /// A click on the world with the normal cursor, at floor point (x, y).
+    fn world_click(&mut self, x: i32, y: i32) {
+        if self.shift {
+            if self.bring_to_hand() {
+                self.world.order_throw(ME, x, y);
+            }
+            return;
+        }
+        if self.ctrl {
+            self.world.order_shoot(ME, x, y);
+            return;
+        }
+        match self.intent() {
+            Some(Intent::Read(i)) => self.shown = self.world.message(i).map(<[String]>::to_vec),
+            Some(Intent::Attack(i)) => {
+                self.world.order_attack(ME, i);
+            }
+            Some(Intent::Take(i)) => {
+                self.world.order_take(ME, i);
+            }
+            Some(Intent::Operate(i)) => {
+                self.world.order_operate(ME, i);
+            }
+            Some(Intent::Use(i)) => {
+                if self.bring_to_hand() || self.world.slot(ME, HAND).is_none() {
+                    self.world.order_use(ME, i);
+                }
+            }
+            Some(Intent::Drink(i)) => {
+                self.world.order_examine(ME, i);
+            }
+            None if self.held.is_some() => {
+                if self.bring_to_hand() {
+                    self.world.order_put(ME, x, y);
+                }
+            }
+            None => self.world.order_walk(ME, x, y),
+        }
+    }
+
+    /// Put the item on the cursor into the hand (`cursor::bring_to_hand`).
+    fn bring_to_hand(&mut self) -> bool {
+        cursor::bring_to_hand(&mut self.world, ME, &mut self.held)
+    }
+
+    /// A click on a panel.
+    fn panel_click(&mut self, z: Zone) {
+        let w = &mut self.world;
+        match z {
+            Zone::Menu(0, Some(col)) => {
+                // the speed line's arrows
+                let line = &menu_lines(&w.party[ME])[0];
+                let at = |ch| line.find(ch).map(|i| line[..i].chars().count());
+                if Some(col) == at('<') {
+                    self.change_step(-1);
+                } else if Some(col) == at('>') {
+                    self.change_step(1);
+                }
+            }
+            // the entries after the header
+            Zone::Menu(n, _) => {
+                if let Some(&(t, _)) = n.checked_sub(HEADER).and_then(|k| TOOLS.get(k)) {
+                    self.toggle_tool(t);
+                }
+            }
+            Zone::Slot(t) => cursor::slot_click(w, ME, &mut self.held, t),
+            Zone::Content(k) => cursor::content_click(w, ME, &mut self.held, k),
+            Zone::Body => match self.held.take() {
+                Some(s) => {
+                    w.consume(ME, s);
+                }
+                None => self.inventory = !self.inventory,
             },
+            Zone::Rotate(n) => {
+                w.rotate_ring(ME, n);
+                self.held = None;
+            }
+            Zone::Eat => {
+                w.consume(ME, HAND);
+            }
+            Zone::Torch => {
+                w.toggle_torch(ME);
+            }
+            Zone::Sleep => {
+                let asleep = w.party[ME].asleep;
+                w.set_asleep(ME, !asleep);
+            }
+        }
+    }
+
+    /// Esc: close the message, else drop the item off the cursor, else close the
+    /// inventory, else leave the tool; false when there was nothing to close.
+    fn escape(&mut self) -> bool {
+        if self.shown.take().is_some() || self.held.take().is_some() {
+            return true;
+        }
+        if self.inventory {
+            self.inventory = false;
+            return true;
+        }
+        if let Some(t) = self.tool {
+            self.toggle_tool(t);
+            return true;
+        }
+        false
+    }
+
+    fn key(&mut self, el: &ActiveEventLoop, code: KeyCode, repeat: bool) {
+        let tool_key = [
+            KeyCode::Digit1,
+            KeyCode::Digit2,
+            KeyCode::Digit3,
+            KeyCode::Digit4,
+        ]
+        .iter()
+        .position(|&k| k == code);
+        let wizard = self.wizard();
+        match code {
+            KeyCode::Enter | KeyCode::NumpadEnter if self.shown.is_some() => self.shown = None,
+            KeyCode::Escape => {
+                if !self.escape() {
+                    el.exit();
+                }
+            }
+            KeyCode::KeyR => ll_input::reset_view(&mut self.cam),
+            KeyCode::Comma if wizard => self.change_step(-1),
+            KeyCode::Period if wizard => self.change_step(1),
+            KeyCode::KeyI if wizard && !repeat => self.inventory = !self.inventory,
+            KeyCode::KeyF if wizard && !repeat => self.panel_click(Zone::Eat),
+            KeyCode::KeyT if wizard && !repeat => self.panel_click(Zone::Torch),
+            KeyCode::BracketLeft if wizard => self.panel_click(Zone::Rotate(-1)),
+            KeyCode::BracketRight if wizard => self.panel_click(Zone::Rotate(1)),
+            _ if !repeat && wizard && tool_key.is_some() => {
+                self.toggle_tool(TOOLS[tool_key.unwrap()].0);
+            }
+            _ => {}
         }
     }
 }
@@ -450,33 +668,7 @@ impl ApplicationHandler for App {
                 };
                 match event.state {
                     ElementState::Pressed => {
-                        let tool_key = [
-                            KeyCode::Digit1,
-                            KeyCode::Digit2,
-                            KeyCode::Digit3,
-                            KeyCode::Digit4,
-                        ]
-                        .iter()
-                        .position(|&k| k == code);
-                        match code {
-                            KeyCode::Escape | KeyCode::Enter | KeyCode::NumpadEnter
-                                if self.shown.is_some() =>
-                            {
-                                self.shown = None
-                            }
-                            KeyCode::Escape if self.tool.is_some() => {
-                                let t = self.tool.unwrap();
-                                self.toggle_tool(t);
-                            }
-                            KeyCode::Escape => el.exit(),
-                            KeyCode::KeyR => ll_input::reset_view(&mut self.cam),
-                            KeyCode::Comma if self.wizard() => self.change_step(-1),
-                            KeyCode::Period if self.wizard() => self.change_step(1),
-                            _ if !event.repeat && self.wizard() && tool_key.is_some() => {
-                                self.toggle_tool(TOOLS[tool_key.unwrap()].0);
-                            }
-                            _ => {}
-                        }
+                        self.key(el, code, event.repeat);
                         self.controls.press(code);
                     }
                     ElementState::Released => self.controls.release(code),
@@ -486,12 +678,23 @@ impl ApplicationHandler for App {
                 self.cursor = Some((position.x as f32, position.y as f32));
             }
             WindowEvent::CursorLeft { .. } => self.cursor = None,
-            WindowEvent::ModifiersChanged(m) => self.shift = m.state().shift_key(),
+            WindowEvent::ModifiersChanged(m) => {
+                self.shift = m.state().shift_key();
+                self.ctrl = m.state().control_key();
+            }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,
                 ..
             } => self.click(),
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Right,
+                ..
+            } => {
+                // right click: put the cursor item back
+                self.held = None;
+            }
             WindowEvent::MouseWheel { delta, .. } => {
                 let d = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y,
@@ -501,13 +704,26 @@ impl ApplicationHandler for App {
             }
             WindowEvent::RedrawRequested => {
                 self.update();
-                self.cam.highlight = if self.tool.is_some() {
+                self.cam.highlight = if self.wizard() || self.tool.is_some() {
                     self.hovered()
                 } else {
                     None
                 };
                 let time = self.start.elapsed().as_secs_f32();
-                let wizard = self.wizard();
+                let lines = self.world.party.first().map(menu_lines);
+                let v = View {
+                    member: self.wizard().then_some(ME),
+                    inventory: self.inventory,
+                    held: self.held,
+                    menu: lines.as_deref().map(|l| {
+                        let tool = self
+                            .tool
+                            .and_then(|t| TOOLS.iter().position(|&(x, _)| x == t));
+                        (l, menu_style(tool))
+                    }),
+                    message: self.shown.as_deref(),
+                    cursor: self.cursor,
+                };
                 let Some(s) = &mut self.state else { return };
                 let Some(frame) = s.win.frame() else { return };
                 let view = frame.texture.create_view(&Default::default());
@@ -518,18 +734,9 @@ impl ApplicationHandler for App {
                 {
                     eprintln!("render: {e:#}");
                 }
-                if wizard {
-                    let lines = menu_lines(&self.world.party[0]);
-                    let style = menu_style(
-                        self.tool
-                            .and_then(|t| TOOLS.iter().position(|&(x, _)| x == t)),
-                    );
-                    s.menu.set_message(&s.win.gpu, Some((&lines, style)));
-                    s.menu.draw(&s.win.gpu, &view, w, h, self.cam.zoom);
-                }
-                let msg = self.shown.as_deref().map(|m| (m, ui::Style::Plaque));
-                s.overlay.set_message(&s.win.gpu, msg);
-                s.overlay.draw(&s.win.gpu, &view, w, h, self.cam.zoom);
+                s.hud
+                    .update(&s.win.gpu, &self.world, &v, (w, h), self.cam.zoom);
+                s.hud.draw(&s.win.gpu, &view, w, h, self.cam.zoom);
                 s.win.present(frame);
             }
             _ => {}

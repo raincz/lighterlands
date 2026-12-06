@@ -58,8 +58,12 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// 26 = monster AI fields (`period`, `countdown`, `counter`, `scan`, `sight`, light and
 /// ranged flags; `speed` renamed `scan_nibble`), objects' `glow`, levels' `daylight`,
 /// `sentient` and `pursuit_speedup` components; 27 = objects' `carried`, monsters'
-/// `damage_class`, the `attacks` and `missile` components and types' `fires`.
-pub const BAKE_FORMAT: u32 = 27;
+/// `damage_class`, the `attacks` and `missile` components and types' `fires`; 28 = the `item`,
+/// `uses` and `approach` components, types' module `weight`; 29 = the `arrow` component and
+/// the bows' `fires`; 30 = inventory icons (`sprites/<type>/icon_NN.png`, types' `icon`
+/// rule) and scrolls' `spell` param.
+/// 31 = sprites.json `scripts`: the whole offset table (the party's 20 scripts, not 7).
+pub const BAKE_FORMAT: u32 = 31;
 
 pub(crate) fn be32(d: &[u8], off: usize) -> Result<u32> {
     d.get(off..off + 4)

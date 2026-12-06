@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 /// The bake format this build reads (`ll_formats::BAKE_FORMAT`; a test keeps them equal).
-pub const BAKE_FORMAT: u32 = 27;
+pub const BAKE_FORMAT: u32 = 31;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct LevelFile {
@@ -57,6 +57,9 @@ pub struct ObjectFile {
     pub carried: bool,
     pub weight: u8,
     pub id: u16,
+    /// A container's contents (chests and books): indices into the level's list.
+    #[serde(default)]
+    pub contents: Vec<usize>,
     pub outputs: Vec<usize>,
     pub params: serde_json::Value,
     /// A light emitter's record light (`crate::light::Glow`), shining while `lit`.

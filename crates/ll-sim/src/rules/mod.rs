@@ -33,6 +33,7 @@ pub struct Rules {
     /// The game id (`Game::id`).
     pub game: String,
     pub party: Party,
+    pub wizard: Wizard,
     pub experience: Experience,
     pub to_hit: ToHit,
     pub melee: Melee,
@@ -44,6 +45,7 @@ pub struct Rules {
     pub survival: Survival,
     pub potions: Potions,
     pub torch: Torch,
+    pub items: Items,
     pub magic: Magic,
     pub monsters: Monsters,
     /// Shadoworlds only.
@@ -64,8 +66,67 @@ pub struct Party {
     /// Carrying capacity is strength + this, in kg.
     pub carry_base_kg: f32,
     pub overload_speed_div: i32,
+    /// Bones count this many times their weight (encumbrance, plates).
+    pub bones_weight_mul: i32,
+    /// Weight units (record `+0x1A`) per kg.
+    pub weight_units_per_kg: i32,
+    /// A member's own weight (`tplayer` `+0x26`), and its factor on floor plates.
+    pub body_weight: i32,
+    pub plate_weight_mul: i32,
+    /// Ticks from arriving to the action (take, put, use, operate, examine): at a wall
+    /// object, and on the floor.
+    pub action_ticks_wall: u32,
+    pub action_ticks_floor: u32,
+    /// Ticks from HP 0 to the death event, and of the revival.
+    pub death_ticks: u32,
+    pub revive_ticks: u32,
+    /// Where a dead member's inventory is laid out in its cell: x and y low-byte ranges and
+    /// the step, row by row.
+    pub death_layout_x: [i32; 2],
+    pub death_layout_y: [i32; 2],
+    pub death_layout_step: i32,
     pub creation: Creation,
     pub template: Vec<TemplateMember>,
+}
+
+impl Party {
+    /// The quickstart template named `name`.
+    pub fn template(&self, name: &str) -> Option<&TemplateMember> {
+        self.template
+            .iter()
+            .find(|t| t.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Carrying capacity at `strength`, in weight units (`(strength + 30)·4`, party.md).
+    pub fn capacity(&self, strength: i32) -> i32 {
+        (strength + self.carry_base_kg as i32) * self.weight_units_per_kg
+    }
+}
+
+/// The wizard (design.md "Wizard mode"): its template, name and kit.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Wizard {
+    pub template: String,
+    pub name: String,
+    #[serde(default)]
+    pub kit: Vec<KitItem>,
+}
+
+/// One item the wizard starts with.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KitItem {
+    /// The type name (the game's data).
+    #[serde(rename = "type")]
+    pub type_name: String,
+    /// Inventory slot: 0 the hand, 1–15 the pack, 16 the armour slot.
+    pub slot: usize,
+    #[serde(default)]
+    pub frame: u16,
+    /// Condition, fuel, power or nourishment (`+0x1E`, and its maximum).
+    #[serde(default)]
+    pub charges: Option<i32>,
 }
 
 /// balance.md "Character creation".
@@ -169,6 +230,8 @@ pub struct Bow {
     pub min_charges: i32,
     pub first_shot_ticks: u32,
     pub shot_ticks: u32,
+    /// The arrow's speed toward the target, per tick.
+    pub arrow_speed: i32,
     /// Subtracted on impact, by defence / 10.
     pub armour: Table<i32>,
 }
@@ -180,6 +243,26 @@ pub struct Thrown {
     pub damage: Range,
     pub light_damage: i32,
     pub light_under_kg: f32,
+    /// Speed toward the target, per tick.
+    pub speed: i32,
+    pub min_ticks: i32,
+    pub free_kg: i32,
+    /// The range by strength (`$13695`), clamped past its end.
+    pub range: Table<i32>,
+    /// Height by remaining flight ticks (`$DAA8`), clamped past its end.
+    pub height: Table<i32>,
+    /// A hit or a wall caps the remaining flight ticks at this.
+    pub hit_ticks: i32,
+}
+
+impl Thrown {
+    /// Flight ticks of a throw over `dist` (octlen) by a member of `strength` of an item of
+    /// `weight` units (movement.md, Throw).
+    pub fn flight_ticks(&self, dist: i32, strength: i32, weight: i32, units_per_kg: i32) -> i32 {
+        let cap = (self.range.at(strength) - (weight / units_per_kg.max(1) - self.free_kg))
+            .max(self.min_ticks);
+        (dist >> 6).min(cap)
+    }
 }
 
 /// combat.md "Damage sources" (pits).
@@ -222,6 +305,8 @@ pub struct Survival {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Potions {
+    /// What a flask's frame holds: `empty`, `water`, `force`, `strength`, `armour`, `heal`.
+    pub frames: Vec<String>,
     pub water: i32,
     pub force_mul: i32,
     pub heal_mul: i32,
@@ -239,6 +324,18 @@ pub struct Torch {
     /// Light intensity by fuel.
     pub intensity: Bands,
     pub lit_min_fuel: i32,
+    /// Lighting and putting out change the light by this much per tick.
+    pub fade_per_tick: i32,
+}
+
+/// Items (interaction.md).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Items {
+    /// The key code whose lock ends the game (won); −1 none.
+    pub ending_key_code: i32,
+    /// A container's slots.
+    pub container_slots: usize,
 }
 
 /// balance.md "Magic".
@@ -427,6 +524,8 @@ impl Rules {
             ("bow.damage", self.bow.damage.is_empty()),
             ("bow.cost_draw", self.bow.cost_draw.is_empty()),
             ("bow.armour", self.bow.armour.is_empty()),
+            ("thrown.range", self.thrown.range.is_empty()),
+            ("thrown.height", self.thrown.height.is_empty()),
             ("armour.shields", self.armour.shields.is_empty()),
             ("magic.boost_bonus", self.magic.boost_bonus.is_empty()),
             (
@@ -454,6 +553,12 @@ impl Rules {
         }
         if self.guns.as_ref().is_some_and(|g| g.body_damage.is_empty()) {
             bail!("guns.body_damage is empty");
+        }
+        if self.party.template(&self.wizard.template).is_none() {
+            bail!(
+                "wizard.template {:?} is no party.template",
+                self.wizard.template
+            );
         }
         if self.to_hit.d100.len() != 256 {
             bail!("to_hit.d100 must have 256 entries (indexed by a byte)");

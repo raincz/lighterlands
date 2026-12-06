@@ -142,7 +142,8 @@ fn pit_reach() {
 
 /// Pits 10085 and 10086 lead from level 2 to level 3 (movement.md, Pits that lead to another
 /// level): the wizard lands on level 3, and an item lying there falls too. The item is kept
-/// with level 3's objects, there when the wizard arrives.
+/// with level 3's objects, there when the wizard arrives; the wizard's own items come with
+/// it (party.md, Levels: the carried items follow).
 #[test]
 fn level2_pit_to_level3() {
     let Some(mut w) = common::wizard_on(1, 50.5, 43.5) else {
@@ -164,10 +165,20 @@ fn level2_pit_to_level3() {
     let m = &w.party[0];
     assert_eq!((m.body.x >> 8, m.body.y >> 8), (dx >> 8, dy >> 8));
     assert!((5..=20).contains(&m.damage_taken));
-    assert_eq!(w.level.objects.len(), n3);
-    let o = w.level.objects.last().unwrap();
+    let kit = w.party[0].slots.iter().flatten().count();
+    assert!(kit > 0);
+    assert_eq!(
+        w.level.objects.len(),
+        n3 + kit,
+        "the wizard's items came along"
+    );
+    assert!(w.party[0].slots.iter().flatten().all(|&i| {
+        let o = &w.level.objects[i];
+        o.carried && !o.gone && (o.x, o.y) == (m.body.x, m.body.y)
+    }));
+    let o = &w.level.objects[n3 - 1];
     assert!(
-        o.type_name == "tsword" && !o.gone && !o.hidden,
+        o.type_name == "tsword" && !o.gone && !o.hidden && !o.carried,
         "the sword is here"
     );
 }

@@ -112,14 +112,53 @@ pub fn synthetic(map: &str) -> Option<World> {
     ))
 }
 
-/// The wizard on a synthetic level, at (x, y) in cells.
+/// The wizard on a synthetic level, at (x, y) in cells, with nothing in its hands.
 pub fn wizard_in(map: &str, x: f32, y: f32) -> Option<World> {
     let mut w = synthetic(map)?;
-    w.party = vec![ll_sim::party::Member::wizard(
-        0,
-        (x * CELL as f32) as i32,
-        (y * CELL as f32) as i32,
-        (0x40, 0x40),
-    )];
+    let m = w.new_wizard(0, (x * CELL as f32) as i32, (y * CELL as f32) as i32);
+    w.party = vec![m];
     Some(w)
+}
+
+/// The wizard on a synthetic level, at (x, y) in cells, with its kit.
+pub fn kitted_wizard_in(map: &str, x: f32, y: f32) -> Option<World> {
+    let mut w = synthetic(map)?;
+    w.spawn_wizard(0, (x * CELL as f32) as i32, (y * CELL as f32) as i32);
+    Some(w)
+}
+
+/// Cells to position units.
+pub fn at(c: f32) -> i32 {
+    (c * CELL as f32) as i32
+}
+
+/// Shadowlands level `level` (0-based) with the wizard, empty-handed, at (x, y) in cells or
+/// the free spot nearest to it.
+pub fn bare_wizard_on(level: usize, x: f32, y: f32) -> Option<World> {
+    let mut w = World::new(shadowlands()?, level);
+    let (px, py) = w.free_spot_near(at(x), at(y)).expect("a free spot");
+    let m = w.new_wizard(level, px, py);
+    w.party = vec![m];
+    Some(w)
+}
+
+/// A new item of `type_name` in member `m`'s slot `slot`; its index.
+pub fn give(
+    w: &mut World,
+    m: usize,
+    type_name: &str,
+    slot: usize,
+    params: serde_json::Value,
+) -> usize {
+    w.give_new_item(m, type_name, slot, params)
+        .unwrap_or_else(|| panic!("can't give {type_name} into slot {slot}"))
+}
+
+/// Steps until member `m` has no order, action or walk left; the steps taken.
+pub fn run_order(w: &mut World, m: usize, max: u32) -> u32 {
+    run_until(w, max, |w| {
+        let mb = &w.party[m];
+        mb.order.is_none() && mb.acting.is_none() && mb.next.is_none() && mb.target.is_none()
+    })
+    .expect("the order finishes")
 }

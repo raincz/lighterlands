@@ -2,11 +2,17 @@
 //! '!'..'z'). Wall signs show as a plaque, like the original: an orange rectangle with faux
 //! bevels, fitted tightly around the monospace text. A parchment scroll style is kept for
 //! readable scroll items.
+//!
+//! Besides text panels, an overlay can show a `Canvas`: a panel the caller composes itself
+//! on the plaque (boxes, bars, text, item sprites from the bake via `Sprites`), as the game's
+//! character and inventory panels do. `Overlay::point_at` maps a window pixel back to the
+//! panel's pixels, for the caller's own click zones.
 
 use crate::assets::{Image, load_png};
 use crate::render::Gpu;
 use anyhow::Result;
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use wgpu::util::DeviceExt;
 
 pub struct Overlay {
@@ -20,10 +26,12 @@ pub struct Overlay {
     panel: Option<Panel>,
 }
 
-/// The panel being shown: its message (to notice changes), size in panel pixels, texture.
+/// The panel being shown: its message or canvas pixels (to notice changes), size in panel
+/// pixels, texture.
 struct Panel {
     lines: Vec<String>,
-    style: Style,
+    style: Option<Style>,
+    pixels: Vec<u8>,
     size: (u32, u32),
     group: wgpu::BindGroup,
 }
@@ -51,6 +59,10 @@ pub enum Anchor {
     Center,
     /// In the window's top-right corner.
     TopRight,
+    /// In the window's top-left corner.
+    TopLeft,
+    /// Its top-left corner at this window pixel (kept inside the window).
+    At(i32, i32),
 }
 
 /// Panel margins in panel pixels: bevel and text margin, x and y (plaques and menus).
@@ -62,10 +74,10 @@ const MY: i32 = 4;
 const LINE: i32 = 20;
 
 // plaque colours (picked from memory of the original; to be matched against a capture)
-const PLAQUE: [u8; 3] = [214, 112, 34];
-const PLAQUE_LIGHT: [u8; 3] = [250, 176, 96];
-const PLAQUE_DARK: [u8; 3] = [130, 58, 14];
-const PLAQUE_INK: [u8; 3] = [32, 16, 8];
+pub const PLAQUE: [u8; 3] = [214, 112, 34];
+pub const PLAQUE_LIGHT: [u8; 3] = [250, 176, 96];
+pub const PLAQUE_DARK: [u8; 3] = [130, 58, 14];
+pub const PLAQUE_INK: [u8; 3] = [32, 16, 8];
 
 const PARCHMENT: [u8; 3] = [226, 206, 158];
 const SHADE: [u8; 3] = [196, 170, 116];
@@ -192,17 +204,27 @@ fn compose_plaque(font: Option<&Image>, lines: &[String]) -> (u32, u32, Vec<u8>)
     let (bx, by, mx, my) = (BX, BY, MX, MY);
     let (w, h) = (tw + 2 * (bx + mx), th + 2 * (by + my));
     let mut px = vec![0u8; (w * h * 4) as usize];
+    fill_plaque(&mut px, w, h);
     let mut put = |x: i32, y: i32, c: [u8; 3]| {
         if x >= 0 && y >= 0 && x < w && y < h {
             let i = ((y * w + x) * 4) as usize;
             px[i..i + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
         }
     };
+    if let Some(f) = font {
+        draw_text(f, lines, (bx + mx, by + my), tw, &mut |x, y| {
+            put(x, y, PLAQUE_INK)
+        });
+    }
+    (w as u32, h as u32, px)
+}
+
+/// Fill a `w`×`h` RGBA image with a plaque: light bevel along the top and left, dark along
+/// the bottom and right, the corners split diagonally like a raised panel.
+fn fill_plaque(px: &mut [u8], w: i32, h: i32) {
     for y in 0..h {
         for x in 0..w {
-            // which bevel: distance to the top/left vs bottom/right edges, the corners split
-            // diagonally like a raised panel
-            let (l, t, r, b) = (x / bx, y / by, (w - 1 - x) / bx, (h - 1 - y) / by);
+            let (l, t, r, b) = (x / BX, y / BY, (w - 1 - x) / BX, (h - 1 - y) / BY);
             let c = if l.min(t) == 0 && !(r == 0 && t != 0) && !(b == 0 && l != 0) {
                 PLAQUE_LIGHT
             } else if r.min(b) == 0 {
@@ -210,15 +232,185 @@ fn compose_plaque(font: Option<&Image>, lines: &[String]) -> (u32, u32, Vec<u8>)
             } else {
                 PLAQUE
             };
-            put(x, y, c);
+            let i = ((y * w + x) * 4) as usize;
+            px[i..i + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
         }
     }
-    if let Some(f) = font {
-        draw_text(f, lines, (bx + mx, by + my), tw, &mut |x, y| {
-            put(x, y, PLAQUE_INK)
-        });
+}
+
+/// The original 8×8 font (`ui/font.png`), for composing a `Canvas`.
+pub struct Font(Image);
+
+impl Font {
+    /// The bake's font, if it has one.
+    pub fn load(data_dir: &Path) -> Option<Font> {
+        load_png(&data_dir.join("ui/font.png")).ok().map(Font)
     }
-    (w as u32, h as u32, px)
+}
+
+/// A panel composed by the caller, in panel pixels: half-width "hires" pixels like the text
+/// panels (see `compose_scroll`), so a glyph is 8 wide and 16 tall, and an original (lores)
+/// pixel, such as a sprite's, is 2×2. Transparent where nothing is drawn.
+pub struct Canvas {
+    pub w: i32,
+    pub h: i32,
+    px: Vec<u8>,
+}
+
+/// Text line pitch for `Canvas::text`, in panel pixels (a glyph is 16 tall).
+pub const TEXT_H: i32 = 16;
+/// A glyph's advance in panel pixels.
+pub const GLYPH_W: i32 = 8;
+
+impl Canvas {
+    /// A transparent canvas.
+    pub fn new(w: u32, h: u32) -> Canvas {
+        Canvas {
+            w: w as i32,
+            h: h as i32,
+            px: vec![0; (w * h * 4) as usize],
+        }
+    }
+
+    /// A canvas filled with a plaque (the wall sign's look).
+    pub fn plaque(w: u32, h: u32) -> Canvas {
+        let mut c = Canvas::new(w, h);
+        fill_plaque(&mut c.px, c.w, c.h);
+        c
+    }
+
+    pub fn put(&mut self, x: i32, y: i32, c: [u8; 3]) {
+        if x >= 0 && y >= 0 && x < self.w && y < self.h {
+            let i = ((y * self.w + x) * 4) as usize;
+            self.px[i..i + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+        }
+    }
+
+    /// A filled rectangle.
+    pub fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, c: [u8; 3]) {
+        for yy in y..y + h {
+            for xx in x..x + w {
+                self.put(xx, yy, c);
+            }
+        }
+    }
+
+    /// A box sunk into the plaque: dark edge top and left, light bottom and right, `inside`
+    /// filled with `fill`.
+    pub fn sunken(&mut self, x: i32, y: i32, w: i32, h: i32, fill: [u8; 3]) {
+        self.fill(x, y, w, h, PLAQUE_LIGHT);
+        self.fill(x, y, w - BX, h - BY, PLAQUE_DARK);
+        self.fill(x + BX, y + BY, w - 2 * BX, h - 2 * BY, fill);
+    }
+
+    /// A raised button: the plaque's bevel on a small rectangle.
+    pub fn raised(&mut self, x: i32, y: i32, w: i32, h: i32) {
+        self.fill(x, y, w, h, PLAQUE_DARK);
+        self.fill(x, y, w - BX, h - BY, PLAQUE_LIGHT);
+        self.fill(x + BX, y + BY, w - 2 * BX, h - 2 * BY, PLAQUE);
+    }
+
+    /// A horizontal bar: `frac` (0–1) of its width filled with `c` over a dark trough.
+    pub fn bar(&mut self, x: i32, y: i32, w: i32, h: i32, frac: f32, c: [u8; 3]) {
+        self.sunken(x, y, w, h, PLAQUE_INK);
+        let inner = w - 2 * BX;
+        let n = (frac.clamp(0.0, 1.0) * inner as f32).round() as i32;
+        self.fill(x + BX, y + BY, n, h - 2 * BY, c);
+    }
+
+    /// `text` in the font with its top-left at (x, y), left-aligned, one line.
+    pub fn text(&mut self, font: Option<&Font>, x: i32, y: i32, text: &str, ink: [u8; 3]) {
+        if let Some(f) = font {
+            let line = [text.to_string()];
+            let tw = text.chars().count() as i32 * GLYPH_W;
+            draw_text(&f.0, &line, (x, y), tw, &mut |px, py| self.put(px, py, ink));
+        }
+    }
+
+    /// An image (an original-resolution sprite) with its top-left at (x, y), each of its
+    /// pixels 2·`scale` panel pixels square when `scale` > 0 (an original pixel is 2×2 panel
+    /// pixels), or shrunk by keeping every `−scale`-th pixel when < 0. Alpha below half is
+    /// left out.
+    fn blit(&mut self, img: &Image, x: i32, y: i32, scale: i32) {
+        let (s, step) = if scale > 0 {
+            (2 * scale, 1)
+        } else {
+            (2, -scale)
+        };
+        let (iw, ih) = (img.w as i32, img.h as i32);
+        for py in 0..ih / step {
+            for px in 0..iw / step {
+                let i = (((py * step) * iw + px * step) * 4) as usize;
+                if img.rgba[i + 3] < 128 {
+                    continue;
+                }
+                let c = [img.rgba[i], img.rgba[i + 1], img.rgba[i + 2]];
+                self.fill(x + px * s, y + py * s, s, s, c);
+            }
+        }
+    }
+
+    /// An original-resolution image centred in the box (x, y, w, h): as large as the world
+    /// draws it at zoom 2 if it fits, else shrunk to fit.
+    pub fn image_in(&mut self, img: &Image, x: i32, y: i32, w: i32, h: i32) {
+        let (iw, ih) = (img.w as i32 * 2, img.h as i32 * 2);
+        let scale = if iw <= w && ih <= h {
+            1
+        } else {
+            -((iw + w - 1) / w.max(1))
+                .max((ih + h - 1) / h.max(1))
+                .max(2)
+        };
+        let (dw, dh) = if scale > 0 {
+            (iw, ih)
+        } else {
+            (iw / -scale, ih / -scale)
+        };
+        self.blit(img, x + (w - dw) / 2, y + (h - dh) / 2, scale);
+    }
+}
+
+/// Item and creature sprites for panels, read from the bake on first use (`sprites/<type>/
+/// <facing>_<frame>.p<palette>.png`, the frames the world draws, and the inventory icons
+/// `icon_NN.png`) and kept.
+pub struct Sprites {
+    dir: PathBuf,
+    cache: HashMap<(String, usize, usize, u16), Option<Image>>,
+}
+
+impl Sprites {
+    pub fn new(data_dir: &Path) -> Sprites {
+        Sprites {
+            dir: data_dir.to_path_buf(),
+            cache: HashMap::new(),
+        }
+    }
+
+    /// Frame `frame` of facing `facing` (an index into the type's facings) of type `name`, in
+    /// palette `palette`; None if the bake has no such image.
+    pub fn get(&mut self, name: &str, facing: usize, frame: usize, palette: u16) -> Option<&Image> {
+        let key = (name.to_string(), facing, frame, palette);
+        let dir = &self.dir;
+        self.cache
+            .entry(key)
+            .or_insert_with(|| {
+                load_png(&dir.join(format!("sprites/{name}/{facing}_{frame:02}.p{palette}.png")))
+                    .ok()
+            })
+            .as_ref()
+    }
+
+    /// Inventory icon `k` of type `name` (`sprites/<type>/icon_NN.png`, 16×16 in the
+    /// inventory screen's palette); None if the bake has no such icon.
+    pub fn icon(&mut self, name: &str, k: usize) -> Option<&Image> {
+        // facing usize::MAX keys the icons apart from the frames
+        let key = (name.to_string(), usize::MAX, k, 0);
+        let dir = &self.dir;
+        self.cache
+            .entry(key)
+            .or_insert_with(|| load_png(&dir.join(format!("sprites/{name}/icon_{k:02}.png"))).ok())
+            .as_ref()
+    }
 }
 
 /// A menu: a plaque with its lines left-aligned and the `selected` one inverted.
@@ -361,7 +553,7 @@ impl Overlay {
         if self
             .panel
             .as_ref()
-            .is_some_and(|p| p.lines == lines && p.style == style)
+            .is_some_and(|p| p.lines == lines && p.style == Some(style))
         {
             return;
         }
@@ -373,6 +565,38 @@ impl Overlay {
                 rule_after,
             } => compose_menu(self.font.as_ref(), lines, selected, rule_after),
         };
+        self.upload(gpu, w, h, &px, lines.to_vec(), Some(style));
+    }
+
+    /// Show a composed panel (None hides it).
+    pub fn set_canvas(&mut self, gpu: &Gpu, canvas: Option<&Canvas>) {
+        let Some(c) = canvas else {
+            self.panel = None;
+            return;
+        };
+        let size = (c.w as u32, c.h as u32);
+        if self
+            .panel
+            .as_ref()
+            .is_some_and(|p| p.style.is_none() && p.size == size && p.pixels == c.px)
+        {
+            return;
+        }
+        self.upload(gpu, size.0, size.1, &c.px, Vec::new(), None);
+        if let Some(p) = &mut self.panel {
+            p.pixels = c.px.clone();
+        }
+    }
+
+    fn upload(
+        &mut self,
+        gpu: &Gpu,
+        w: u32,
+        h: u32,
+        px: &[u8],
+        lines: Vec<String>,
+        style: Option<Style>,
+    ) {
         let tex = gpu.device.create_texture_with_data(
             &gpu.queue,
             &wgpu::TextureDescriptor {
@@ -390,7 +614,7 @@ impl Overlay {
                 view_formats: &[],
             },
             wgpu::util::TextureDataOrder::LayerMajor,
-            &px,
+            px,
         );
         let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ui panel"),
@@ -409,17 +633,17 @@ impl Overlay {
             ],
         });
         self.panel = Some(Panel {
-            lines: lines.to_vec(),
+            lines,
             style,
+            pixels: Vec::new(),
             size: (w, h),
             group,
         });
     }
 
-    /// Draw over the finished frame: the panel centred, 1:1 with the game's pixels at the
-    /// current zoom (`zoom` screen pixels per original pixel). The panel is composed in half
-    /// pixels (see `compose`), so one panel pixel is zoom / 2 screen pixels, rounded to a whole
-    /// number so the font stays crisp, and shrunk only if the window can't fit it.
+    /// Draw over the finished frame, at its anchor. One panel pixel is `ui_scale` screen
+    /// pixels, whatever the camera zoom (`zoom` is ignored), a whole number so the font stays
+    /// crisp, shrunk only if the window can't fit the panel.
     pub fn draw(&self, gpu: &Gpu, target: &wgpu::TextureView, w: u32, h: u32, zoom: f32) {
         let (Some(Panel { group, .. }), Some((x, y, s))) = (&self.panel, self.layout(w, h, zoom))
         else {
@@ -455,10 +679,10 @@ impl Overlay {
 
 impl Overlay {
     /// The shown panel's top-left corner and scale (screen pixels per panel pixel).
-    fn layout(&self, w: u32, h: u32, zoom: f32) -> Option<(f32, f32, f32)> {
+    fn layout(&self, w: u32, h: u32, _zoom: f32) -> Option<(f32, f32, f32)> {
         let (pw, ph) = self.panel.as_ref()?.size;
         let fit = (w as f32 / pw as f32).min(h as f32 / ph as f32).floor();
-        let s = (zoom / 2.0).round().min(fit).max(1.0);
+        let s = ui_scale(h).min(fit).max(1.0);
         let (dw, dh) = (pw as f32 * s, ph as f32 * s);
         let (x, y) = match self.anchor {
             Anchor::Center => (
@@ -466,8 +690,29 @@ impl Overlay {
                 ((h as f32 - dh) / 2.0).floor(),
             ),
             Anchor::TopRight => ((w as f32 - dw - 8.0).max(0.0), 8.0),
+            Anchor::TopLeft => (8.0, 8.0),
+            Anchor::At(x, y) => (
+                (x as f32).min(w as f32 - dw).max(0.0),
+                (y as f32).min(h as f32 - dh).max(0.0),
+            ),
         };
         Some((x, y, s))
+    }
+
+    /// The shown panel's place on screen: left, top, width, height in window pixels.
+    pub fn rect(&self, w: u32, h: u32, zoom: f32) -> Option<(f32, f32, f32, f32)> {
+        let (x, y, s) = self.layout(w, h, zoom)?;
+        let (pw, ph) = self.panel.as_ref()?.size;
+        Some((x, y, pw as f32 * s, ph as f32 * s))
+    }
+
+    /// The panel pixel under window pixel `p`, if it is on the shown panel.
+    pub fn point_at(&self, p: (f32, f32), w: u32, h: u32, zoom: f32) -> Option<(i32, i32)> {
+        if !self.contains(p, w, h, zoom) {
+            return None;
+        }
+        let (x, y, s) = self.layout(w, h, zoom)?;
+        Some((((p.0 - x) / s) as i32, ((p.1 - y) / s) as i32))
     }
 
     /// Is window pixel `p` on the shown panel?
@@ -500,4 +745,11 @@ impl Overlay {
         let n = self.panel.as_ref()?.lines.len();
         (py >= 0).then_some((py / LINE) as usize).filter(|&r| r < n)
     }
+}
+
+/// Screen pixels per panel pixel: the same at every camera zoom (the user's decision,
+/// 2026-12-06), growing only with the window: 1 up to 1439 pixels tall, 2 up to 2159, and so
+/// on. The `zoom` the panel methods still take is ignored.
+pub fn ui_scale(window_h: u32) -> f32 {
+    (window_h as f32 / 720.0).floor().max(1.0)
 }

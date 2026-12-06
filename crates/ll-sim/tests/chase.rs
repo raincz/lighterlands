@@ -3,7 +3,6 @@
 //! the party, on synthetic levels and the Shadowlands bake.
 
 use ll_sim::monster::{CHASE, LOOK, MELEE, PURSUE, RANGED, TURN_LEFT, WALK};
-use ll_sim::party::Member;
 use ll_sim::{CELL, Rng, World};
 use serde_json::json;
 
@@ -59,7 +58,7 @@ fn retail_params(id: u16) -> Option<serde_json::Value> {
 
 /// A second member (a copy of the wizard) at (x, y) cells, on the current level.
 fn add_member(w: &mut World, x: f32, y: f32) -> usize {
-    let mut m = Member::wizard(w.level.index, at(x), at(y), (0x40, 0x40));
+    let mut m = w.new_wizard(w.level.index, at(x), at(y));
     m.body.x = at(x);
     m.body.y = at(y);
     w.party.push(m);

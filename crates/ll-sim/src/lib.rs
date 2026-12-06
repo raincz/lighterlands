@@ -6,15 +6,19 @@
 //! Positions are in the original's units: 1/256 of a map cell.
 
 pub mod anim;
+pub mod attack;
 pub mod behaviour;
 pub mod collision;
 pub mod combat;
 pub mod data;
+pub mod icon;
+pub mod items;
 pub mod light;
 pub mod logic;
 pub mod monster;
 pub mod party;
 pub mod rules;
+pub mod sheet;
 pub mod world;
 
 pub use world::{Object, Tile, World};

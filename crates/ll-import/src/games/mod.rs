@@ -72,6 +72,9 @@ pub struct Pieces {
     pub beyond: Beyond,
     /// The game's world behaviours per archetype (`behaviour` with the profile's departures).
     pub behaviour: fn(&str) -> serde_json::Value,
+    /// What a carryable type (module class bit 8) is to the party (`ll_sim::behaviour::ItemKind`,
+    /// snake_case); None for a plain item.
+    pub item_kind: fn(u16) -> Option<&'static str>,
     /// The level a new game starts on (index into the level table).
     pub start_level: usize,
     /// Is level `index` (level record word `+0x24`: `palette`) outdoors, lit by the day phase?
@@ -79,7 +82,20 @@ pub struct Pieces {
     /// The type the monsters' fireball attacks spawn (Shadowlands `$155C2`/`$1569C`: type
     /// `$11`, `tfireb`), if the game has one.
     pub fireball: Option<u16>,
+    /// The type a party bow shoots (Shadowlands `party_bow_tick` `$105AA`: type 28,
+    /// `tmissile`), if the game has one: the bows' `fires`, flying as an `arrow`.
+    pub arrow: Option<u16>,
+    /// The palette the inventory screen fades in (`PALETTES.DAT` entry 4: Shadowlands `$E7A4`,
+    /// Shadoworlds `$1056A`): the inventory icons' colours (docs/objects.md, Inventory icons).
+    pub inventory_palette: usize,
+    /// A scroll's icon by its spell (the program's table at `api $C6`).
+    pub spell_icons: &'static [u8],
 }
+
+/// The scroll icon per spell id (Shadowlands `spell_icon_tab` `$13E0C`; the same bytes in
+/// Shadoworlds' Amiga program and both DOS programs). Icon 0 is the blank parchment of a
+/// spent or unreadable scroll.
+pub const SPELL_ICONS: [u8; 15] = [3, 3, 1, 1, 2, 1, 1, 4, 2, 3, 2, 3, 4, 2, 2];
 
 impl Pieces {
     pub fn type_entry(&self, kind: u16) -> Option<&TypeEntry> {
@@ -178,7 +194,10 @@ pub fn behaviour(archetype: &str) -> serde_json::Value {
         "lever" => json!({"motion": {"kind": "toggle"}, "gate_input": true}),
         // a lever drawn to blend into the wall
         "brick" => json!({"motion": {"kind": "toggle"}, "gate_input": true, "secret": true}),
-        "lock" | "wall_switch" | "slot" => json!({"gate_input": true}),
+        // locks and coin slots take an item used on them (`tlock`, `tslot`; interaction.md)
+        "lock" => json!({"gate_input": true, "uses": "key"}),
+        "slot" => json!({"gate_input": true, "uses": "coins"}),
+        "wall_switch" => json!({"gate_input": true}),
         // tfswitch tick: shows frame 1 while pressed
         "floor_switch" => json!({
             "gate_input": true, "pressed_frame": true, "trigger": true, "touch": "weigh",
@@ -193,10 +212,34 @@ pub fn behaviour(archetype: &str) -> serde_json::Value {
         }),
         // water / fire bowl: 3 frames every other tick, phase 3 the dry fountain / unlit
         // bowl (the altar's rate is a guess)
-        "fountain" | "altar" => json!({"cycle": {"len": 3, "period": 2, "stop_phase": 3}}),
+        // members stand `$C0` in front of them, not `$60` (interaction.md, The approach point)
+        "fountain" => json!({
+            "cycle": {"len": 3, "period": 2, "stop_phase": 3}, "uses": "water", "approach": 0xC0,
+        }),
+        "altar" => json!({
+            "cycle": {"len": 3, "period": 2, "stop_phase": 3}, "uses": "altar", "approach": 0xC0,
+        }),
         // destroy module: removes its wall when triggered; never drawn
         "destroyable" => json!({"removes_wall": true, "never_drawn": true}),
         "monster" => json!({"monster": true, "creature": true}),
         _ => json!({}),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// `SPELL_ICONS` is the Amiga program's `spell_icon_tab` (`$13E0C`; the program is
+    /// loaded at `$1000`). Skipped without the game data.
+    #[test]
+    fn spell_icons_match_the_amiga_program() {
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../gamedata/shadowlands/amiga/disk1.adf");
+        let Ok(adf) = std::fs::read(&p) else {
+            eprintln!("skipping: {} not present", p.display());
+            return;
+        };
+        let main = ll_formats::amiga::program_disk(&adf).unwrap().main;
+        let at = 0x13E0C - 0x1000;
+        assert_eq!(main[at..at + 15], super::SPELL_ICONS);
     }
 }
