@@ -6,7 +6,8 @@ use anyhow::{Context, Result};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 use ll_sim::data::GameData;
-use ll_sim::{Archetype, CELL, Mount, World};
+use ll_sim::behaviour::Motion;
+use ll_sim::{CELL, Mount, World};
 use std::path::{Path, PathBuf};
 use wgpu::util::DeviceExt;
 
@@ -49,6 +50,12 @@ pub struct Camera {
     /// How far the sky background drifts while the view crosses the whole level, in sky
     /// tiles (parallax: the stars are far away, so they move only a little).
     pub sky_drift: f32,
+}
+
+impl Default for Camera {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Camera {
@@ -895,16 +902,19 @@ impl Renderer {
             if n >= MAX_LIGHTS {
                 break;
             }
-            if o.arch == Archetype::Torch && o.lit && !o.hidden {
+            if let Some(em) = o.beh.light
+                && o.lit
+                && !o.hidden
+            {
                 let light = o
                     .params
                     .get("light")
                     .and_then(|v| v.as_f64())
-                    .unwrap_or(20.0) as f32;
+                    .map_or(em.intensity, |v| v as f32);
                 // on the torch's side of its wall (south of an X-wall, west of a Z-wall),
                 // so wall occlusion will know which room it lights
                 let (mut lx, mut lz) = (o.x as f32 / CELL as f32, o.y as f32 / CELL as f32);
-                match placement(o, 16) {
+                match placement(o, false) {
                     (6, a, _) => lz = a[2] + 0.15,
                     (7, a, _) => lx = a[0] - 0.15,
                     _ => {}
@@ -1051,9 +1061,6 @@ fn build_world_mesh(world: &World, wall_rows: &[u32; 16]) -> (Vec<WorldVertex>, 
     let mut holes = std::collections::HashMap::new(); // (x, y, is_west) → window
     let mut stairs_cells = std::collections::HashSet::new();
     for o in &lvl.objects {
-        if o.arch != Archetype::Stairs {
-            continue;
-        }
         let Some(Some(st)) = world.data.sprites.get(&o.type_name) else {
             continue;
         };
@@ -1291,13 +1298,13 @@ fn build_world_mesh(world: &World, wall_rows: &[u32; 16]) -> (Vec<WorldVertex>, 
 /// Where a door is heading, as an open amount 0–1, from the simulation's frame and animation.
 fn door_target(o: &ll_sim::Object) -> f32 {
     let f = o.frame & 3;
-    match o.arch {
+    match o.beh.motion {
         // swinging: relative to its closed frame, 1 opening, 2 open, 3 closing
-        Archetype::DoorSwing => {
+        Some(Motion::Swing) => {
             [0.0, 1.0, 1.0, 0.0][(o.frame.wrapping_sub(o.door_closed) & 3) as usize]
         }
         // sliding: 0 closed, 1 opening, 2 open, 3 closing
-        a if a.is_sliding_door() => [0.0, 1.0, 1.0, 0.0][f as usize],
+        Some(Motion::Slide { .. }) => [0.0, 1.0, 1.0, 0.0][f as usize],
         _ => match o.door_step {
             0 => f as f32 / 3.0,
             s if s > 0 => 1.0,
@@ -1513,7 +1520,7 @@ fn build_sprites(
             continue;
         }
         // with "show hidden", also tint wall bricks: secret switches drawn to blend into the wall
-        let secret = invisible || (o.arch == Archetype::Brick && cam.show_hidden);
+        let secret = invisible || (o.beh.secret && cam.show_hidden);
         let tint = if secret && tint < 1.5 { 1.0 } else { tint };
         let Some(Some(st)) = world.data.sprites.get(&o.type_name) else {
             continue;
@@ -1523,7 +1530,7 @@ fn build_sprites(
             continue;
         };
         let mut frame = o.frame as usize;
-        if o.arch.is_door()
+        if o.beh.door().is_some()
             && cam.cutaway
             && in_cutaway(cam, o.x as f32 / CELL as f32, o.y as f32 / CELL as f32)
         {
@@ -1534,7 +1541,7 @@ fn build_sprites(
         // Doors: the straightened closed frame, moved in 3D by the shader (slide along the
         // edge, lift into the lintel, swing on a hinge) instead of the original's frames.
         if let (Some((cx, cy, west)), Some(&t)) = (o.door_edge, door_open.get(&oi)) {
-            let closed = if o.arch == Archetype::DoorSwing {
+            let closed = if o.beh.motion == Some(Motion::Swing) {
                 (fi & !3) | o.door_closed as usize
             } else {
                 fi & !3
@@ -1554,7 +1561,7 @@ fn build_sprites(
                 } else {
                     ([cx + 0.5, 0.0, cy], 4.0)
                 };
-                let dz = if o.arch == Archetype::DoorSlidePair {
+                let dz = if matches!(o.beh.motion, Some(Motion::Slide { pair: true, .. })) {
                     1.0 / 16.0
                 } else {
                     0.0
@@ -1566,9 +1573,10 @@ fn build_sprites(
                     flat.top_px - sy + sx / 2.0
                 };
                 let x0 = info.x_off as f32 - sx;
-                let motion_kind = match o.arch {
-                    Archetype::DoorSwing => 3.0,
-                    Archetype::DoorLift => 2.0,
+                let motion_kind = match o.beh.motion {
+                    Some(Motion::Slide { fade: true, .. }) => 4.0,
+                    Some(Motion::Swing) => 3.0,
+                    Some(Motion::Lift) => 2.0,
                     _ => 1.0,
                 };
                 // sliding direction: record direction 0 slides towards the edge's start
@@ -1917,7 +1925,7 @@ fn build_sprites(
         }
         // The wall an object hangs on comes from its position (placement); if its frame has a
         // straightened copy whose slant agrees, draw that as a plain rectangle on the wall.
-        let (mode, anchor, offset) = placement(o, info.h);
+        let (mode, anchor, offset) = placement(o, info.lies_flat);
         // The frame's offsets are relative to the object's position; a wall decal is anchored
         // on its wall line instead (e.g. x.875 → the edge at x + 1). Re-express the image
         // relative to the anchor: (sx, sy) is the anchor's original screen offset from the
@@ -2026,7 +2034,7 @@ pub fn load_data(dir: &Path) -> Result<std::sync::Arc<GameData>> {
 /// How an object is attached to the world: 0 upright imposter, 1 flat on the floor,
 /// 2 on a wall along X, 3 on a wall along Z. Returns (mode, anchor, offset); for walls the
 /// offset moves the decal off the wall plane towards the side the object is on.
-fn placement(o: &ll_sim::Object, h: u32) -> (u32, [f32; 3], f32) {
+fn placement(o: &ll_sim::Object, lies_flat: bool) -> (u32, [f32; 3], f32) {
     let (x, y) = (o.x as f32 / CELL as f32, o.y as f32 / CELL as f32);
     let (fx, fy) = (x.fract(), y.fract());
     let near = |a: f32, b: f32| (a - b).abs() < 0.07;
@@ -2070,8 +2078,8 @@ fn placement(o: &ll_sim::Object, h: u32) -> (u32, [f32; 3], f32) {
             return (3, [x.round(), 0.0, y], 0.0);
         }
     }
-    // low (descending) stairs lie on the floor; tall ones are a wedge, drawn elsewhere
-    let flat = o.mount == Mount::Floor || (o.arch == Archetype::Stairs && h <= 16);
+    // frames that lie flat (low, descending stairs; tall ones are a wedge, drawn elsewhere)
+    let flat = o.mount == Mount::Floor || lies_flat;
     if flat {
         // cell-centred floor decals, clipped to their cell (mode 10): the image's edge pixels
         // straddle the cell boundary and would otherwise peek out in front of a wall there
@@ -2091,5 +2099,5 @@ fn in_cutaway(cam: &Camera, x: f32, y: f32) -> bool {
 
 /// Sprite flag (`extra.w`): 1 = doors stay in the cutaway (they show their outline frame).
 fn keep_flag(o: &ll_sim::Object) -> f32 {
-    if o.arch.is_door() { 1.0 } else { 0.0 }
+    if o.beh.door().is_some() { 1.0 } else { 0.0 }
 }

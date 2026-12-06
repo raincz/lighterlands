@@ -1,0 +1,500 @@
+//! Rules as data (design.md "Rules as data, and an in-game rulebook"): every formula constant
+//! and table of docs/balance.md in one `Rules` value, from `rules/<game>.toml`.
+//!
+//! The rule files are part of the code: compiled in, with no runtime override (decided
+//! 2026-12-06). We rebalance by editing them; the editor may change a `Rules` value live, in
+//! memory.
+//!
+//! - `Rules`: the data, in sections that mirror balance.md;
+//! - `Table` / `Bands`: lookups that clamp what retail overflows (design.md);
+//! - `GameRules`: the per-game formulas that don't reduce to data (rolls, effects);
+//! - `rulebook`: the human-readable rulebook generated from a `Rules` value.
+
+mod game;
+pub mod rulebook;
+mod table;
+
+pub use game::{GameRules, Shadowlands, WeaponState, game_rules, rand_range};
+pub use table::{Bands, Range, Table};
+
+use crate::Game;
+use anyhow::{Context, bail};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// The embedded retail rule sets.
+const SHADOWLANDS: &str = include_str!("../../rules/shadowlands.toml");
+const SHADOWORLDS: &str = include_str!("../../rules/shadoworlds.toml");
+
+/// One game's rules. Field docs give the meaning; values and citations are in the TOML.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rules {
+    /// The game id (`Game::id`).
+    pub game: String,
+    pub party: Party,
+    pub experience: Experience,
+    pub to_hit: ToHit,
+    pub melee: Melee,
+    pub bow: Bow,
+    pub thrown: Thrown,
+    pub falls: Falls,
+    pub armour: Armour,
+    pub force: Force,
+    pub survival: Survival,
+    pub potions: Potions,
+    pub torch: Torch,
+    pub magic: Magic,
+    pub monsters: Monsters,
+    /// Shadoworlds only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guns: Option<Guns>,
+}
+
+/// balance.md "The party".
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Party {
+    pub max_level: i32,
+    pub max_hp: i32,
+    pub max_strength: i32,
+    pub max_food: i32,
+    pub max_water: i32,
+    pub max_force: i32,
+    /// Carrying capacity is strength + this, in kg.
+    pub carry_base_kg: f32,
+    pub overload_speed_div: i32,
+    pub creation: Creation,
+    pub template: Vec<TemplateMember>,
+}
+
+/// balance.md "Character creation".
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Creation {
+    pub slider_sum: Range,
+    pub combat_level: Range,
+    pub magic_level: Range,
+    pub strength: Range,
+    pub hp: Range,
+}
+
+/// balance.md "Template party".
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TemplateMember {
+    pub name: String,
+    pub combat_level: i32,
+    pub magic_level: i32,
+    pub strength: i32,
+    pub hp: i32,
+}
+
+/// balance.md "Experience", "Per level-up".
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Experience {
+    pub combat_per_swing: i32,
+    pub combat_per_damage: i32,
+    /// Added to the scroll power per cast.
+    pub magic_per_cast: i32,
+    /// XP to the next level, by current level − 1 (retail caps at level 9).
+    pub combat_to_next: Table<i32>,
+    pub magic_to_next: Table<i32>,
+    pub combat_level_strength: Range,
+    pub combat_level_hp: Range,
+    pub magic_level_hp: Range,
+}
+
+impl Experience {
+    /// Combat XP needed to leave `level`. Level 0 reads level 1's threshold (D-T5).
+    pub fn combat_to_next(&self, level: i32) -> i32 {
+        self.combat_to_next.at(level.max(1) - 1)
+    }
+    pub fn magic_to_next(&self, level: i32) -> i32 {
+        self.magic_to_next.at(level.max(1) - 1)
+    }
+}
+
+/// balance.md "To-hit".
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToHit {
+    pub base: i32,
+    pub attack_mul: i32,
+    pub defence_offset: i32,
+    pub min: i32,
+    pub max: i32,
+    pub always_hit: u8,
+    pub always_miss: u8,
+    pub monster_dark_attack_div: i32,
+    /// By weapon condition.
+    pub condition_bonus: Bands,
+    /// d100 table `$1165A`, indexed by the RNG low byte.
+    pub d100: Table<u8>,
+}
+
+/// balance.md "Damage" (party melee).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Melee {
+    pub fist: Range,
+    pub swing_ticks: u32,
+    pub swing_blow_tick: u32,
+    pub punch_ticks: u32,
+    pub punch_blow_tick: u32,
+    pub wear_mask: u32,
+    /// By current strength.
+    pub strength_bonus: Bands,
+    /// Divisor of the armour cut by defender defence; 0 = no cut.
+    pub armour_cut_div: Bands,
+    pub weapons: BTreeMap<String, Weapon>,
+}
+
+/// A weapon module's numbers (balance.md weapon table).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Weapon {
+    pub damage: Range,
+    pub weight_kg: f32,
+}
+
+/// balance.md "Bow".
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bow {
+    /// Arrow damage by (combat + magic level)/2 + cost − 1.
+    pub damage: Table<i32>,
+    pub cost_draw: Table<i32>,
+    pub min_charges: i32,
+    pub first_shot_ticks: u32,
+    pub shot_ticks: u32,
+    /// Subtracted on impact, by defence / 10.
+    pub armour: Table<i32>,
+}
+
+/// balance.md "Thrown items".
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Thrown {
+    pub damage: Range,
+    pub light_damage: i32,
+    pub light_under_kg: f32,
+}
+
+/// combat.md "Damage sources" (pits).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Falls {
+    pub pit_damage: Range,
+}
+
+/// balance.md "Shields".
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Armour {
+    pub shields: Table<i32>,
+    pub max: i32,
+}
+
+/// balance.md "Damage taken by a member".
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Force {
+    pub soak_div: i32,
+    pub soak_add: i32,
+}
+
+/// balance.md "Survival". Periods are `[awake, asleep]` game ticks.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Survival {
+    pub food_period: [u32; 2],
+    pub water_period: [u32; 2],
+    pub regen_period: [u32; 2],
+    pub regen_amount: i32,
+    pub starve_one: i32,
+    pub starve_both: i32,
+    pub ration: i32,
+}
+
+/// balance.md "Potions".
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Potions {
+    pub water: i32,
+    pub force_mul: i32,
+    pub heal_mul: i32,
+    pub boost_div: i32,
+    pub strength_ticks: u32,
+    pub armour_ticks: u32,
+}
+
+/// balance.md "Torches".
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Torch {
+    pub fuel: Vec<i32>,
+    pub burn_ticks: u32,
+    /// Light intensity by fuel.
+    pub intensity: Bands,
+    pub lit_min_fuel: i32,
+}
+
+/// balance.md "Magic".
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Magic {
+    /// False for Shadoworlds (no spells as released).
+    pub available: bool,
+    pub damage_power_add: i32,
+    pub damage_power_div: i32,
+    pub damage_level_div: i32,
+    pub area_falloff_quarters: Vec<i32>,
+    pub freeze_base: i32,
+    pub freeze_max: i32,
+    pub freeze_mul: Bands,
+    pub heal_mul_halves: Bands,
+    pub heal_bonus: Range,
+    pub boost_div: Bands,
+    /// Bonus range by the same level bands as `boost_div`.
+    pub boost_bonus: Table<Range>,
+    pub boost_ticks_mul: Bands,
+    /// By magic level 0..=17, clamped past 17 (D-T1).
+    pub light_intensity: Table<i32>,
+    pub light_duration_add: Table<i32>,
+    pub light_duration_base: i32,
+    pub light_duration_mul: i32,
+    pub light_rise_per_tick: i32,
+    pub light_fade_per_tick: i32,
+    pub poison_life_mul: i32,
+    pub poison_damage: i32,
+    pub poison_decay: Bands,
+    /// By retail spell id.
+    #[serde(rename = "spell")]
+    pub spells: Vec<Spell>,
+}
+
+/// One spell (magic.md "The spells").
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Spell {
+    pub name: String,
+    pub min_level: i32,
+    pub cast_ticks: u32,
+    /// Multiple of D per projectile; 0 for spells that don't deal D.
+    #[serde(default)]
+    pub damage: i32,
+    #[serde(default)]
+    pub damage_add: i32,
+    #[serde(default = "one")]
+    pub projectiles: u32,
+    #[serde(default)]
+    pub area: bool,
+}
+
+fn one() -> u32 {
+    1
+}
+
+/// LIGHT's result: intensity and duration in ticks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Light {
+    pub intensity: i32,
+    pub ticks: i32,
+}
+
+impl Magic {
+    /// D = (power + add) / div · (level / level_div + 1) (balance.md "Magic").
+    pub fn base_damage(&self, power: i32, level: i32) -> i32 {
+        (power + self.damage_power_add) / self.damage_power_div
+            * (level.max(0) / self.damage_level_div + 1)
+    }
+
+    /// LIGHT by caster level, clamped to level 17 (D-T1).
+    pub fn light(&self, level: i32, power: i32) -> Light {
+        Light {
+            intensity: self.light_intensity.at(level),
+            ticks: (power + self.light_duration_add.at(level) + self.light_duration_base)
+                * self.light_duration_mul,
+        }
+    }
+
+    /// FREEZE duration in ticks (plus the creature's own step gap).
+    pub fn freeze_ticks(&self, level: i32, power: i32) -> i32 {
+        (power * self.freeze_mul.get(level) + self.freeze_base).min(self.freeze_max)
+    }
+
+    pub fn spell_id(&self, name: &str) -> Option<usize> {
+        self.spells
+            .iter()
+            .position(|s| s.name.eq_ignore_ascii_case(name))
+    }
+}
+
+/// balance.md "Monster melee", "Monster ranged"; monsters.md AI constants.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Monsters {
+    /// Melee damage by damage class 0..=15.
+    pub damage_class: Table<Range>,
+    pub ranged_damage_add: i32,
+    pub ranged_min_cells: i32,
+    /// Fires when a random byte > T, by aggression, clamped past 9 (D-T2).
+    pub ranged_threshold: Table<i32>,
+    /// Idle AI ticks after a blow, by aggression.
+    pub melee_pause: Table<i32>,
+    pub melee_reach: i32,
+    pub pursue_max_steps: i32,
+    pub light_bypass_mask: u32,
+    pub pursuit_speedup_aggression: i32,
+}
+
+impl Monsters {
+    /// Chance (of 256) that a ranged roll fires at this aggression.
+    pub fn ranged_fire_chance(&self, aggression: i32) -> i32 {
+        255 - self.ranged_threshold.at(aggression)
+    }
+}
+
+/// Shadoworlds guns (shadoworlds-mechanics.md "Combat and guns").
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Guns {
+    /// By body frame (clamped past 3, D-T4), then barrel frame.
+    pub body_damage: Table<[i32; 3]>,
+    pub pistol_damage: i32,
+    pub charge_per_shot: i32,
+    pub xp_per_shot: i32,
+}
+
+impl Guns {
+    pub fn damage(&self, body_frame: i32, barrel_frame: i32) -> i32 {
+        self.body_damage.at(body_frame)[barrel_frame.clamp(0, 2) as usize]
+    }
+}
+
+impl Rules {
+    /// The embedded retail rule set of a game.
+    pub fn for_game(game: Game) -> Rules {
+        let text = match game {
+            Game::Shadowlands => SHADOWLANDS,
+            Game::Shadoworlds => SHADOWORLDS,
+        };
+        Rules::parse(text).expect("embedded rules parse (tested)")
+    }
+
+    /// Rules from TOML text. `inherits = "<game>"` overlays the text on that game's embedded set.
+    pub(crate) fn parse(text: &str) -> anyhow::Result<Rules> {
+        let mut table: toml::Table = toml::from_str(text)?;
+        if let Some(base) = table.remove("inherits") {
+            let id = base.as_str().context("`inherits` must be a game id")?;
+            let game = Game::parse(id).with_context(|| format!("unknown game {id:?}"))?;
+            let base_text = match game {
+                Game::Shadowlands => SHADOWLANDS,
+                Game::Shadoworlds => SHADOWORLDS,
+            };
+            let mut base: toml::Table = toml::from_str(base_text)?;
+            if base.contains_key("inherits") {
+                bail!("inheritance chains aren't supported");
+            }
+            merge(&mut base, table);
+            table = base;
+        }
+        let rules: Rules = toml::Value::Table(table).try_into()?;
+        rules.validate()?;
+        Ok(rules)
+    }
+
+    /// The game these rules are for.
+    pub fn game(&self) -> Game {
+        Game::parse(&self.game).expect("validated")
+    }
+
+    fn validate(&self) -> anyhow::Result<()> {
+        if Game::parse(&self.game).is_none() {
+            bail!("unknown game {:?}", self.game);
+        }
+        let tables = [
+            (
+                "experience.combat_to_next",
+                self.experience.combat_to_next.is_empty(),
+            ),
+            (
+                "experience.magic_to_next",
+                self.experience.magic_to_next.is_empty(),
+            ),
+            ("bow.damage", self.bow.damage.is_empty()),
+            ("bow.cost_draw", self.bow.cost_draw.is_empty()),
+            ("bow.armour", self.bow.armour.is_empty()),
+            ("armour.shields", self.armour.shields.is_empty()),
+            ("magic.boost_bonus", self.magic.boost_bonus.is_empty()),
+            (
+                "magic.light_intensity",
+                self.magic.light_intensity.is_empty(),
+            ),
+            (
+                "magic.light_duration_add",
+                self.magic.light_duration_add.is_empty(),
+            ),
+            (
+                "monsters.damage_class",
+                self.monsters.damage_class.is_empty(),
+            ),
+            (
+                "monsters.ranged_threshold",
+                self.monsters.ranged_threshold.is_empty(),
+            ),
+            ("monsters.melee_pause", self.monsters.melee_pause.is_empty()),
+        ];
+        for (name, empty) in tables {
+            if empty {
+                bail!("{name} is empty");
+            }
+        }
+        if self.guns.as_ref().is_some_and(|g| g.body_damage.is_empty()) {
+            bail!("guns.body_damage is empty");
+        }
+        if self.to_hit.d100.len() != 256 {
+            bail!("to_hit.d100 must have 256 entries (indexed by a byte)");
+        }
+        let bands = [
+            ("to_hit.condition_bonus", &self.to_hit.condition_bonus),
+            ("melee.strength_bonus", &self.melee.strength_bonus),
+            ("melee.armour_cut_div", &self.melee.armour_cut_div),
+            ("torch.intensity", &self.torch.intensity),
+            ("magic.freeze_mul", &self.magic.freeze_mul),
+            ("magic.heal_mul_halves", &self.magic.heal_mul_halves),
+            ("magic.boost_div", &self.magic.boost_div),
+            ("magic.boost_ticks_mul", &self.magic.boost_ticks_mul),
+            ("magic.poison_decay", &self.magic.poison_decay),
+        ];
+        for (name, b) in bands {
+            if !b.is_sorted() {
+                bail!("{name} must be non-empty with ascending thresholds");
+            }
+        }
+        if self.magic.boost_div.0.iter().any(|b| b.1 == 0) {
+            bail!("magic.boost_div has a zero divisor");
+        }
+        if self.magic.damage_power_div == 0 || self.magic.damage_level_div == 0 {
+            bail!("magic damage divisors must be non-zero");
+        }
+        Ok(())
+    }
+}
+
+/// Deep merge of TOML tables: `over`'s keys replace `base`'s, sub-tables merge.
+fn merge(base: &mut toml::Table, over: toml::Table) {
+    for (k, v) in over {
+        match (base.get_mut(&k), v) {
+            (Some(toml::Value::Table(b)), toml::Value::Table(o)) => merge(b, o),
+            (_, v) => {
+                base.insert(k, v);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

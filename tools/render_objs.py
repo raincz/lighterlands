@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # NOTE: uses the superseded projection (map x down-right). The original is ((x+y)*16, (y-x)*8);
-# use `ll-client --shot` for previews.
+# use `ll-editor --shot` for previews.
 """Hypothesis renderer: level map + objects. usage: render_objs.py LEVEL OUT.png [crop x0 y0 x1 y1]
 Needs reference/shadowlands/dos and an exploration extract in assets/extract/:
     cargo import extract --out assets/extract reference/shadowlands/amiga/*SKR*.adf"""

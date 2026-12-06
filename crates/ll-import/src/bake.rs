@@ -143,6 +143,8 @@ struct BakeJson {
     palettes: usize,
     tile_images: usize,
     levels: usize,
+    /// The level a new game starts on (1-based, like the level files).
+    start_level: usize,
     object_lists: usize,
 }
 
@@ -602,6 +604,10 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
                 // Tall stairs: split into a ramp (drawn through the inverse projection onto its
                 // plane), the doorway above it and the triangle under its open side (both
                 // straightened onto their walls); see iso::stairs_wedge.
+                // low (descending) stairs lie on the floor; tall ones become a wedge below
+                if info_t.archetype == "stairs" && fr.height <= 16 {
+                    info["lies_flat"] = serde_json::json!(true);
+                }
                 if info_t.archetype == "stairs"
                     && let Some(wd) =
                         iso::stairs_wedge(&fr.pixels, fr.width, fr.height, fr.x_off, fr.y_off)
@@ -645,6 +651,20 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
         out.join("sprites.json"),
         serde_json::to_string_pretty(&sprite_index)?,
     )?;
+
+    // What each type does, in the engine's terms (behaviour components)
+    let types: serde_json::Map<String, serde_json::Value> = pc
+        .types
+        .iter()
+        .map(|t| {
+            let a = t.info.archetype;
+            (
+                t.name.clone(),
+                serde_json::json!({"archetype": a, "behaviour": (pc.behaviour)(a)}),
+            )
+        })
+        .collect();
+    fs::write(out.join("types.json"), serde_json::to_string_pretty(&types)?)?;
 
     // Objects and logic
     let lists = level::object_lists(&pc.object_lists)?;
@@ -788,6 +808,7 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
         palettes: real_palettes,
         tile_images: tiles_written,
         levels: levels.len(),
+        start_level: pc.start_level + 1,
         object_lists: lists.len(),
     };
     fs::write(out.join("bake.json"), serde_json::to_string_pretty(&b)?)?;

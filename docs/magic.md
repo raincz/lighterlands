@@ -4,7 +4,7 @@ How spells are cast, what every spell and spell-effect object does, and the shar
 
 Addresses refer to the Amiga SKR main program; `tfireb+$E8` means offset `$E8` in `tfireb.obj`. Names come from [symbols/shadowlands-amiga-skr.sym](symbols/shadowlands-amiga-skr.sym). Ticks are game ticks unless stated. "ctrl" is a member's control block (combat.md). p = scroll power (`+0x1E`), L = the caster's magic level (ctrl `+0x3B`).
 
-**Confidence.** Statements without a tag were read from the code and checked by an independent reviewer. **[inferred]** means reasoned but not fully traced. **[needs-emulator]** means runtime only (list at the end). **Confirmed in the emulator** means a run on Amiga SKR in FS-UAE showed it; the ID is the item in retail-checks.md, and the case is in `tools/retail_cases/`. On a stock A500 the game runs about 11.6–12.2 game ticks per second (retail-checks E2), so 12 ticks is about one second.
+**Confidence.** Statements without a tag were read from the code and checked by an independent reviewer. **[inferred]** means reasoned but not fully traced. **[needs-emulator]** means runtime only (list at the end). **Confirmed in the emulator** means a run on Amiga SKR in FS-UAE showed it; the ID is the item in retail-checks.md, and the case is in `tools/retail_cases/`. On a stock A500 the game runs about 11.5–12.2 game ticks per second (retail-checks E2), so 12 ticks is about one second.
 
 ## Summary
 - **Spells are scrolls; there is no mana.**
@@ -101,7 +101,7 @@ When the object table is full, the allocator shows "No free sprites! [Oh No!]".
 - height 6 (FREEZE, MINE and LIGHTENING 0; POISON CLOUD 8);
 - the trigger flags `+0x14`/`+0x07` cleared;
 - the shooter in `+0x20` (no spell module reads it);
-- speed about `$40` per object tick along an axis, `$48` diagonally.
+- speed about `$40` per object tick along an axis, 48 (`$30`) per axis diagonally.
 
 **MULTI balls.** The first ball is as normal. The two extra ones are copies of it (so they keep its facing), with velocities rotated by ±8.13° and scaled to 0.884× (`$14900`, `7/8·v ± 1/8·perp(v)`). The divisions are arithmetic shifts (`asr`), so they round toward minus infinity. MULTI FIREBALL (`$1492E`) uses the same `$14900` routine as the monster volleys in monsters.md.
 - **MULTI FIREBALL:** if the third ball can't be allocated, the second is freed too, and one ball flies.
@@ -135,7 +135,7 @@ When the object table is full, the allocator shows "No free sprites! [Oh No!]".
   | duration (p = 50) | 2240 | 2560 | 2880 | 2880 | 3200 | 3520 | 3840 |
 
   - **Sequence.** The release comes 24 ticks after the command is taken. The light rises by 8 per tick to the intensity (4 ticks to `$20`, 6 to `$30`). The duration counter (ctrl `+0x6C`) only starts once the rise is over: `party_effects_tick` skips it while ctrl `+$2A` bit 4 is set (`$13F48`). It then holds the intensity for the whole duration and fades by 2 per tick (16 ticks from `$20`, 48 from `$60`), plus one tick to clear the flags.
-  - **Real time:** 2240 ticks is about 3.1 minutes at the measured 11.6–12.2 ticks per second (about 2.2 minutes only at the 16.7 cap).
+  - **Real time:** 2240 ticks is about 3.1 minutes at the measured 11.5–12.2 ticks per second (about 2.2 minutes only at the 16.7 cap).
   - Intensity depends only on the caster's level; the scroll's power sets only the duration. Recasting during a running or fading light adds the duration and raises the intensity only if the new one is higher; it never lowers it. A recast during the fade rises back to full intensity and runs a full duration.
   - **Confirmed in the emulator** (retail-checks T1, S12; `tools/retail_cases/T1_T8.py`, `S12.py`): full brightness held for exactly 2240 ticks at level 0, 2560 at level 1 and 3200 at level 6 (intensity 96 constant throughout). A recast at fade intensity 14 rose back to 96 and ran another 3200.
   - **From magic level 18 the tables run into other bytes.** Intensity and duration then come from unrelated data, often a weak light for a very long time, or none. A cheated magic level breaks LIGHT this way. Measured: level 18 gives intensity 0 (no light); level 20 gives intensity `$0A` for 5664 ticks.
@@ -180,7 +180,7 @@ for every object (index 0..N):
     - On level 2, which has 7 monster7s, a LIGHTENING at MT7's destination (20.5,20.5) did 300 → 246 at f0.
     - Back on level 1 by the stairs, MT2 was no longer in the table and MT7 was, with `+0x1B` = 6.
     - In `R3_magic_1b`, after the same round trip, two LIGHTENINGs at MT7's cell on level 1 did 0 damage: its record's `+0x0C` was `$FFFFFFFF` (a `ttele`'s was `$000536DC`). Before the trip level 1 still held both monster7s, so the module was loaded and the first strike hit. `R3_magic_2` read `$24-$27` = `00 03 51 C6`.
-  - **A pit-fallen creature dies normally** on its first tick at the destination. `death_check` (`$154E6`) sees HP 0 and sets state 4, script `$0300` and the death sound. The death script runs every 2nd tick. At event bit 2 the record is freed and `monster_drop_item` (`$113AC`) drops the item at the creature's own position, now the destination, snapped to 1/8 cell. It clears the carried bit and sets `+0x14` bit 5 (`$113E6-$11402`). There is no XP: the death path has no XP code, and XP comes only from swings and hits (combat.md).
+  - **A pit-fallen creature dies normally** on its first tick at the destination. `monster_death_check` (`$154B4`; the test at `$154E6`) sees HP 0 and sets state 4, script `$0300` and the death sound. The death script runs every 2nd tick. At event bit 2 the record is freed and `monster_drop_item` (`$113AC`) drops the item at the creature's own position, now the destination, snapped to 1/8 cell. It clears the carried bit and sets `+0x14` bit 5 (`$113E6-$11402`). There is no XP: the death path has no XP code, and XP comes only from swings and hits (combat.md).
     - On a same-level pit this happens on the next tick.
     - On a cross-level pit (10085/10086) the creature and its item wait on the destination level, not ticking, until the party enters it. The death then starts on the first tick, which falls in the muted settle ticks after a level switch, so the death sound isn't heard (monsters.md, `level_settle_ticks`) **[inferred]**.
     - **Confirmed in the emulator** (`tools/retail_cases/R3_magic_1.py`): a monster1 (HP 300) carrying a key, dropped by a same-level pit, was freed (state 4, script `$030E`) by t323 at its destination (20.5,12.5), and the key lay there with `+0x14` = `$20`. A monster1 carrying a key, dropped by a copy of pit 10085 to level 2, sat at HP 0 with its key beside it (`+0x1B` 1, key `+0x14` `$01`). After the exit to level 2 at t454 it entered state 4 at t455, ran scripts `$0301`-`$030B` every 2 ticks, and was freed at t474; the key lay at the destination with `+0x14` = `$20`.
@@ -297,7 +297,7 @@ Walls are map-flag edge bits, closed doors included.
 
 ## Consequences worth knowing
 - **Friendly fire from a neighbour.** A projectile starts on the caster. Any member beside the caster in the ball's direction isn't covered by the old-position exemption: the one in front, and on a diagonal cast also the side neighbour. The ball stops at once and explodes on the caster's own cell, hitting the whole party at f0.
-  - At L 0–2 that is 57 to every member: 28 HP each after FORCE, enough to wipe a fresh party. In the quickstart formation member 0 can't cast east or south without this.
+  - At L 0–2 that is 57 to every member: 28 HP each after FORCE, enough to wipe a fresh party. In the quickstart formation (member 1 east of member 0, member 2 south) member 0 can't cast east, south, or on a diagonal other than north-west without this (the diagonals **[inferred]** from the side-neighbour rule; north-east confirmed below).
   - **Confirmed in the emulator** (retail-checks S2, `tools/retail_cases/S2.py`): member 0 cast south past member 2; the ball burst on the spot 20 ticks after the command and all four lost FORCE 70 → 41 and 28 HP. A north-east cast blocked by the member beside the caster killed an unboosted quickstart party. A cast with nobody in the way flew 0.25 cell per tick and did no party damage.
 - **The shooter isn't spared by its own blast** **[inferred]**. The area effect ignores the shooter field, so a monster firing at a target right next to it is caught in the explosion. **Seen in play** (DOS, level 11): an Anubis that closed in on the party apparently killed itself with its own fireballs.
 - **Explosions are centred on the projectile's cell,** not the target's **[inferred]**. A fireball stopped by a monster in the next cell gives that monster ¾ (orthogonal) or ½ (diagonal) of the damage.

@@ -43,7 +43,7 @@ The root block at 880 is empty. The disk is read by a custom loader using raw bl
 The two programs are not the same binary. SKR is 706 bytes longer and the code is relocated.
 - Only VF has `Do You Wish To :` / `[Reboot][Load Saved Game]`.
 - Only SKR has `main_action`, `Click to load saved game`.
-→ These are two genuine game revisions. We don't yet know which is earlier.
+→ These are two genuine game revisions; VF is the later one (it adds the death menu; see below).
 
 ### Disk 2 (data): the game's own "DOS2" file table
 
@@ -70,7 +70,7 @@ SKR disk 2 vs VF disk 2:
 - Sizes are close but the contents differ, so they are probably native code with embedded data.
 - Some are byte-for-byte the same size, e.g. `tstairs` 4068, `tcolumn` 2940, `ttree` 2764, the weapons 332. Those are worth checking for shared data.
 
-`mmapNNN.pak` (Amiga, 14 maps) ↔ `GRA/MMAPNNN.CRU` (DOS, smaller; a different compressor?).
+`mmapNNN.pak` (Amiga, 14 maps) ↔ `GRA/MMAPNNN.CRU` (DOS, smaller; Pack-Ice, compression.md).
 
 These are byte-identical between Amiga SKR and DOS: `llist.obj`, `sprites.pak`, `wallsc.huf`, `floorsc.huf`, `palettes.dat`, `end.dat`.
 
@@ -100,10 +100,9 @@ Every disk 1 image contains the same main program at the same offsets, with the 
   - Palettes are ST 3-bit-per-channel words. The Amiga loader doubles each palette word for its 4-bit DACs.
 
 ## Open questions
-- Which Amiga revision is later (SKR or VF)? How does each relate to the DOS port?
+- How does each Amiga revision relate to the DOS port? (VF is the later Amiga revision, see above.)
 - What does flag 0x02 on mmap entries mean? (Possibly that saved games overwrite these slots.)
 - What does the SKR intro animation (disk 1 blocks 1000–1462) show?
-- What are the compression formats of `.pak`, `.huf` (Huffman?) and `.cru`?
 
 ## Which version can be completed
 Only the Amiga version can reasonably be completed. The DOS port has bugs that make it practically unwinnable (the user, from play, with the causes found in the code):

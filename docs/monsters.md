@@ -82,7 +82,7 @@ Addresses refer to Amiga SKR main (canon). Names come from [symbols/shadowlands-
 ## The AI (`$14CCE`)
 
 ### Rate and freeze
-- **Game tick rate:** about 11.6–12.2 game ticks per second on a stock A500 (retail-checks E2, party.md). The rat bite cadence measured in R1_monsters_1 (30 ticks per bite at real speed) agrees.
+- **Game tick rate:** about 11.5–12.2 game ticks per second on a stock A500 (retail-checks E2, party.md). The rat bite cadence measured in R1_monsters_1 (30 ticks per bite at real speed) agrees.
 - **Rate.** The object loop (`$FA96-$FAE6`) skips hidden objects, objects on another level, objects in transit and objects with `+0x14` bit 7. Otherwise, when `+0x11` is 0 it reloads it from `+0x10` and calls the tick; when it isn't 0, it decrements it.
   - So the AI runs every `+0x10 + 1` game ticks: 1, 2 or 3 in the data.
   - **All AI counters below count AI ticks.**
@@ -273,14 +273,14 @@ event bit 0 (end): script 1, +0x28 = 10 - aggr
 
 | `+0x37` bit | Routine | What it fires | Modules |
 |---|---|---|---|
-| 0 | `$155C2` | one `tfireb` toward the target, speed parameter `$40`: 60 units per tick along an axis (measured, retail-checks M12) | monster3, monster4, monster7, tmummy, tfireman, tvalk |
+| 0 | `$155C2` | one `tfireb` toward the target, speed parameter `$40`: `vec_toward` (`$13844`) truncates (dx·16)/len, so 64 units per tick on an axis, 60 up to about 15° off it, 48 per axis on a diagonal (M12 measured 60 on a slightly off-axis shot) | monster3, monster4, monster7, tmummy, tfireman, tvalk |
 | 1 | `$15620` | `tlightin` placed directly **at the target's position** | none |
 | 2 | `$1569C` | **three** `tfireb` in one tick: the first as above, plus two side balls at about ±8° and 0.88× speed (`volley_spread` `$14900`, below) | tanubis, tlyncher |
 
   The two extra fireballs of bit 2 keep the first one's facing, and both are skipped if fewer than two more slots are free. This is the **Lyncher's volley**, and the **Anubis's** too.
   - **Side-ball velocities** (`volley_spread` `$14900`). They come from the first ball's `+0x16`/`+0x18` after `projectile_launch` (`$15722`–`$1573A`). For first-ball velocity v = (vx, vy), ball A starts from (vy, −vx) and ball B from (−vy, vx), and each goes through three rounds of c = (c + v) >> 1 with `asr`.
     - Exactly, that is 7/8·v ± 1/8·perp(v): ±atan(1/7) = ±8.13° at √50/8 = 0.884× speed.
-    - The asymmetry is only the `asr` rounding (toward minus infinity): a component that starts negative rounds away from zero, a positive one toward zero. Example: v = (60, 0) gives (52, −8) and (52, 7), so −8.75° and +7.66°. Other directions give other offsets of up to about a degree (M12 measured −8.6° and +7.5°).
+    - The asymmetry is only the `asr` rounding (toward minus infinity): a component that starts negative rounds away from zero, a positive one toward zero. Example: v = (60, 0) (slightly off-axis) gives (52, −8) and (52, 7), so −8.75° and +7.66°; on an axis, v = (64, 0) gives (56, ±8), exactly ±8.13°. Other directions give other offsets of up to about a degree (M12 measured −8.6° and +7.5°).
     - The same routine serves the player's multi-fireball spell (`spell_multi_fireball` `$1492E`, via `$149C8`/`$14A82`).
   - **Confirmed in play** (DOS): Anubises fire volleys like a gatling gun the moment the party arrives on level 11. On the Amiga they fire only while the party is inside their box (retail-checks M4); level 11's Anubis boxes are large (x 43–53, y 8–32).
   - The code explains the rate. All 24 Anubis records have aggression 9, so a roll fires with 92 % chance and the cooldown is about 21 chase ticks. Each Anubis in sight fires three fireballs per volley, and a level with several of them fills the air.
@@ -420,7 +420,7 @@ tlyncher  s0 0 0 rnd-turn     s1 0 1 2       s2=s6 3 3 4 [ev1] 5 6 [ev0] 6      
 ## Notable instances
 - **The Lyncher** (`tlyncher`, level 13): 999 HP, attack 90, defence 90, damage class 15 (100–300), territory = the whole level. It carries the only **code-14 key**. Opening the code-14 lock (12419, level 13) plays the ending: the lock clears `$32F9C` and the main loop jumps to the end sequence (party.md).
   - **Volleys.** Its ranged attack is the three-fireball volley (`+0x37` bit 2). The middle ball aims at the target member's position at release, with the other two at about ±8° (skewed by the rounding, see Attacks).
-  - Confirmed in the emulator (retail-checks M12, `tools/retail_cases/M12.py`): the retail Lyncher record fired 16 volleys in 900 ticks while 4 or more cells away, every one three `tfireb` created in one tick, about every 52–57 ticks (about 4.5 s). The middle ball flew at 60 units per tick straight at the party, the others at 53.6. Each carries damage attack + 3 and the shooter's table offset in `+0x20`.
+  - Confirmed in the emulator (retail-checks M12, `tools/retail_cases/M12.py`): the retail Lyncher record fired 16 volleys in 900 ticks while 4 or more cells away, every one three `tfireb` created in one tick, about every 52–57 ticks (about 4.5 s). The middle ball flew at 60 units per tick straight at the party (slightly off an axis; 64 on one, see the ranged table), the others at 53.6. Each carries damage attack + 3 and the shooter's table offset in `+0x20`.
   - **Movement checks don't matter for it.** Level 13 has no one-cell corridors and no pits, and it doesn't wander far. So its full-cell box and pit immunity never show in play.
   - **Box.** It has a full-cell box, so it can't enter one-cell corridors (movement.md).
   - **Freeze.** It can be frozen (no `+0x37` bit 7). The intended approach, according to the user's playthrough knowledge: freeze it, then melee it with late-game weapons (40–50 per hit with the right character).

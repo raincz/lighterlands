@@ -160,6 +160,9 @@ pub fn load(s: &Sources) -> Result<Pieces> {
         // each level names its beyond tile (the program's own, a starfield left over from
         // Shadowlands' engine, is converted at startup but never drawn)
         beyond: Beyond::LevelFloorTile,
+        // a new game starts in the tutorial corridor, file 12 (shadoworlds-mechanics.md)
+        behaviour,
+        start_level: 11,
         provenance,
     })
 }
@@ -200,4 +203,15 @@ fn audio(s: &Sources, provenance: &mut Vec<(String, String)>) -> Result<AudioPie
         effects: crate::audio::voc_effects(bank, "M.BLK")?,
         ..Default::default()
     })
+}
+
+/// Shadoworlds' world behaviours: the shared ones, except that its sliding doors (types 24
+/// and 25) are force fields that fade out instead of sliding into the wall (deviations.md
+/// D-W9). Blocking keeps the retail states.
+fn behaviour(archetype: &str) -> serde_json::Value {
+    let mut b = super::behaviour(archetype);
+    if matches!(archetype, "door_slide" | "door_slide_pair") {
+        b["motion"]["fade"] = serde_json::json!(true);
+    }
+    b
 }

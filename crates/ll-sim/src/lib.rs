@@ -6,15 +6,17 @@
 //! Positions are in the original's units: 1/256 of a map cell.
 
 pub mod anim;
+pub mod behaviour;
 pub mod data;
 pub mod logic;
 pub mod monster;
+pub mod rules;
 pub mod world;
 
 pub use world::{Object, Tile, World};
 
-/// Simulation ticks per second. The original's game-tick rate is not established yet
-/// (PAL frame rate 50 Hz; the logic appears to run at a fraction of it).
+/// Simulation ticks per second: a placeholder until play-testing. The rate is ours to
+/// choose (design.md); retail runs about 12 ticks/s on a stock Amiga (party.md, Timing).
 pub const TICK_HZ: f32 = 12.5;
 
 /// One map cell in position units.

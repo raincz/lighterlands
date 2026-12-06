@@ -169,7 +169,7 @@ struct SpriteIn {
     @location(3) extra: vec4<f32>,
     // doors (straightened closed frame on a wall along X/Z, modes 4/5): x kind (0 none,
     // 1 slide along the edge, 2 lift into the lintel, 3 swing on the hinge at the rect's
-    // start), y open amount 0–1, z slide direction ±1
+    // start, 4 fade out in place), y open amount 0–1, z slide direction ±1
     @location(4) motion: vec4<f32>,
 };
 
@@ -316,7 +316,7 @@ fn vs_sprite(@builtin(vertex_index) vi: u32, s: SpriteIn) -> SpriteOut {
             p.y = p.y + t * (s.rect.w - s.rect.y);
         }
         world = place(mode, s.anchor, p, s.extra.y);
-        if (s.motion.x > 2.5) {
+        if (s.motion.x > 2.5 && s.motion.x < 3.5) {
             // swing 90° about the vertical hinge at the rect's start (the cell corner (x, y)),
             // into the cell as the original does: from the north edge towards +Z, from the
             // west edge towards +X
@@ -331,7 +331,8 @@ fn vs_sprite(@builtin(vertex_index) vi: u32, s: SpriteIn) -> SpriteOut {
         }
         o.clip = g.view_proj * vec4<f32>(world, 1.0);
         o.door = p;
-        o.door_rect = vec4<f32>(s.rect.x, s.rect.z, s.rect.w, s.motion.x);
+        // (a fading door keeps its open amount in z)
+        o.door_rect = vec4<f32>(s.rect.x, s.rect.z, select(s.rect.w, t, s.motion.x > 3.5), s.motion.x);
     } else {
         world = place(mode, s.anchor, px, s.extra.y);
         o.clip = g.view_proj * vec4<f32>(world, 1.0);
@@ -483,6 +484,14 @@ fn fs_sprite(v: SpriteOut, @builtin(front_facing) front: bool) -> @location(0) v
     }
     if (dk > 1.5 && dk < 2.5 && v.door.y > v.door_rect.z) {
         discard;
+    }
+    // a fading door (force field) thins out in an ordered dither on its own pixel grid
+    if (dk > 3.5) {
+        let q = vec2<u32>(floor(v.door) - 4.0 * floor(v.door / 4.0));
+        let bayer = array<f32, 16>(0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
+        if (v.door_rect.z * 16.0 > bayer[q.y * 4u + q.x] + 0.5) {
+            discard;
+        }
     }
     // the stairs ramp (opaque, filled past its edges) and cell-centred floor decals (mode
     // 10) are clipped to their cell

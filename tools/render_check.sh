@@ -1,0 +1,39 @@
+#!/bin/bash
+# Pixel regression check for the renderer: headless shots of both games through the editor
+# and the game binary, compared byte for byte against recorded goldens. Goldens derive from
+# retail data, so they live in assets/render-check/ (never committed); record them before a
+# change that should keep the picture, check after.
+#
+#   tools/render_check.sh record     # build, then (re)write the goldens
+#   tools/render_check.sh check      # build, render, compare; exit 1 on any difference
+set -u
+cd "$(dirname "$0")/.."
+mode=${1:-check}
+gold=assets/render-check/golden
+out=assets/render-check/$([ "$mode" = record ] && echo golden || echo current)
+cargo build --release -q -p ll-editor -p lighterlands || exit 2
+rm -rf "$out"; mkdir -p "$out"
+fail=0
+ed() { name=$1; shift; target/release/ll-editor "$@" --shot "$out/$name.png" >/dev/null 2>&1 || { echo "render failed: $name"; fail=1; }; }
+game() { name=$1; shift; target/release/lighterlands "$@" --shot "$out/$name.png" >/dev/null 2>&1 || { echo "render failed: $name"; fail=1; }; }
+ed sl1 --game sl --level 1
+ed sl3lit --game sl --level 3 --focus 38,44 --lit
+ed sl4yaw --game sl --level 4 --yaw 20 --zoom 2 --ticks 50
+ed sl6hid --game sl --level 6 --show-hidden --nocut --variant 1 --floor-edges 2
+ed sl9 --game sl --level 9 --ticks 200 --ssaa 1
+ed sl2door --game sl --level 2 --door-open 0.5 --zoom 1.5
+ed sl3lever --game sl --level 3 --focus 22.9,48.5 --hover 640,370 --use 640,370 --ticks 30
+ed sl3sign --game sl --level 3 --focus 22.9,47.5 --use 640,370 --lit
+ed sw5 --game sw --level 5
+ed sw12lit --game sw --level 12 --lit --ticks 30
+ed sw1 --game sw --level 1 --yaw 60 --zoom 0.7
+ed sw7 --game sw --level 7 --floor-edges 1 --variant 0
+game game-sl --game sl --ticks 20
+game game-sw --game sw --ticks 20
+[ "$mode" = record ] && { echo "recorded $(ls "$gold" | wc -l) goldens in $gold"; exit $fail; }
+for f in "$gold"/*.png; do
+    n=$(basename "$f")
+    cmp -s "$f" "$out/$n" || { echo "DIFFERS: $n ($out/$n)"; fail=1; }
+done
+[ $fail = 0 ] && echo "all $(ls "$gold" | wc -l) shots identical"
+exit $fail

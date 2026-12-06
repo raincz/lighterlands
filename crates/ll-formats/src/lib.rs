@@ -51,8 +51,9 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// (inset), short dark bridges kept out of shadows; 18 = box top as a rectangle over the
 /// footprint, box fit with the legs' inset; 19 = box fit from the legs' feet, inset per axis;
 /// 20 = levels' `floor` -1 for no floor (outside cells, sky), `sky` backgrounds; 21 = the beyond
-/// tile: levels' `ground` (Shadowlands), the sky (Shadoworlds).
-pub const BAKE_FORMAT: u32 = 21;
+/// tile: levels' `ground` (Shadowlands), the sky (Shadoworlds); 22 = bake.json `start_level`;
+/// 23 = `types.json` (behaviour components per type), frames' `lies_flat`.
+pub const BAKE_FORMAT: u32 = 23;
 
 pub(crate) fn be32(d: &[u8], off: usize) -> Result<u32> {
     d.get(off..off + 4)

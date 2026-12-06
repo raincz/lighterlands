@@ -6,14 +6,14 @@
   - The default view reproduces the original's pixels wherever that is possible, and the checks for it are pixel-exact.
   - Beyond that, the original's technical limits are not sacred: free rotation, a real 3D world, dynamic lighting instead of palette remaps, smooth door motion.
   - Pixel-perfect emulation is not a goal.
-- **Deliberate deviations are named and documented** (engine.md), and optional where taste may differ (floor edge styles):
+- **Deliberate deviations are named and documented** (deviations.md), and optional where taste may differ (floor edge styles):
   - no floor outside the outer walls;
   - doors animate in 3D;
   - the level 1 signs are wrapped back onto their wall;
   - furniture rebuilt in 3D (desks, tables, beds, cabinets) and some cards (chairs, stools) are drawn without their painted shadow, which the engine is to draw itself (see the shadow direction below).
 - **No palettes past the importer.** Baked assets are RGB(A); palette tricks caused transition glitches in the original.
 - **The game and the editor are separate programs** over one engine (see below). Development controls live in the editor; the game runs as it is meant to be played.
-- **The tick rate is ours to choose.** Retail has no real one: Amiga Shadowlands slows with load (≤ 16.7 ticks/s), DOS Shadowlands runs unpaced, Shadoworlds paces more steadily (party.md, shadoworlds-mechanics.md). The game runs at one fixed rate, tuned by play-testing; the retail figures are only a starting point.
+- **The tick rate is ours to choose.** Retail has no real one: Amiga Shadowlands slows with load (≤ 16.7 ticks/s), DOS Shadowlands runs unpaced, Shadoworlds DOS paces to the VGA retrace and Shadoworlds Amiga like Shadowlands (party.md, shadoworlds-mechanics.md). The game runs at one fixed rate, tuned by play-testing; the retail figures are only a starting point.
 
 ## Architecture: a game-agnostic engine fed by per-game importers
 The aim is an engine that could also run Shadoworlds (the sci-fi sequel by the same makers) from its own retail assets.
@@ -29,23 +29,22 @@ The aim is an engine that could also run Shadoworlds (the sci-fi sequel by the s
   - **Launch:** the client takes `--game` (`cargo sl` / `cargo sw`). The engine learns the game from the bake, so game rules can plug in per game without the data being told apart anywhere else.
   - **Profiles:** each game has a profile in `ll-import/src/games/`. It says which file holds what, and what each retail type is to the engine:
     - **archetype:** the engine's word for what the object is (`door_slide`, `lever`, `teleporter`, `monster`, `prop`…);
-    - **mount:** how it attaches to the world (`wall`, `edge`, `floor`, `upright`, `wall_upright`);
+    - **mount:** how it attaches to the world (`wall`, `edge`, `floor`, `upright`, `wall_upright`, `rail`, `box`);
     - **record layout:** which `Params` its record carries.
   - A new game's new types are rows in its profile, not branches in the engine.
 - **Status:**
   - **Translated in the bake already:** archetypes and mounts (no retail type ids in the engine), the stairs wedge, fountain and altar parts, straightened decals, the no-draw bit, destinations, messages and gates.
-  - **Still behaviour by archetype in the engine** (to become components):
-    - in the renderer: door motion, torch lights, sign plaques;
-    - in the simulation: the door tables, destroyable walls, animation rates.
+  - **World behaviours are components** (bake `types.json`, format 23): door motion with the door position tables, gate inputs, removable walls, transports, frame cycles with their rates, light emitters, never-drawn markers. The engine no longer branches on archetypes.
+  - **Still in the engine:** how messages are presented (every game gets Shadowlands' plaque; Shadoworlds' black message box, shadoworlds.md, is a profile choice still to bake).
 - **Order of work:**
   1. ~~A Shadoworlds feasibility spike~~ (done: same engine, see shadoworlds.md).
   2. ~~Archetypes instead of retail type ids~~ (done, bake format 10; the screenshots stayed pixel-identical). Next: move the remaining render decisions into the bake, checked against the pixel-exact tests.
-  3. Express world behaviours as components.
+  3. ~~Express world behaviours as components~~ (done 2026-12-06, `types.json`).
   4. Build game logic on top, already in that form, behind a per-game rules interface (Shadowlands' spells, Shadoworlds' equivalent).
 - **Implementation order** (confirmed by the user 2026-12-06), after a consistency pass over the docs:
-  1. structure: extract `ll-render`, split the `lighterlands` game binary from the editor (`ll-client`), a shared input-to-command crate; the headless screenshot tests stay pixel-identical;
-  2. finish the contract: the remaining render decisions into the bake, world behaviours as components (emitters included);
-  3. rules as data: the skeleton, the per-game rules interface, the table clamps;
+  1. structure: extract `ll-render`, split the `lighterlands` game binary from the editor (`ll-client`, now `ll-editor`), a shared input-to-command crate (`ll-input`); the headless screenshot tests stay pixel-identical (done 2026-12-06, engine.md Crates; `tools/render_check.sh`);
+  2. finish the contract: the remaining render decisions into the bake, world behaviours as components (emitters included) (done 2026-12-06: `types.json` components, bake format 23; generic emitters from the class bit wait for the light model);
+  3. rules as data: the skeleton, the per-game rules interface, the table clamps (skeleton done 2026-12-06: `ll-sim/src/rules/`, `ll-sim/rules/<game>.toml`; not wired into the world yet);
   4. retail fidelity in `ll-sim` (collision, monster AI, events and gates, moving objects), each emulator finding becoming a unit test that cites its deviations.md ID where we depart;
   5. the party and play: commands with our control departures, inventory, combat, magic, the one-field light model;
   6. the game around it: intro and menus, saving, sound playback, tick-rate tuning.
@@ -55,14 +54,14 @@ The aim is an engine that could also run Shadoworlds (the sci-fi sequel by the s
 Retail reads several tables past their end when a value goes beyond what play normally reaches (cheats, long games, data edits). The reimplementation clamps every such index to the table's last entry instead (decided 2026-12-05). Known cases:
 - **LIGHT** intensity and duration by magic level: tables end at level 17; from 18 the light is garbage (magic.md).
 - **Ranged-attack threshold** by monster aggression: values ≥ 12 wrap to rare rolls, and cooldowns ≥ `$81` clear at once (monsters.md).
-- **Arrow armour table** (`tmissile`) by defence / 10: entries beyond index 11 are pixel data (combat.md).
+- **Arrow armour table** (`tmissile`) by defence / 10: 11 entries (0–10, ending at 7); retail reads on into a 0 and then pixel data, so the clamp is to index 10 (combat.md). Unreachable with retail values (party armour ≤ 50, monsters ≤ 99).
 - **Shadoworlds:** a gun body with frame ≥ 4 reads past the damage table; projectile defence ≥ 120 reads past the armour table; removing the barrel mid-burst reads a `$FFFF` damage (shadoworlds-mechanics.md).
 
 Already clamped in retail, and kept: the XP threshold (level capped at 9), the arrow damage index (15), combat and magic levels (99), max HP (999).
 
 ## Controls: where we deliberately leave retail
 Decided 2026-12-05, from the retail analysis (combat.md, movement.md) and the user's play experience.
-- **An attack order attacks.** The member gets to the monster that was clicked and hits *that* monster. Retail swings at whatever is in a thin slab in front, often at thin air, sidesteps instead of swinging, and can hit the wrong creature (retail-checks C2, C3). None of that is reproduced.
+- **An attack order attacks.** The member gets to the monster that was clicked and hits *that* monster. Retail swings at whatever is in a thin slab in front, which can be the wrong creature (retail-checks C3); swings at thin air and sidesteps were seen in DOS play but not reproduced on the Amiga (C2). None of that is reproduced.
 - **Movement that doesn't get stuck.** Retail has no pathfinding: every move is a straight line that stops at the first obstacle. Party orders (walk, take, use, attack) should find their way. Monster AI keeps its retail character (greedy chase, territories, light zones) unless decided otherwise.
 - **Game over** returns to the main menu (decided 2026-12-06). An offer to load the latest save can come later. Retail has only named saves and forces a load.
 - **Climbing onto furniture** (tables, chairs) is part of the nuisance-creature answer below.
@@ -73,9 +72,10 @@ Decided 2026-12-06 by the user, from the "Undecidable from retail" entries in th
   - **Afraid of light:** they shun lit cells and run from light, so they harass members who stand idle in the dark, not a party that carries light.
   - **Climbing:** members can climb onto tables and chairs, out of their reach. This alone answers level 4's cell where three members are locked in with a rat, and it combines with the light rule.
   - The aim is what they were evidently meant to be: a nuisance, not the reason a party dies. Their choice of target matters little once their reach is limited.
-- **Scorpions and snakes become killable, and stay deadly in the dark** (decided 2026-12-06). Retail's 999-HP `monster6`/`monster2` sentries (levels 8–11) bite for 100–300 (damage class 15, the only class-15 records), which kills any member in one or two bites, and take hundreds of melee blows (balance.md). The user checked on DOS: fireballs do kill one, eventually, while melee barely scratches it and a member with HP frozen at 200 still dies. So:
+- **Scorpions and snakes become killable, and stay deadly in the dark** (decided 2026-12-06). Retail's 999-HP `monster6`/`monster2` sentries (levels 8–11) bite for 100–300 (damage class 15), which kills any member in one or two bites, and take hundreds of melee blows (balance.md). The user checked on DOS: fireballs do kill one, eventually, while melee barely scratches it and a member with HP frozen at 200 still dies. So:
   - **Practically killable:** a well-aimed fireball (or two) destroys one; their HP and defence are brought in line with that.
   - **Light-shy like the rats:** they flee light and attack only members in the dark, where they stay very dangerous.
+  - **Open:** other monsters also bite with class 15 (`monster7`, `monster4`, `tfireman`, `tvalk`, `tanubis`, the Lyncher; balance.md), some with 999 HP (D-B6). Whether this decision extends to them is not decided.
 - **Monsters keep their target.** Retail always hits the lowest-numbered member in reach (balance.md), which looks like a shortcut. A monster picks a target and stays on it while it remains viable, and pursues it if it runs, unless a closer target makes switching worthwhile.
 - **No probe exploits.** The melee reach probe must not be fooled by careful placement along walls (the stale-reach retargeting at wall ends, monsters.md). A wall between monster and member means nobody is in reach.
 - **The blanket rule for retail bugs** (decided 2026-12-06): anything that corrupts state, loses events or player input, or crashes is fixed. Quirks that shape tactics (monsters giving up at obstacles, big monsters kept out of one-cell corridors, light zones, a lost monster walking straight on) stay, as retail character. Every departure, fixed bug and kept quirk is listed in [deviations.md](deviations.md).
@@ -84,7 +84,8 @@ Decided 2026-12-06 by the user, from the "Undecidable from retail" entries in th
   - events aimed at a freed record (a consumed key, coin or food, a dead monster) are skipped, for every action type (retail revives an item as type 0, or crashes; DOS already skips `show`; logic.md).
 - **A dead leader stays leader** until the player clicks another portrait, as on the Amiga (party.md, retail-checks C8).
 - **Light emitters:** decided in "Light: one model for play and picture" below.
-- **Media we don't have stays out:** DOS FM/MT-32 renditions, Shadoworlds DOS sound, Atari ST music. The spoken ending and in-level music seen in longplays are in no version we have (sound.md); the user is tracing where they came from.
+- **No DOS FM or MIDI sound** (decided 2026-12-06): the AdLib and MT-32 renditions sound bad and aren't worth decoding. Shadowlands' sound comes from the Amiga media; baked from DOS media only, it is silent. Shadoworlds' DOS Sound Blaster effects stay (the same recordings as the Amiga's, sound.md); only its FM music is dropped. Our own sound assets may come later.
+- **Media we don't have stays out:** Atari ST music. The spoken ending and in-level music seen in longplays are in no version we have (sound.md); the user is tracing where they came from.
 
 ## Coins and the economy (to be worked through)
 Raised 2026-12-06 by the user; nothing decided yet.
@@ -95,6 +96,7 @@ Raised 2026-12-06 by the user; nothing decided yet.
 ## Rules as data, and an in-game rulebook
 Decided 2026-12-05. Retail shows numbers (COMBAT LVL, ARMOUR, FORCE…) but never says what they do; its obscurity is one of its biggest flaws.
 - **The rules are data:** formulas, tables and constants (balance.md) live in one place that the simulation reads. They are not scattered through code.
+- **Built into the code** (decided 2026-12-06): the rule files (`crates/ll-sim/rules/<game>.toml`, retail tables included) are compiled in. There is no runtime override for players; we rebalance by editing them, and the editor may change values live in memory.
 - **The game has a rulebook** generated from that same data: what each stat does, how to-hit and damage work, what a spell costs and does, how food and light work, with the current numbers. Because it is generated, it can't drift from what the game actually does.
 - **Faithful first, then tuned.** The first rule set reproduces the retail values exactly (Amiga, with the overflow clamps above); changes come afterwards, each recorded here with its reason. The retail set stays available as the reference.
 - The same data serves the editor, which can show and change it live.
@@ -103,7 +105,7 @@ Decided 2026-12-05. Retail shows numbers (COMBAT LVL, ARMOUR, FORCE…) but neve
 Decided 2026-12-05.
 - **Two binaries, one engine.**
   - **The game** (a new `lighterlands` binary) runs the world as it is meant to be played: a fixed tick rate, menus and the intro, the player's controls, the full rules, light limits and what the party can see.
-  - **The editor** grows out of today's debug viewer (`ll-client`). It is for exploration and, later, editing: pause and single-step, a free camera, everything visible, inspection and direct changes to objects, gates and positions, its own visuals and overlays.
+  - **The editor** (`ll-editor`) grows out of the debug viewer (formerly `ll-client`). It is for exploration and, later, editing: pause and single-step, a free camera, everything visible, inspection and direct changes to objects, gates and positions, its own visuals and overlays.
   - The editor is not concerned with lighting limits, startup animations or menus.
 - **Why not a mode of one binary:**
   - the two need different main loops;
@@ -111,7 +113,7 @@ Decided 2026-12-05.
   - `if debug` branches through every system let exploration shortcuts leak into game behaviour.
 - **What they share, so the split stays cheap:**
   - **`ll-sim`**, a pure library whose API serves both: step and pause, inspect state, mutate it. The game uses a narrow slice.
-  - **`ll-render`**, extracted from `ll-client` (renderer, asset loading, shaders), with options (lighting, cutaway) and overlay passes the editor adds. Headless rendering stays available to both, for tests.
+  - **`ll-render`**, extracted from the old `ll-client` (renderer, asset loading, shaders), with options (lighting, cutaway) and overlay passes the editor adds. Headless rendering stays available to both, for tests.
   - **Input-to-command mapping** (cursor modes, pickers), in a small shared crate, so the editor can "play from here" with the same controls by driving the same library, not a copy of the game.
 - **Developer switches in the game** are plain launch flags (start level, skip the intro) or behind a cargo feature, never an exploration mode.
 - **When:** the `ll-render` extraction and the split are the first step of the implementation phase, before the game binary has much to run.
@@ -127,7 +129,7 @@ As released, Shadoworlds has no spells (a tech stat with nothing using it) and o
 - **Assets:**
   - full screens, portraits and the ending animation;
   - the original sign/scroll panel art;
-  - sound (inventory in sound.md): the Amiga title module and Shadoworlds' digitised effects first; DOS FM/MT-32 needs the sequencer format decoded.
+  - sound (inventory in sound.md): the Amiga title module and digitised effects of both games (baked); no DOS FM/MT-32 (above).
 - ~~**Data layout:** a documented `gamedata/` layout with hash-checked retail copies~~ (done: `gamedata/README.md`, automatic bake, importer.md).
 - **Party sprites from the Amiga program** (`tplayer`), so an Amiga-only copy bakes completely.
 
@@ -154,7 +156,7 @@ Both games paint lighting into the art. A real 3D world can do these itself, and
   - the bake strips drawn shadows from sprites, as it already does for railings;
   - the engine draws shadows itself, first a generated contact shadow in the right place, eventually real ones from the lights (wall occlusion is already a lighting goal);
   - the original's look stays available where it matters, as the railings' generated shadow shows: it reproduces the drawn one at the default view.
-- **Sky:** Shadoworlds' space outside the station is floor tiles with stars. Such floor slots could be marked as sky by the game profile and drawn as a parallax background instead (shadoworlds.md, Ideas).
+- **Sky:** Shadoworlds' space outside the station is floor tiles with stars. The game profile marks those slots as sky, drawn as a parallax background instead (done: engine.md, Sky; D-V8).
 
 ## Parked ideas
 - **Stairs built from real steps:** slice the level's wall texture into vertical stripes of 5 brick layers. Step n = brick n's front face + brick n+2's top face, giving 3 steps that reach the doorway. Most levels' walls have usable bricks; the cavern level (12) would be hard, and level 1 (forest) has no up-stairs.

@@ -36,14 +36,13 @@ Reverse-engineering notes for Shadowlands (Teque London / Domark, 1992) and its 
 | `wallsc.huf`, `floorsc.huf` (tiles) | done; baked to RGBA, walls unsheared |
 | `llist.obj` (level table), `mmapNNN` (maps) | done; verified by rendering |
 | `sprites.pak` (object lists) | done: common fields, weight, state, outputs, all placed types' parameters incl. monsters; a few monster flags open |
-| `express.pak` (puzzle logic) | done: all 370 gates resolve; baked as `logic/NN.json` |
+| `express.pak` (puzzle logic) | done: all 372 gates resolve; baked as `logic/NN.json` |
 | `text.dat` (messages) | done |
 | `palettes.dat` | done: level table selects the palette; 3 engine light-remap tables baked as variants |
 | title, `CHARGEN.PAK`, `INVENT3.PAK` (full screens) | decoded, not yet baked |
 | `end.dat` (ending) | XOR-delta animation decoded (`tools/endanim.py`), not yet baked |
 | `faces.dat`/`PFACES.CRU` | 4 party portraits, 48×60 ST-interleaved; palette open |
-| `FACES.CRU` (DOS only) | copy of an Amiga engine data block (UI art, tables); cataloguing open |
-| `PORTS.DAT` (DOS only), `FACES.CRU` (DOS only) | Amiga main-program UI art split out by the DOS port; located, not catalogued |
+| `PORTS.DAT`, `FACES.CRU` (DOS only) | Amiga main-program UI art and tables split out by the DOS port; located, not catalogued |
 | `names.dat` | memory slack, nothing to import |
 | `*.obj` / `TYPES/*.OVR` | sprite frames done (all 61 types, facings); behaviour code open |
 | Amiga title music and effects | in the main program: a ProTracker module (rendered by the built-in renderer) and 21 sampled effects; baked to FLAC (sound.md) |

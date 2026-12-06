@@ -5,7 +5,7 @@ The roster of every place where our game does something other than retail Shadow
 **The blanket rule** ([design.md](design.md), "Monsters and retail bugs: where we leave retail"): any retail bug that corrupts state, loses events or player input, or crashes is fixed; quirks that shape tactics stay as retail character.
 
 **Status:**
-- **decided:** a call recorded in design.md.
+- **decided:** a call by the user, recorded in design.md or, for single items, in this roster.
 - **rule:** falls under the blanket rule, so it is fixed without a separate decision.
 - **open:** to be decided as implementation goes; the reason is given.
 - **parked:** balance or tuning, undecided (see [Parked for tuning](#parked-for-tuning)).
@@ -121,7 +121,7 @@ The roster of every place where our game does something other than retail Shadow
 | D-A1 | All effects are muted in the settle ticks after every level entry, so monsters' first-tick hurt sounds, re-entry plate presses and door or show sounds are never heard (M7, R1_sound_3, R4_movement_1). Shadoworlds the same (R4-sound 1). [sound.md](sound.md), [monsters.md](monsters.md) (Top level) | No settle ticks (D-P8), so nothing is muted. | lost sound | rule |
 | D-A2 | The repeat filter's last-id variable is never written, so it drops a door sound if any effect came in the previous 9 frames: doors opened through a delay-0 gate are always silent, and footsteps silence most doors (P19, R1_sound_2). [sound.md](sound.md) | The filter drops only true repeats. | lost sound | rule |
 | D-A3 | A third effect while the first still plays on its channel pair is lost, and its period takes over the playing sample (R1-sound 1). [sound.md](sound.md) | Every effect plays: the mixer has voices enough. | lost sound | rule |
-| D-A4 | — | Media we don't have stays out: DOS FM/MT-32 renditions, Shadoworlds DOS sound, Atari ST music, the spoken ending and in-level music seen in longplays. [sound.md](sound.md) (Undecidable from retail) | design decision | decided |
+| D-A4 | — | No DOS FM/MT-32 sound (decided 2026-12-06: not worth decoding). Shadowlands from DOS media only is silent; Shadoworlds' DOS Sound Blaster samples stay (the Amiga's recordings). Media we don't have stays out: Atari ST music, the spoken ending and in-level music seen in longplays. [sound.md](sound.md) (Undecidable from retail) | design decision | decided |
 
 ## Data and table overflows
 
@@ -131,7 +131,7 @@ All past-the-end table reads are clamped to the table's last entry ([design.md](
 |---|---|---|---|---|
 | D-T1 | LIGHT intensity and duration tables end at magic level 17; from 18 they read other bytes (18: no light, 20: intensity `$0A` for 5664 ticks; S12). [magic.md](magic.md) (LIGHT) | Clamped to level 17. | clamp | decided |
 | D-T2 | The ranged-attack threshold wraps for aggression ≥ 12, and cooldowns ≥ `$81` clear at once (signed). [monsters.md](monsters.md) (State 5) | Clamped. | clamp | decided |
-| D-T3 | The arrow armour table `tmissile+$126` is indexed by defence / 10; entries beyond index 11 are pixel data. [combat.md](combat.md) (The arrow) | Clamped to index 11. | clamp | decided |
+| D-T3 | The arrow armour table `tmissile+$126` is indexed by defence / 10. Its 11 entries (0–10) end at 7; past them retail reads a 0 at index 11, then pixel data, so more defence would cut less. No retail defence reaches index 10 (party armour ≤ 50, monsters ≤ 99). [combat.md](combat.md) (The arrow) | Clamped to index 10 (decided 2026-12-06: defence must never help less as it rises). | clamp | decided |
 | D-T4 | Shadoworlds: a gun body frame ≥ 4 reads past the damage table; projectile defence ≥ 120 reads past the armour table; removing the barrel mid-burst reads a `$FFFF` damage **[inferred]**. [shadoworlds-mechanics.md](shadoworlds-mechanics.md) (Combat and guns) | Clamped; no damage read for a missing barrel. | clamp | decided |
 | D-T5 | Combat level 0 (not reachable through creation) would level up at once: its threshold word is `$FFFF`. [combat.md](combat.md) (Experience and levels) | Level 0 is clamped to level 1's threshold. | sentinel read as a value | rule |
 | D-T6 | The throw-range table R runs for strength 1–99; R[0] reads a variable. [movement.md](movement.md) (Throw) | Clamped to R[1]. | clamp | rule |
@@ -163,7 +163,7 @@ All past-the-end table reads are clamped to the table's last entry ([design.md](
 | D-W6 | A non-burst `tflame` or `tfraz1` can hit the same blocker twice. [shadoworlds-mechanics.md](shadoworlds-mechanics.md) (Combat and guns) | A projectile hits each blocker at most once. | double hit | rule |
 | D-W7 | A hatched pod alien spawns with scan counter 0, which its first look tick wraps to 255, so its first scan comes 1400–1900 ticks after hatching (R3-3). [shadoworlds-mechanics.md](shadoworlds-mechanics.md) (Stasis pods) | The alien's first scan comes at the normal look interval. | uninitialised state | rule |
 | D-W8 | A pending gun-shot sound freezes during the 11 old-level ticks and the mute of a level change, and plays late on the new level (R3-sound 3). [sound.md](sound.md) | Sounds still pending at a level change are dropped. | late sound | rule |
-| D-W9 | Shadoworlds' sliding doors (types 24 and 25, single and double) slide sideways into the wall over 8 frames, like Shadowlands' doors. [shadoworlds.md](shadoworlds.md) (types), [shadoworlds-mechanics.md](shadoworlds-mechanics.md) (Sliding doors) | They are force fields: opening fades them to transparent, closing fades them back in, decided at bake time (the profile gives these types a fade motion instead of the slide). Blocking follows the same states as retail. | presentation (user) | decided |
+| D-W9 | Shadoworlds' sliding doors (types 24 and 25, single and double) slide sideways into the wall over 8 frames, like Shadowlands' doors. [shadoworlds.md](shadoworlds.md) (types), [shadoworlds-mechanics.md](shadoworlds-mechanics.md) (Sliding doors) | They are force fields: opening fades them to transparent, closing fades them back in, decided at bake time (the profile gives these types a fade motion instead of the slide). Blocking follows the same states as retail. Implemented 2026-12-06: `fade` on the profile's slide motion, drawn as an ordered dither on the door's pixel grid. | presentation (user) | decided |
 
 ## DOS-only retail bugs (we follow the Amiga, so these are not reproduced)
 
@@ -210,8 +210,8 @@ From balance.md's "What looks broken" and nearby notes. The first rule set repro
 
 | ID | Retail | Note | Status |
 |---|---|---|---|
-| D-B1 | Friendly fire: a FIREBALL blocked by the member beside the caster bursts on the caster's cell and hits the whole party (S2); arrows, thrown items and Shadoworlds guns hit members in the line (R1_movement_2, R4-2); the shooter isn't spared by its own blast **[inferred]**. [magic.md](magic.md) (Consequences worth knowing), [combat.md](combat.md) (Ranged attacks) | In the quickstart formation member 0 can't cast east or south without it. | parked |
-| D-B2 | XP comes from swinging, not winning: +20 per swing or shot, hit or miss, nothing for kills. Cut blows (D-F1) double the rate (C1, T7). [balance.md](balance.md) | Partly changes with D-F1. | parked |
+| D-B1 | Friendly fire: a FIREBALL blocked by the member beside the caster bursts on the caster's cell and hits the whole party (S2); arrows, thrown items and Shadoworlds guns hit members in the line (R1_movement_2, R4-2); the shooter isn't spared by its own blast **[inferred]**. [magic.md](magic.md) (Consequences worth knowing), [combat.md](combat.md) (Ranged attacks) | In the quickstart formation member 0 can't cast east, south, or on a diagonal other than north-west without it. | parked |
+| D-B2 | XP comes from swinging, not winning: +20 per swing or shot, hit or miss, nothing for kills. Cut blows (D-F1) about double the rate with fists; a weapon gains little or nothing (13–21 ticks against 16; C1, T7, combat.md). [balance.md](balance.md) | Partly changes with D-F1. | parked |
 | D-B3 | Melee doesn't scale with level: combat level raises only to-hit; damage is weapon + strength. [balance.md](balance.md) | — | parked |
 | D-B4 | Magic scales without limit: damage spells grow linearly with magic level, ignore armour and can't miss. [balance.md](balance.md) | — | parked |
 | D-B5 | Armour is weak: only shields (10–50); 50 cuts monster damage by 1/20, and attack-90 monsters stay at the 99 % cap. [balance.md](balance.md) | — | parked |

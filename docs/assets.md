@@ -5,7 +5,7 @@ The status of every piece of original data, in one place. Details are in the lin
 ## Verdict on the source copies
 - **DOS install and Amiga SKR data are content-identical**: maps, objects, logic, tiles, sprites (except 3 small sprite divergences on DOS), text. Either is a complete import source. DOS additionally ships `TPLAYER.OVR`, `PORTS.DAT` and `FACES.CRU` as files; on Amiga those are inside the main program.
 - **Amiga VF data disk**: most likely a played/saved state (see sources.md); not a reference.
-- **Atari ST**: only disk 1 (program) of three bad dumps; no data disk. Not usable as an import source.
+- **Atari ST**: the Cynix data disk 2 is byte-identical to the Amiga SKR data disk (sources.md), so it is a complete data source (the importer reads `atari/disk2.st`); the program disks are kept for code reference.
 
 ## World
 | Asset | Files | Format | Status |
@@ -24,7 +24,7 @@ The status of every piece of original data, in one place. Details are in the lin
 | Puzzle logic | `express.pak` | **baked** (`logic/NN.json`, [logic.md](logic.md)) |
 | Object sprites | `*.obj` / `TYPES/*.OVR` (61 types) | **baked**: 561 frames, facings, anchors |
 | Party sprites | DOS `TPLAYER.OVR`; Amiga: embedded module at main `~$18906` (pixels at `$18F20`, identical) | **baked from DOS** (112 frames, 4 facings); Amiga extraction TODO |
-| Monster animation scripts | module `+0x02` | decoded ([monsters.md](monsters.md)); not yet exported |
+| Monster animation scripts | module `+0x02` | **baked** (`sprites.json` → `scripts`; [monsters.md](monsters.md)) |
 | Messages | `text.dat` | **baked** (`text.json`, 94 messages) |
 
 ## Screens and UI
@@ -41,12 +41,12 @@ The status of every piece of original data, in one place. Details are in the lin
 
 The ending's XOR-delta format (`fe db` header, frame count and size words, frame offsets at +0x80, a 0x80-byte header per frame named `FLICKERS.0`) is shared with Shadoworlds. There it holds the ending (Amiga `end.dat` = DOS `G.BLK` 30+31, 50 frames), the Krisalis logo (`I.BLK` 1, 20 frames) and the story intro (`I.BLK` 4+5, 91 frames). `tools/endanim.py` decodes all of them; they share the ending's Rust port and bake TODO ([shadoworlds.md](shadoworlds.md)).
 
-## Sound (not started)
-DOS `TUNE.CAL/.CRL`, `FX.CAL/.CRL` (Pack-Ice), `ADLIB.OVR`, `ROLAND.OVR`; the Amiga equivalents are inside the program and data disks. Left for last.
+## Sound
+DOS `TUNE.CAL/.CRL`, `FX.CAL/.CRL` (Pack-Ice), `ADLIB.OVR`, `ROLAND.OVR`; the Amiga equivalents are inside the program and data disks. **Baked:** the Amiga title module and sampled effects of both games, prerendered to FLAC (`audio/`; [sound.md](sound.md), [importer.md](importer.md)).
 
 ## Remaining importer work for assets
 1. Bake the full screens (title, chargen, inventory), portraits and the ending animation (the same decoder covers the Shadoworlds ending, logo and intro).
 2. Extract `tplayer` from the Amiga main program, so the Amiga copy alone is a complete source.
-3. Export the monster animation scripts.
+3. ~~Export the monster animation scripts.~~ Done (`sprites.json` → `scripts`).
 4. UI art and font: on demand, once the new UI design says what's needed.
-5. `gamedata/` layout plus hash-checked source detection (importer.md, "Planned").
+5. ~~`gamedata/` layout plus hash-checked source detection.~~ Done (`gamedata/README.md`, importer.md).

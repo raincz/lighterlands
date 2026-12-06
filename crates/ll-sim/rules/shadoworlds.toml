@@ -1,0 +1,27 @@
+# Shadoworlds rules (retail Amiga), as released (design.md "Shadoworlds needs more than
+# faithfulness"). Everything not set here is inherited from shadowlands.toml:
+# shadoworlds-mechanics.md "Combat and guns" says to-hit, party to-hit, the strength bonus,
+# condition scaling, the d100 table, the monster damage table and the armour band cut are the
+# same as Shadowlands.
+#
+# TODO(shadoworlds-mechanics.md): party, light, consumables and monsters still inherit
+# Shadowlands' values unchecked.
+
+inherits = "shadowlands"
+game = "shadoworlds"
+
+[magic]
+# shadoworlds-mechanics.md "Summary": no magic; the spell code is unreachable.
+available = false
+
+[guns]
+# shadoworlds-mechanics.md "Combat and guns", the gun table $1307A, damage $1316A.
+# Damage by gun body frame 0-3 (tflame, tmiss1, tlaser, tfraz), then by barrel frame 0 / 1 / 2.
+# A body frame >= 4 reads past the table in retail; clamped to frame 3 (deviations.md D-T4).
+body_damage = [[6, 12, 15], [6, 6, 12], [8, 8, 15], [6, 5, 10]]
+pistol_damage = 4
+charge_per_shot = 1
+xp_per_shot = 20
+# Direct hits subtract the SL arrow table by defence / 10 (bow.armour, inherited); retail reads
+# past it from defence 120, clamped (D-T4).
+# Projectiles that always do at least 1 (others do nothing when <= 0): tflame, tfraz1.

@@ -9,6 +9,8 @@ description = "Lighterlands world simulation (deterministic, no rendering)"
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
+toml = "1"
 
 [dev-dependencies]
+ll-formats = { path = "../ll-formats" }
 ll-import = { path = "../ll-import" }

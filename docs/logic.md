@@ -94,7 +94,7 @@ Level 4's secret passage (destroyable wall 10407 at (39.5, 6)) is not part of th
 | floor switch (19) | pressed while the total weight on it is within `+0x16`…`+0x18` |
 | lock (9), key (4) | byte `+0x20` key code; the used object must be a key with the same code. Code 0x0E also clears engine flag `$3E(a6)`. |
 | coin slot (21) | coins still needed per coin frame 0/1/2 at `+0x1A` / `+0x21` / `+0x20`; on when all reach 0 |
-| torch (1) | `+0x1E` fuel (−1 every 46 ticks while lit), `+0x23` light value, `+0x15` bit 6 lit, bit 3 wall-mounted; runtime timer in `+0x12` |
+| torch (1) | `+0x1E` fuel (−1 every 46 torch ticks = 92 game ticks while lit, carried or loose; never on a wall; party.md), `+0x23` light value, `+0x15` bit 6 lit, bit 3 wall-mounted; runtime timer in `+0x12` |
 | lever, lock, sign, slot, door… | wall-mounted: the frame range (lever ≥4) or `+0x0B` bits pick the wall; init snaps the sub-cell position to the wall edge and caches a map-cell pointer in `+0x16` (runtime) |
 | doors | opening toggles the cell's "edge blocked" bits (2/3) in the map flags array |
 
@@ -122,7 +122,7 @@ All reviewed (wave 4, `$2D70`, `$2B8C`, `$2D40`, `$2D9C`).
   - **Shadoworlds has no reachable re-show.** Its only killable show targets (file 03 gates at 570 and 584, monster4 10504/10506) are mode-0 one-shot gates. The gate list is one persistent in-memory copy (`cur_gate_list`, set at SW `$42B2`), so a fired bit survives level changes.
 - **Queue full:** 48 entries. A new event is silently dropped when none is free.
 - **Self-reset events** (`$2B66`): queued once per state change of the input, with the delay word used as **raw ticks** (not ×8).
-- **The latch:** a gate whose action has a non-zero delay is latched (mode bit 3) when it fires. A latched gate is skipped by the evaluation entirely, including the revert path. The delayed event carries the re-arm flag and releases the latch when it runs.
+- **The latch:** a gate whose action has a non-zero delay or revert is latched (mode bit 3) when it fires. A latched gate is skipped by the evaluation entirely, including the revert path. The delayed event carries the re-arm flag and releases the latch when it runs.
 - **Revert on release floods the queue.** Every unlatched, released revert-on-release gate re-queues its inverse (delay 0) on every pass. Each such entry runs and frees itself on the next pass, so the steady load is one entry per released gate. The inverse is reapplied every pass, which matters when a second gate shows or turns on the same target.
   - **Shadoworlds shows the same flood** (confirmed in the emulator, `tools/retail_cases/R3_shadoworlds_mechanics_1.py`): file 05 gate 9 (lever 10628 -> "on" tnsdoor 10598, revert-on-release) queues an action-5 (off) event for the door on every tick while the lever is off. A directly queued "on" opens the door, and the flood closes it about 9 ticks after it is fully open. Clearing the gate's mode bit 0 stops the flood.
   - Per level file: 02: 6, 03: 8, 04: 9, 05: 21, 06: 15, 08: 13, 09: 14, **10: 34**. On level 10, 34 of the 48 entries are taken most of the time, leaving 14 for delayed actions. Confirmed in the emulator (retail-checks E7, `tools/retail_cases/E7.py`): with the party idle on level 10, the queue peaks at exactly 34 busy entries, all delay 0, all inverses (hide on 31 targets, off on 3: 11301, 11302, 11477). Over half the samples show 34. A delayed action is dropped only when more than 14 other events are pending at once; no drop was seen or provoked.

@@ -1,28 +1,35 @@
-# Engine (first milestone: debug world viewer)
+# Engine: the game, the editor and the shared crates
 
 ```
-cargo sl --level 3                                     # Shadowlands, window (bakes from gamedata/ first if needed)
-cargo sw --level 5                                     # Shadoworlds, window
+cargo sl --level 3                                     # Shadowlands in the editor (bakes from gamedata/ first if needed)
+cargo sw --level 5                                     # Shadoworlds in the editor
 cargo sl --level 3 --focus 38,44 --lit --shot out.png  # headless PNG
+cargo play --game sw                                   # the game
+tools/render_check.sh record | check                   # pixel regression check (below)
 ```
-- **Aliases** (`.cargo/config.toml`): `cargo sl` / `cargo sw` run the client with `--game shadowlands` / `--game shadoworlds`, and `cargo import` runs the importer.
+- **Aliases** (`.cargo/config.toml`): `cargo sl` / `cargo sw` run the editor (`ll-editor`) with `--game shadowlands` / `--game shadoworlds`, `cargo play` runs the game (`lighterlands`), and `cargo import` runs the importer.
 - **Choosing the game:** `--game G` (`sl`/`sw` for short; default Shadowlands) opens `assets/baked/G/`, baked or updated from `gamedata/G/` first when its fingerprint doesn't match (importer.md).
 - **Choosing a bake:** `--data DIR` opens one directly, as it is. Its `bake.json` names the game, and the engine reads the game from there, never from the flag.
 - `--help` lists all options.
 
-Rebaking is automatic. With `--data`, the client still checks `bake.json` → `format` against `BAKE_FORMAT` and refuses an older bake.
+Rebaking is automatic. With `--data`, the front end still checks `bake.json` → `format` against `BAKE_FORMAT` and refuses an older bake.
 
 ## Crates
 - **`ll-sim`**: deterministic world simulation, built only from the baked format.
-  - **Retail types:** the sim and the renderer branch only on an object's `Archetype` (door_swing, lever, teleporter, monster…) and `Mount` (wall, edge, floor, upright, wall_upright), which the importer's game profile assigns. The retail type id and name are kept for debugging only. Runs at a fixed tick (`TICK_HZ` = 12.5, not yet confirmed against the original).
+  - **Retail types:** the sim and the renderer branch only on an object's behaviour components (`behaviour.rs`, bake `types.json`: motion, gate input, removes wall, transport, frame cycle, light, never drawn, secret, monster) and its `Mount` (wall, edge, floor, upright, wall_upright, rail, box), which the importer's game profile assigns. The `Archetype` (door_swing, lever, teleporter, monster…) is the profile's label, kept for debugging, tests and the editor, like the retail type id and name. Runs at a fixed tick (`TICK_HZ` = 12.5, a placeholder until play-testing: the rate is ours to choose, design.md; retail rates in party.md).
   - Levels: tiles with wall faces and blocked edges.
   - Objects: hidden/shown state, on/off state, door edges.
   - The gate/event engine: `logic.rs`, a port of `$2D9C`/`$2B8C` including the bit-8 re-arm flag.
   - Doors open and close their cell edge.
-  - Monster roaming without a party: the original's d16 decision tables (state 0 walk with the walk-cycle script, 1/2 turn, 3 stand and look around), 8-way 16-unit steps, the territory box, and footprint-box collision against wall edges (`Level::box_free`).
+  - Monster roaming without a party: the original's d16 decision tables (state 0 walk with the walk-cycle script, 1/2 turn, 3 stand and look around; the sim turns at once on a d16 turn, where retail pauses one tick, see Known gaps), 8-way 16-unit steps, the territory box, and footprint-box collision against wall edges (`Level::box_free`).
   - The animation-script interpreter.
+  - **Rules as data** (`rules/`): `Rules` compiled in from `crates/ll-sim/rules/<game>.toml` (retail Amiga values, each citing balance.md; Shadoworlds `inherits = "shadowlands"`; no runtime override, the editor changes values in memory), clamped lookup tables (`Table`, `Bands`), the per-game `GameRules` trait (to-hit, damage, spell damage, FORCE soak) and a generated Markdown rulebook (`rulebook::render`). Not wired into the world yet.
   - The original's LFSR random generator.
-- **`ll-client`**: wgpu + winit. Window mode for the laptop; `--shot` renders headless (it works on lavapipe).
+- **`ll-render`**: the wgpu renderer (world, objects, sky, supersampling), its camera, asset loading, the message overlay (`ui`), headless capture (`capture`, `save_png`) and the window surface (`surface`). Shared by both front ends; headless rendering works on lavapipe.
+- **`ll-input`**: input to commands, shared so the editor can play with the game's controls: the cursor picker (`pick`), what a click means (`Command`: read, travel, operate), the free camera's keys (`CameraControl`), zoom and view reset.
+- **`ll-editor`** (from the old `ll-client`): the debug viewer, growing into the editor (design.md, Front ends). All debug controls, `--shot` and the headless debug flags.
+- **`lighterlands`**: the game. For now a lit camera over the running world on the game's start level (`bake.json` `start_level`); signs can be read. `--level` and `--shot` are developer switches.
+- **Pixel check:** `tools/render_check.sh record` renders 14 headless shots (both games, both binaries, lighting, cutaway, hidden objects, door motion, hover, a sign) into `assets/render-check/golden/`; `check` renders them again and compares byte for byte. Record before a change that must keep the picture, check after.
 
 ## Rendering
 - **Camera:** orthographic, pitch 30° (the original's 2:1 projection), rotatable yaw. `DEFAULT_YAW` (−45°: map x up-right, map y down-right) at zoom 1 reproduces the original pixel grid exactly.
@@ -140,7 +147,7 @@ Rebaking is automatic. With `--data`, the client still checks `bake.json` → `f
     - **Side:** the data encodes it by convention. The original only shows south faces of X-walls and west faces of Z-walls, so frame 0–3 torches sit on the wall line at (x.5, y.0) and belong to its south face, and frame 4–7 torches sit at (x.875, y.5), on the west face of the wall at x + 1.
     - **Depth:** each vertex takes the depth of the point where its view ray meets the plane 0.03 off the wall on the torch's side. From that side the torch is always just in front of the wall; from the other side the wall always hides it.
       - An earlier version used the same pixel offset *along* the wall instead. That disagreed with the billboard at oblique angles: the torch poked through to the outside (seen on level 2's map edge) and got cut by the wall from inside.
-    - **Light:** each torch's light sits 0.15 off the wall on the torch's side, ready for wall occlusion. Whether the original's light reaches the far side of a wall is not known yet.
+    - **Light:** each torch's light sits 0.15 off the wall on the torch's side, ready for wall occlusion. In the original, walls block light, diagonal corners included (party.md, Spreading).
   - Image sets: `facing_map[dir]` from the module (pixel bank per direction). Monsters use their heading relative to the camera (+2 directions per 90° of yaw); other objects use their stored direction (e.g. door orientation).
 - **No floor outside the level** (a deliberate deviation, decided by the bake):
   - The map stores only north and west walls per cell, so the outer walls on the east and south edges stand on the inner edges of the last column and row. The first column never has a wall. The level proper is columns 1 to w−2 and rows 0 to h−2, in both games: no level has a wall or an object outside it (save Shadowlands level 1's two signs, placed beyond the map).
@@ -200,10 +207,11 @@ Debug mode (`F1` toggles; on by default, `--no-debug` starts without it). Everyt
 
 ## Known gaps (next steps)
 - Light occlusion by walls (shadows), and tuning of torch radii and falloff.
-- Teleporters glow in the original: their init sets the torches' "lit" bit and light value +0x23 = 20. Only torches emit light here so far; this belongs in the planned "emits light" component (design.md).
+- Teleporters glow in the original: their init sets the torches' "lit" bit and light value +0x23 = 20. Only torches carry the `light` component so far; emitters from the module flag (class bit `0x0004`) and the record's lit bit come with the light model (design.md, Light).
 - Monster chase and combat (needs the party); monster-to-monster collision; object footprints.
 - Floor switches don't sum weights yet (no party, no carried items); pits and teleporters only work through `T`.
-- The original tick rate.
+- The tick rate: `TICK_HZ` is a placeholder, to be tuned by play-testing (design.md).
+- A d16 "turn" (states 1/2) turns the monster at once; in retail it is a one-tick pause (monsters.md, D-K9).
 - Pre-drawn 3D objects other than stairs (tables, columns, fountains, …) are still one fixed view.
 - Facing for single-image objects is fixed (expected).
 - Shadoworlds: see shadoworlds.md for what is not mapped yet (UI font, the new types, light sources).

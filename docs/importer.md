@@ -55,11 +55,11 @@ Content ids of the dumps in `reference/`:
 | `amiga-data-47589f96` | SKR data disk |
 | `amiga-data-92d93cce` | VF data disk |
 | `dos-781cdbb1` | DOS |
-| `sw-dos-5c7f8342` | Shadoworlds, DOS CD (GOG) |
+| `sw-dos-5c7f8342` | Shadoworlds, DOS (Ziggurat Interactive's modern composite, sold on GOG) |
 | `sw-amiga-prog-c560ce7c` | Shadoworlds Amiga program (M5 original) |
 | `sw-amiga-data-39bf8b2b` | Shadoworlds Amiga data disk |
 
-## Bake output (`assets/baked/<game>/`, format 21)
+## Bake output (`assets/baked/<game>/`, format 23)
 
 | Path | Content |
 |---|---|
@@ -77,14 +77,15 @@ Content ids of the dumps in `reference/`:
 | `sprites/<type>/F_NN.{top,slabz,slabx,sidez,sidex,sidezc,sidexc,above}.pP.png` | furniture boxes (mount `box`): the top face as a rectangle over the footprint (32 texels per cell, row 0 at the +z edge); per side, straightened (`rows` high), its slab, its legs, and its legs for the copy on the opposite plane; what stands on top; `sprites.json` frames carry `box` {`centre`, `half`, `height_px`, `inset` (x, z: legs under the top's overhang), `rows`, `above` (its base point)}. Frames the profile marks shadowless are baked without their drawn shadow |
 | `ui/font.png` | the 8×8 UI font, glyphs '!'..'z' in a row, white on transparent (from the Amiga main program or DOS `MAIN.EXE`/`SW.EXE`) |
 | `audio/` | prerendered FLAC (docs/sound.md): `music/<id>.flac` (stereo 16-bit, 48 kHz), `sfx/<id>.flac` (mono, the source's own rate and depth), `audio.json` listing each clip's rate, frames, loop start and provenance. Shadowlands: the title music and the 33 sampled effects (21 samples, 12 pitch variants) from the Amiga program disk. Shadoworlds: the Amiga version's intro music and effects, otherwise DOS's 15 Sound Blaster effects (ids = `M.BLK` 5 entry numbers). A sample stored under several effect numbers is written once; `audio/` is rebuilt from scratch on every bake. |
-| `sprites.json` | per type: `facing_map` (direction → image set), per image set and frame `x_off`, `y_off`, `w`, `h` (null = no image), `flat` {edge, h, top_px} for straightened frames, `scripts` for monsters |
+| `types.json` | per type name: `archetype` (the profile's label) and `behaviour`, the world behaviour components the engine runs (`ll_sim::behaviour`): `motion` (`toggle`, `slide` with its position `path` per direction and phase, `pair`, `fade`; `lift`; `swing`), `gate_input`, `pressed_frame`, `removes_wall`, `transport`, `cycle` {`len`, `period`, `when_lit`, `stop_phase`, `below_frame`}, `light` {`intensity`}, `never_drawn`, `show_keeps_undrawn`, `secret`, `monster`. Defaults per archetype in `games::behaviour`; a profile departs per type (Shadoworlds' force fields fade) |
+| `sprites.json` | per type: `facing_map` (direction → image set), per image set and frame `x_off`, `y_off`, `w`, `h` (null = no image), `flat` {edge, h, top_px} for straightened frames, `lies_flat` for frames drawn on the floor (low stairs), `scripts` for monsters |
 | `objects/NN.json` | per-level object lists: `archetype` and `mount` (what the object is to the engine, from the game profile; see design.md), retail type name/id (provenance only), inactive, x/y (cells, fractional), frame, rotated, on, flags, id, contents, `outputs` (gate indices), `params` (type-specific), plus `raw` hex |
 | `logic/NN.json` | puzzle gates: inputs (object index, id, reset delay), all/any, revert, target (object index, id), action, delays |
 | `text.json` | 94 in-game messages by id, as lists of lines |
-| `bake.json` | `format`, `game`, importer version, `fingerprint`, `sources` (piece → medium id), counts (`levels` is the number of `levels/NN.json`) |
+| `bake.json` | `format`, `game`, importer version, `fingerprint`, `sources` (piece → medium id), counts (`levels` is the number of `levels/NN.json`), `start_level` (the level a new game starts on, 1-based) |
 
 Known gaps:
-- Which light variant the original draws when is not known yet, so all are baked.
+- The original picks the variant per cell from map flag bits 0–1 (dark, dim, full; party.md); all are baked.
 - On Amiga the party sprites (`tplayer`) are in the main program and aren't extracted yet; they come from DOS (`TPLAYER.OVR`, Shadoworlds `T.BLK` 0), so a bake without DOS has no party sprites.
 
 ## Tests
@@ -100,7 +101,7 @@ Consequences, based on what `PALETTES.DAT` contains:
 - It holds **5 real palettes** (entries 5–15 are zero). They are not brightness ramps.
   - Palettes 0–4 differ mainly in colours 1–3, 9 and 14–15. Colours 4–8 and 10–13 are shared.
   - So these look like **per-area recolours** of the same tile art. Character and sprite colours stay put.
-- The baker therefore emits one RGBA variant of each affected tile set per palette that the game actually pairs with it. Which map uses which palette is TBD and probably in the map header.
+- The baker therefore emits one RGBA variant of each affected tile set per palette that the game actually pairs with it. Each level names its palette in `llist.obj` +36 (levels.md).
 - Palette-driven effects (fades, flashes, any colour cycling) are reimplemented as shader effects on RGBA, not as palette swaps.
 
 ## Decided: `gamedata/` is the input, `reference/` the archive (2026-12-04)

@@ -50,7 +50,7 @@ Questions the static analysis couldn't settle, and how each was answered. Every 
 | ~~C5~~ | ~~Small hits with the FORCE bar full.~~ | **Confirmed:** FORCE absorbs `min(d/2 + 1, FORCE)`: 1 and 2 cost no HP, 3 costs 1 HP, 20 costs 9. | combat |
 | ~~C6~~ | ~~Get hit with the inventory open.~~ | **Refuted:** HP drops by the damage once, as in the view. The sheet shows no damage number; its bars catch up within a second. | combat |
 | ~~C7~~ | ~~Equal fall damage.~~ | **Not testable:** members land on different ticks. | combat |
-| ~~C8~~ | ~~Let the controlled character die.~~ | **Refuted on the Amiga:** the dead member stays leader; nothing responds until another portrait is clicked. DOS passes control at once (user), so that is DOS-only code. | party, combat |
+| ~~C8~~ | ~~Let the controlled character die.~~ | **Refuted on the Amiga:** the dead member stays leader; nothing responds until another portrait is clicked. DOSBox showed DOS also keeps the dead leader (R2_party_5); the user's report that DOS passes control at once is unexplained. | party, combat |
 | ~~C9~~ | ~~Attack with a lit torch.~~ | **Partly:** 8 damage only at full fuel; damage scales with fuel (≈ 4 at half). Blows also wear 1 fuel in 4, as the code says (R1_balance_1: 35 in 147); C9's 1 in 7 counted fuel-change events, not points. | combat |
 | ~~C10~~ | ~~Shoot with the bow.~~ | **Confirmed:** 1–3 charges per shot (8/12/16 damage), the last clamped, and it stops at 1 for good. | combat |
 | ~~C11~~ | ~~Lose the last member.~~ | **Confirmed** (user; Amiga): 39 more ticks, then "YOU HAVE FAILED IN YOUR QUEST", then only "load saved game". | combat |
@@ -87,7 +87,7 @@ Questions the static analysis couldn't settle, and how each was answered. Every 
 | ~~P9~~ | ~~Open door across save and load.~~ | **Confirmed:** still open; edges rebuilt from the saved door. | party |
 | ~~P10~~ | ~~Plate pressed on the step that leaves the level.~~ | **Confirmed:** the effect is lost; one tick earlier is safe. | logic |
 | ~~P11~~ | ~~Formation editor: drop a marker on another member.~~ | **Confirmed:** the bug is real; one member ends up in neither grid. | party |
-| ~~P12~~ | ~~Keys H, F, Esc, F1–F5, Help.~~ | **Partly:** H pauses, F toggles footsteps, Esc switches the portrait layout, F1–F5 pick presets. Help (host End in FS-UAE) after a load is untested. | party |
+| ~~P12~~ | ~~Keys H, F, Esc, F1–F5, Help.~~ | **Partly:** H pauses, F toggles footsteps, Esc switches the portrait layout, F1–F5 pick presets. Help (host End in FS-UAE) cuts the wait after a load: 1.76 s against 31.6 s (R1_party_5). | party |
 | ~~P13~~ | ~~Formation presets.~~ | **Confirmed:** single file, 2×2, line abreast, two pairs (only the leader's pair moves), wide square; markers 0.5 cell apart. | party |
 | ~~P14~~ | ~~Right-click to close the inventory holding an item.~~ | **Confirmed:** it lands at the feet of the member it came from. | interaction |
 | ~~P15~~ | ~~Hold the FORCE button.~~ | **Confirmed:** once per frame while held, to the FORCE cap; a spent scroll recharges the other way. | interaction |
@@ -111,7 +111,7 @@ Questions the static analysis couldn't settle, and how each was answered. Every 
 | ~~O10~~ | ~~Restore two items at one altar.~~ | **Confirmed:** the first is restored and the altar goes dark; the second does nothing. | interaction |
 | ~~O11~~ | ~~Take an item behind a table.~~ | **Confirmed:** the member stops at the furniture without it. | interaction |
 | ~~O12~~ | ~~Torch in hand on a lock.~~ | **Confirmed:** the lock can't be selected. | interaction |
-| ~~O13~~ | ~~Throw onto a teleporter with the take cursor on it.~~ | **Partly:** the item never sticks, and can skip the transit pause. | interaction |
+| ~~O13~~ | ~~Throw onto a teleporter with the take cursor on it.~~ | **Partly:** the item can skip the transit pause; it sticks in mid-air when the teleporter's hide is timed just after phase 1 (R1_interaction_2). | interaction |
 | ~~O14~~ | ~~Sword click on chest contents.~~ | **Refuted:** nothing; the content boxes work only with a chest or book in hand. | interaction |
 | ~~O15~~ | ~~Remove an item from a weight plate from the next cell.~~ | **Partly:** the plate stays pressed if the taker never overlaps it, but a normal take nearly always does. | movement |
 | ~~O16~~ | ~~Level 13: the code-14 lock.~~ | **Confirmed** (DOS, user; Amiga): the ending plays. | party |
@@ -124,7 +124,7 @@ Questions the static analysis couldn't settle, and how each was answered. Every 
 | ~~W1~~ | ~~Elevator door.~~ | **Partly:** it closes, the party jumps while it is shut, then it reopens. | shadoworlds-mechanics |
 | ~~W2~~ | ~~Harmless roamers.~~ | **Partly:** all react on their first tick, but only those with a clear path of a few cells reach the party. | shadoworlds-mechanics |
 | ~~W3~~ | ~~Shooting monsters.~~ | **Confirmed:** they creep in and fire every ≈ 6 s; non-shooters run straight in. | shadoworlds-mechanics |
-| ~~W4~~ | ~~Head lamp on a stasis pod.~~ | **Partly:** it hatches a small alien that never shoots; the exposure time and beam area are open. | shadoworlds-mechanics |
+| ~~W4~~ | ~~Head lamp on a stasis pod.~~ | **Partly:** it hatches a small alien that never shoots. Later runs: it hatches after 10 consecutive lit pod ticks, and the beam lights a diamond set by its distance (R1-3). | shadoworlds-mechanics |
 | ~~W5~~ | ~~Burst barrel; pistol vs defence 60.~~ | **Confirmed:** a rapid burst; the pistol does 0 at defence 60. | shadoworlds-mechanics |
 | ~~W6~~ | ~~Walk order while firing.~~ | **Refuted:** the volley goes on; the member walks only after it ends. | shadoworlds-mechanics |
 | ~~W7~~ | ~~What does the head lamp follow?~~ | **Answered:** the pointer, in the examine and attack/use cursor modes only. | shadoworlds-mechanics |

@@ -198,3 +198,20 @@ pub fn ensure_baked(
     eprintln!("{}: baked into {}", title(game), out.display());
     Ok(Outcome::Baked(out))
 }
+
+/// The bake a front end opens for `game`: `assets/baked/<game>/`, baked or updated from
+/// `gamedata/<game>/` first when needed (paths relative to the working directory).
+pub fn bake_for_launch(game: &str) -> Result<PathBuf> {
+    let (gamedata, baked) = (Path::new("gamedata"), Path::new("assets/baked"));
+    match ensure_baked(gamedata, baked, game, Tracker::Builtin, false)? {
+        Outcome::NoData => bail!(
+            "{}: no retail data in {}; see gamedata/README.md",
+            title(game),
+            gamedata.join(game).display()
+        ),
+        Outcome::UpToDate(dir) | Outcome::Baked(dir) => {
+            eprintln!("{}: {}", title(game), dir.display());
+            Ok(dir)
+        }
+    }
+}

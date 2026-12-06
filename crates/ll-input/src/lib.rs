@@ -1,0 +1,188 @@
+//! Input to commands, shared by the game and the editor so that both drive the same world
+//! with the same controls: the cursor picker, the camera controls, and what a click on an
+//! object means.
+
+use ll_render::glam::Vec2;
+use ll_render::winit::keyboard::KeyCode;
+use ll_render::{Camera, DEFAULT_YAW, PITCH, S};
+use ll_sim::{CELL, World};
+use std::collections::HashSet;
+
+/// The usable object at window pixel `cursor`: levers, switches, locks, slots, bricks, doors,
+/// transports and anything with a message. Each is projected at the middle of its sprite;
+/// the nearest within about a cell's width on screen wins. Objects the original doesn't draw
+/// are pickable only while the camera shows hidden things.
+pub fn pick(world: &World, cam: &Camera, size: (u32, u32), cursor: (f32, f32)) -> Option<usize> {
+    let (w, h) = size;
+    let vp = cam.view_proj(w, h);
+    let px_per_unit = S * PITCH.cos();
+    let mut best: Option<(usize, f32)> = None;
+    for (i, o) in world.level.objects.iter().enumerate() {
+        let shown = !(o.hidden || o.invisible) || cam.show_hidden;
+        if !shown
+            || !(o.beh.operable() || o.beh.transport || world.message(i).is_some())
+        {
+            continue;
+        }
+        // middle of the sprite, in height above the floor
+        let mid = world
+            .data
+            .sprites
+            .get(&o.type_name)
+            .and_then(|s| s.as_ref())
+            .and_then(|s| s.facings.get(s.facing(o.facing as usize)))
+            .and_then(|f| f.get(o.frame as usize))
+            .and_then(|f| f.as_ref())
+            .map_or(0.0, |f| {
+                (f.h as f32 / 2.0 - f.y_off as f32).max(0.0) / px_per_unit
+            });
+        let p = vp.project_point3(ll_render::glam::Vec3::new(
+            o.x as f32 / CELL as f32,
+            mid,
+            o.y as f32 / CELL as f32,
+        ));
+        let (sx, sy) = ((p.x + 1.0) * 0.5 * w as f32, (1.0 - p.y) * 0.5 * h as f32);
+        let d = (sx - cursor.0).hypot(sy - cursor.1);
+        if d < 18.0 * cam.zoom && best.is_none_or(|(_, bd)| d < bd) {
+            best = Some((i, d));
+        }
+    }
+    best.map(|(i, _)| i)
+}
+
+/// What acting on an object means.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Command {
+    /// Show the object's message (signs, plaques).
+    Read(usize),
+    /// Go through a transport (stairs, exit, teleporter, pit) to its destination.
+    Travel { level: usize, at: Vec2 },
+    /// Operate the object directly (lever, switch, door…), skipping its checks. Editor only,
+    /// until the party gives orders.
+    Operate(usize),
+}
+
+/// The command for using (`take` false) or taking (`take` true) object `i`: a sign is read
+/// when used, a transport is taken, anything else is operated when used.
+pub fn command_for(world: &World, i: usize, take: bool) -> Option<Command> {
+    let o = world.level.objects.get(i)?;
+    if !take && world.message(i).is_some() {
+        return Some(Command::Read(i));
+    }
+    if o.beh.transport {
+        let (level, x, y) = o.destination().filter(|_| take)?;
+        return Some(Command::Travel {
+            level,
+            at: Vec2::new(x as f32 / CELL as f32, y as f32 / CELL as f32),
+        });
+    }
+    (!take).then_some(Command::Operate(i))
+}
+
+/// The default command for a left click on object `i`: transports are taken, the rest used.
+pub fn click_command(world: &World, i: usize) -> Option<Command> {
+    let take = world.level.objects.get(i)?.beh.transport;
+    command_for(world, i, take)
+}
+
+/// Keep the view's centre over the level proper: columns 1 to w−2, rows 0 to h−2 (the cells
+/// around them are the edge ring, which the original draws but never lets anyone enter).
+pub fn clamp_focus(cam: &mut Camera, world: &World) {
+    let (w, h) = (world.level.width as f32, world.level.height as f32);
+    cam.focus.x = cam.focus.x.clamp(1.0, (w - 1.0).max(1.0));
+    cam.focus.y = cam.focus.y.clamp(0.0, (h - 1.0).max(0.0));
+}
+
+/// The free camera's keyboard controls:
+///   WASD / arrows   move the focus at a constant screen speed (`boost` ×3)
+///   Q / E           rotate, skipping ±10° around the right angles
+///   Z / X           zoom
+#[derive(Default)]
+pub struct CameraControl {
+    pub held: HashSet<KeyCode>,
+    /// Direction of the last rotation (−1 / +1); a release inside a forbidden zone keeps going.
+    yaw_dir: f32,
+}
+
+impl CameraControl {
+    pub fn new() -> Self {
+        CameraControl {
+            held: HashSet::new(),
+            yaw_dir: 1.0,
+        }
+    }
+
+    pub fn press(&mut self, code: KeyCode) {
+        self.held.insert(code);
+    }
+
+    pub fn release(&mut self, code: KeyCode) {
+        self.held.remove(&code);
+    }
+
+    /// Advance the camera by `dt` seconds of held keys in a window `width` pixels wide.
+    pub fn update(&mut self, cam: &mut Camera, world: &World, dt: f32, width: f32, boost: bool) {
+        let k = |c| self.held.contains(&c);
+        // about 1.5 window widths per second (a window is width / (zoom · S) cells across)
+        let cells_across = width / (cam.zoom * S);
+        let speed = 1.5 * cells_across * if boost { 3.0 } else { 1.0 } * dt;
+        let (r, b) = (cam.right(), cam.back());
+        let mut mv = Vec2::ZERO;
+        if k(KeyCode::KeyW) || k(KeyCode::ArrowUp) {
+            mv -= Vec2::new(b.x, b.z);
+        }
+        if k(KeyCode::KeyS) || k(KeyCode::ArrowDown) {
+            mv += Vec2::new(b.x, b.z);
+        }
+        if k(KeyCode::KeyA) || k(KeyCode::ArrowLeft) {
+            mv -= Vec2::new(r.x, r.z);
+        }
+        if k(KeyCode::KeyD) || k(KeyCode::ArrowRight) {
+            mv += Vec2::new(r.x, r.z);
+        }
+        cam.focus += mv.normalize_or_zero() * speed;
+        // Q/E: free rotation, except near the four right angles (wall lines parallel to the
+        // view), where the 4-facing imposters look wrong. Those zones are crossed quickly, and
+        // a rotation released inside one coasts on until it is out.
+        let held = (k(KeyCode::KeyE) as i32 - k(KeyCode::KeyQ) as i32) as f32;
+        if held != 0.0 {
+            self.yaw_dir = held;
+        }
+        let in_zone = forbidden_zone(cam.yaw);
+        if held != 0.0 || in_zone {
+            let speed = if in_zone { 12.0 } else { 1.6 };
+            cam.yaw += self.yaw_dir * speed * dt;
+        }
+        if k(KeyCode::KeyZ) {
+            cam.zoom = (cam.zoom * (1.0 + 1.5 * dt)).min(MAX_ZOOM);
+        }
+        if k(KeyCode::KeyX) {
+            cam.zoom = (cam.zoom / (1.0 + 1.5 * dt)).max(MIN_ZOOM);
+        }
+        clamp_focus(cam, world);
+    }
+}
+
+pub const MIN_ZOOM: f32 = 0.5;
+pub const MAX_ZOOM: f32 = 8.0;
+
+/// Mouse wheel zoom by `lines` notches.
+pub fn wheel_zoom(cam: &mut Camera, lines: f32) {
+    cam.zoom = (cam.zoom * 1.15f32.powf(lines)).clamp(MIN_ZOOM, MAX_ZOOM);
+}
+
+/// The view's reset (R): original yaw, zoom 2.
+pub fn reset_view(cam: &mut Camera) {
+    cam.yaw = DEFAULT_YAW;
+    cam.zoom = 2.0;
+}
+
+/// Half-width of the no-stop zone around each right angle (wall lines parallel to the view).
+const FORBIDDEN_HALF_WIDTH: f32 = 10.0 * std::f32::consts::PI / 180.0;
+
+/// Is the yaw within the forbidden zone around 0°/90°/180°/270°?
+fn forbidden_zone(yaw: f32) -> bool {
+    let q = std::f32::consts::FRAC_PI_2;
+    let d = yaw - (yaw / q).round() * q;
+    d.abs() < FORBIDDEN_HALF_WIDTH
+}

@@ -104,6 +104,8 @@ pub fn load(s: &Sources) -> Result<Pieces> {
         audio,
         sky_floor_tiles: &[],
         beyond: beyond_tile(s, &mut provenance).map_or(Beyond::None, Beyond::Program),
+        behaviour: super::behaviour,
+        start_level: 0,
         provenance,
     })
 }

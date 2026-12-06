@@ -7,8 +7,8 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::Path;
 
-/// Minimum bake format this build reads (must match `ll_formats::BAKE_FORMAT`).
-pub const BAKE_FORMAT: u32 = 19;
+/// The bake format this build reads (`ll_formats::BAKE_FORMAT`; a test keeps them equal).
+pub const BAKE_FORMAT: u32 = 23;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct LevelFile {
@@ -93,6 +93,9 @@ pub struct FrameInfo {
     /// baked as a separate `.floor` image of the frame's size.
     #[serde(default)]
     pub floor_part: bool,
+    /// Drawn lying on the floor, clipped to its cell (low, descending stairs).
+    #[serde(default)]
+    pub lies_flat: bool,
     /// A floating object (the altar's fire bowl), baked as `.float`: drawn upright above the
     /// floor point this far from the object's position, in cells.
     #[serde(rename = "float")]
@@ -221,6 +224,10 @@ pub struct GameData {
     pub sprites: HashMap<String, Option<SpriteType>>,
     /// In-game messages (signs, scrolls…) by object id: lines of text.
     pub text: HashMap<u16, Vec<String>>,
+    /// The level a new game starts on (index).
+    pub start_level: usize,
+    /// What each type does, by type name (`types.json`).
+    pub types: HashMap<String, crate::behaviour::TypeDef>,
 }
 
 fn json<T: serde::de::DeserializeOwned>(p: &Path) -> Result<T> {
@@ -252,7 +259,13 @@ impl GameData {
             let lp = dir.join(format!("logic/{n:02}.json"));
             logic.push(if lp.exists() { json(&lp)? } else { vec![] });
         }
+        let start_level = bake
+            .get("start_level")
+            .and_then(|v| v.as_u64())
+            .map_or(0, |n| (n as usize).saturating_sub(1))
+            .min(n_levels.saturating_sub(1));
         let sprites = json(&dir.join("sprites.json"))?;
+        let types = json(&dir.join("types.json"))?;
         let raw: HashMap<String, Vec<String>> = json(&dir.join("text.json"))?;
         let text = raw
             .into_iter()
@@ -265,6 +278,16 @@ impl GameData {
             logic,
             sprites,
             text,
+            start_level,
+            types,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn bake_format_matches_the_importer() {
+        assert_eq!(super::BAKE_FORMAT, ll_formats::BAKE_FORMAT);
     }
 }

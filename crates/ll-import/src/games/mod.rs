@@ -70,6 +70,10 @@ pub struct Pieces {
     /// What the original draws on the map's edge ring and beyond (docs/levels.md). It shows
     /// as endless ground around the level, or as the sky when it's a sky tile.
     pub beyond: Beyond,
+    /// The game's world behaviours per archetype (`behaviour` with the profile's departures).
+    pub behaviour: fn(&str) -> serde_json::Value,
+    /// The level a new game starts on (index into the level table).
+    pub start_level: usize,
 }
 
 impl Pieces {
@@ -133,5 +137,52 @@ pub fn load(game: &str, s: &Sources) -> Result<Pieces> {
         "shadowlands" => shadowlands::load(s),
         "shadoworlds" => shadoworlds::load(s),
         _ => bail!("unknown game {game}"),
+    }
+}
+
+/// The world behaviours (`ll_sim::behaviour::Behaviour`, bake `types.json`) of an archetype:
+/// the defaults both games share. The retail sources are the Shadowlands module tick routines
+/// named per entry; a profile can depart from them per type.
+pub fn behaviour(archetype: &str) -> serde_json::Value {
+    use serde_json::json;
+    // tsdoor / tsdoor1 position tables (module +0xB0): the sub-cell (x, y) low bytes per
+    // direction (record +0x08 & 1) and phase. tsdoor (in a y-edge) slides along y, tsdoor1
+    // (in an x-edge) along x; direction 1 slides the other way, so a pair's wings part.
+    const TSDOOR: [[[u8; 2]; 4]; 2] = [
+        [[0x00, 0x80], [0x00, 0x40], [0x00, 0x00], [0x00, 0x40]],
+        [[0x00, 0x80], [0x00, 0xc0], [0x00, 0xff], [0x00, 0xc0]],
+    ];
+    const TSDOOR1: [[[u8; 2]; 4]; 2] = [
+        [[0x80, 0xf0], [0x40, 0xf0], [0x00, 0xf0], [0x40, 0xf0]],
+        [[0x80, 0xf0], [0xc0, 0xf0], [0xff, 0xf0], [0xc0, 0xf0]],
+    ];
+    match archetype {
+        // ttorch tick ($0272): 4 flame frames every tick while lit; frames 12+ are burnt out
+        "torch" => json!({
+            "cycle": {"len": 4, "when_lit": true, "below_frame": 12},
+            "light": {"intensity": 20.0},
+        }),
+        "door_swing" => json!({"motion": {"kind": "swing"}}),
+        "door_slide" => json!({"motion": {"kind": "slide", "path": TSDOOR}}),
+        "door_slide_pair" => json!({"motion": {"kind": "slide", "path": TSDOOR1, "pair": true}}),
+        "door_lift" => json!({"motion": {"kind": "lift"}}),
+        "stairs" | "pit" => json!({"transport": true}),
+        "lever" => json!({"motion": {"kind": "toggle"}, "gate_input": true}),
+        // a lever drawn to blend into the wall
+        "brick" => json!({"motion": {"kind": "toggle"}, "gate_input": true, "secret": true}),
+        "lock" | "wall_switch" | "slot" => json!({"gate_input": true}),
+        // tfswitch tick: shows frame 1 while pressed
+        "floor_switch" => json!({"gate_input": true, "pressed_frame": true}),
+        // texit: an editor marker; "show" keeps it undrawn ($2C84)
+        "exit" => json!({"transport": true, "never_drawn": true, "show_keeps_undrawn": true}),
+        // ttele tick (+0x88): 4 frames every tick
+        "teleporter" => json!({"transport": true, "cycle": {"len": 4}}),
+        // water / fire bowl: 3 frames every other tick, phase 3 the dry fountain / unlit
+        // bowl (the altar's rate is a guess)
+        "fountain" | "altar" => json!({"cycle": {"len": 3, "period": 2, "stop_phase": 3}}),
+        // destroy module: removes its wall when triggered; never drawn
+        "destroyable" => json!({"removes_wall": true, "never_drawn": true}),
+        "monster" => json!({"monster": true}),
+        _ => json!({}),
     }
 }

@@ -1,10 +1,10 @@
-//! Lighterlands debug viewer.
+//! Lighterlands editor (for now a debug viewer over the running simulation).
 //!
 //! Window mode (default): free camera over the running simulation.
 //!   WASD / arrows   move focus (Shift ×3 in debug)          R       reset view
 //!   Q / E           rotate (skips ±10° around right angles)
 //!   wheel / Z / X   zoom                Esc     quit
-//! Debug mode (F1 toggles; on by default until there is a game mode):
+//! Debug mode (F1 toggles; on by default; the game is the `lighterlands` binary):
 //!   mouse           hover a lever/switch/door/sign/stairs/exit/teleporter/pit (highlighted,
 //!                   named in the title with a plate's weight range or a transport's
 //!                   destination); left click uses, reads or takes it. A sign's
@@ -19,7 +19,7 @@
 //!
 //! Headless: `--shot out.png` renders one frame after `--ticks N` (no window needed).
 //!
-//! usage: ll-client [--game shadowlands|shadoworlds] [--data <BAKE_DIR>] [--level N] [--focus X,Y] [--yaw DEG] [--zoom Z]
+//! usage: ll-editor [--game shadowlands|shadoworlds] [--data <BAKE_DIR>] [--level N] [--focus X,Y] [--yaw DEG] [--zoom Z]
 //!                  [--lit] [--nocut] [--show-hidden] [--ssaa 1-4] [--variant 0-3] [--floor-edges 0-2] [--ticks N]
 //!                  [--size WxH] [--shot out.png] [--hover X,Y] [--use X,Y] [--door-open T] [--no-debug]
 //!                  [--sky-drift N]
@@ -31,15 +31,14 @@
 //!   --door-open T: show every door at open amount T (0–1), to inspect the door animation
 //!   --sky-drift N: sky tiles the background drifts while the view crosses the level (default 3)
 
-mod assets;
-mod render;
-mod ui;
-
 use anyhow::{Context, Result, bail};
-use ll_sim::{Archetype, CELL, Game, TICK_HZ, World};
-use render::{Camera, Gpu, Renderer};
+use ll_input::{CameraControl, Command, click_command, command_for, pick};
+use ll_render::glam::Vec2;
+use ll_render::surface::WindowSurface;
+use ll_render::winit;
+use ll_render::{Camera, Renderer, assets, ui};
+use ll_sim::{CELL, Game, TICK_HZ, World};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Instant;
 
 struct Args {
@@ -62,6 +61,11 @@ struct Args {
     ticks: u64,
     size: (u32, u32),
     shot: Option<PathBuf>,
+}
+
+fn pair(s: &str, sep: char, what: &str) -> Result<(f32, f32)> {
+    let (x, y) = s.split_once(sep).with_context(|| what.to_string())?;
+    Ok((x.parse()?, y.parse()?))
 }
 
 fn parse_args() -> Result<Args> {
@@ -99,11 +103,7 @@ fn parse_args() -> Result<Args> {
                 })?;
             }
             "--level" => a.level = v()?.parse::<usize>()?.saturating_sub(1),
-            "--focus" => {
-                let s = v()?;
-                let (x, y) = s.split_once(',').context("--focus X,Y")?;
-                a.focus = Some((x.parse()?, y.parse()?));
-            }
+            "--focus" => a.focus = Some(pair(&v()?, ',', "--focus X,Y")?),
             "--yaw" => a.yaw = Some(v()?.parse::<f32>()?.to_radians()),
             "--zoom" => a.zoom = Some(v()?.parse()?),
             "--sky-drift" => a.sky_drift = Some(v()?.parse()?),
@@ -115,22 +115,13 @@ fn parse_args() -> Result<Args> {
             "--floor-edges" => a.floor_edges = v()?.parse()?,
             "--no-debug" => a.debug = false,
             "--door-open" => a.door_open = Some(v()?.parse()?),
-            "--use" => {
-                let s = v()?;
-                let (x, y) = s.split_once(',').context("--use X,Y")?;
-                a.use_at = Some((x.parse()?, y.parse()?));
-            }
-            "--hover" => {
-                let s = v()?;
-                let (x, y) = s.split_once(',').context("--hover X,Y")?;
-                a.hover = Some((x.parse()?, y.parse()?));
-            }
+            "--use" => a.use_at = Some(pair(&v()?, ',', "--use X,Y")?),
+            "--hover" => a.hover = Some(pair(&v()?, ',', "--hover X,Y")?),
             "--debug" => a.debug = true,
             "--ticks" => a.ticks = v()?.parse()?,
             "--size" => {
-                let s = v()?;
-                let (w, h) = s.split_once('x').context("--size WxH")?;
-                a.size = (w.parse()?, h.parse()?);
+                let (w, h) = pair(&v()?, 'x', "--size WxH")?;
+                a.size = (w as u32, h as u32);
             }
             "--shot" => a.shot = Some(PathBuf::from(v()?)),
             "-h" | "--help" => {
@@ -150,47 +141,17 @@ fn parse_args() -> Result<Args> {
     }
     a.data = match data {
         Some(d) => d,
-        None => {
-            // bake or update from gamedata/ first, if needed
-            use ll_import::pipeline::{Outcome, ensure_baked};
-            let tracker = ll_import::audio::Tracker::Builtin;
-            let (gamedata, baked) = (
-                std::path::Path::new("gamedata"),
-                std::path::Path::new("assets/baked"),
-            );
-            match ensure_baked(gamedata, baked, game.id(), tracker, false)? {
-                Outcome::NoData => bail!(
-                    "{}: no retail data in {}; see gamedata/README.md",
-                    game.title(),
-                    gamedata.join(game.id()).display()
-                ),
-                Outcome::UpToDate(dir) | Outcome::Baked(dir) => {
-                    eprintln!("{}: {}", game.title(), dir.display());
-                    dir
-                }
-            }
-        }
+        None => ll_import::pipeline::bake_for_launch(game.id())?,
     };
     Ok(a)
 }
 
-/// Keep the view's centre over the level proper: columns 1 to w−2, rows 0 to h−2 (the cells
-/// around them are the edge ring, which the original draws but never lets anyone enter).
-fn clamp_focus(cam: &mut Camera, world: &World) {
-    let (w, h) = (world.level.width as f32, world.level.height as f32);
-    cam.focus.x = cam.focus.x.clamp(1.0, (w - 1.0).max(1.0));
-    cam.focus.y = cam.focus.y.clamp(0.0, (h - 1.0).max(0.0));
-}
-
 fn initial_camera(a: &Args, world: &World) -> Camera {
     let mut cam = Camera::new();
-    cam.focus = a
-        .focus
-        .map(|(x, y)| glam::Vec2::new(x, y))
-        .unwrap_or(glam::Vec2::new(
-            world.level.width as f32 / 2.0,
-            world.level.height as f32 / 2.0,
-        ));
+    cam.focus = a.focus.map(|(x, y)| Vec2::new(x, y)).unwrap_or(Vec2::new(
+        world.level.width as f32 / 2.0,
+        world.level.height as f32 / 2.0,
+    ));
     if let Some(y) = a.yaw {
         cam.yaw = y;
     }
@@ -205,13 +166,13 @@ fn initial_camera(a: &Args, world: &World) -> Camera {
     cam.variant = a.variant.min(3);
     cam.floor_edges = a.floor_edges.min(2);
     cam.show_hidden = a.show_hidden;
-    clamp_focus(&mut cam, world);
+    ll_input::clamp_focus(&mut cam, world);
     cam
 }
 
 fn main() -> Result<()> {
     let args = parse_args()?;
-    let data = render::load_data(&args.data)?;
+    let data = ll_render::load_data(&args.data)?;
     let mut world = World::new(data, args.level);
     if let Some(c) = args.use_at {
         // headless debug: operate the object a cursor at this pixel would pick
@@ -231,27 +192,10 @@ fn main() -> Result<()> {
 }
 
 fn headless(args: &Args, world: &World, out: &std::path::Path) -> Result<()> {
-    let instance =
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-    let gpu = Gpu::new(instance, None)?;
-    let (w, h) = args.size;
-    let mut r = Renderer::new(&gpu, &args.data, render::COLOR_FORMAT)?;
+    let gpu = ll_render::headless_gpu()?;
+    let mut r = Renderer::new(&gpu, &args.data, ll_render::COLOR_FORMAT)?;
     r.door_override = args.door_open;
     r.ssaa = args.ssaa;
-    let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("shot"),
-        size: wgpu::Extent3d {
-            width: w,
-            height: h,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: render::COLOR_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-    });
     let mut cam = initial_camera(args, world);
     if let Some(c) = args.hover {
         cam.highlight = pick(world, &cam, args.size, c);
@@ -264,55 +208,20 @@ fn headless(args: &Args, world: &World, out: &std::path::Path) -> Result<()> {
             );
         }
     }
-    let view = tex.create_view(&Default::default());
-    r.render(&gpu, world, &cam, &view, w, h, 0.0)?;
-    // --use on a sign: show its message scroll, as a click would
-    if let Some(c) = args.use_at
-        && let Some(lines) = pick(world, &cam, args.size, c).and_then(|i| world.message(i))
-    {
-        let mut ov = ui::Overlay::new(&gpu, &args.data, render::COLOR_FORMAT)?;
-        ov.set_message(&gpu, Some((lines, ui::Style::Plaque)));
-        ov.draw(&gpu, &view, w, h, cam.zoom);
-    }
-    let row = (w * 4).div_ceil(256) * 256;
-    let buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("readback"),
-        size: (row * h) as u64,
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    let mut enc = gpu.device.create_command_encoder(&Default::default());
-    enc.copy_texture_to_buffer(
-        tex.as_image_copy(),
-        wgpu::TexelCopyBufferInfo {
-            buffer: &buf,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(row),
-                rows_per_image: Some(h),
-            },
-        },
-        wgpu::Extent3d {
-            width: w,
-            height: h,
-            depth_or_array_layers: 1,
-        },
-    );
-    gpu.queue.submit([enc.finish()]);
-    buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-    gpu.device.poll(wgpu::PollType::Wait {
-        submission_index: None,
-        timeout: None,
+    let (w, h) = args.size;
+    let px = ll_render::capture(&gpu, args.size, |view| {
+        r.render(&gpu, world, &cam, view, w, h, 0.0)?;
+        // --use on a sign: show its message scroll, as a click would
+        if let Some(c) = args.use_at
+            && let Some(lines) = pick(world, &cam, args.size, c).and_then(|i| world.message(i))
+        {
+            let mut ov = ui::Overlay::new(&gpu, &args.data, ll_render::COLOR_FORMAT)?;
+            ov.set_message(&gpu, Some((lines, ui::Style::Plaque)));
+            ov.draw(&gpu, view, w, h, cam.zoom);
+        }
+        Ok(())
     })?;
-    let mapped = buf
-        .slice(..)
-        .get_mapped_range()
-        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
-    let mut px = Vec::with_capacity((w * h * 4) as usize);
-    for y in 0..h {
-        px.extend_from_slice(&mapped[(y * row) as usize..(y * row + w * 4) as usize]);
-    }
-    image::save_buffer(out, &px, w, h, image::ExtendedColorType::Rgba8)?;
+    ll_render::save_png(out, &px, args.size)?;
     eprintln!(
         "wrote {} ({}, level {})",
         out.display(),
@@ -322,71 +231,23 @@ fn headless(args: &Args, world: &World, out: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-/// The usable object at window pixel `cursor`: levers, switches, locks, slots, bricks, doors
-/// and transports. Each is projected at the middle of its sprite; the nearest within about a
-/// cell's width on screen wins.
-fn pick(world: &World, cam: &Camera, size: (u32, u32), cursor: (f32, f32)) -> Option<usize> {
-    let (w, h) = size;
-    let vp = cam.view_proj(w, h);
-    let px_per_unit = render::S * render::PITCH.cos();
-    let mut best: Option<(usize, f32)> = None;
-    for (i, o) in world.level.objects.iter().enumerate() {
-        // objects the original doesn't draw are pickable only while hidden things are shown
-        let shown = !(o.hidden || o.invisible) || cam.show_hidden;
-        if !shown
-            || !(o.arch.is_input()
-                || o.arch.is_door()
-                || o.arch.is_transport()
-                || o.arch == Archetype::Destroyable
-                || world.message(i).is_some())
-        {
-            continue;
-        }
-        // middle of the sprite, in height above the floor
-        let mid = world
-            .data
-            .sprites
-            .get(&o.type_name)
-            .and_then(|s| s.as_ref())
-            .and_then(|s| s.facings.get(s.facing(o.facing as usize)))
-            .and_then(|f| f.get(o.frame as usize))
-            .and_then(|f| f.as_ref())
-            .map_or(0.0, |f| {
-                (f.h as f32 / 2.0 - f.y_off as f32).max(0.0) / px_per_unit
-            });
-        let p = vp.project_point3(glam::Vec3::new(
-            o.x as f32 / CELL as f32,
-            mid,
-            o.y as f32 / CELL as f32,
-        ));
-        let (sx, sy) = ((p.x + 1.0) * 0.5 * w as f32, (1.0 - p.y) * 0.5 * h as f32);
-        let d = (sx - cursor.0).hypot(sy - cursor.1);
-        if d < 18.0 * cam.zoom && best.is_none_or(|(_, bd)| d < bd) {
-            best = Some((i, d));
-        }
-    }
-    best.map(|(i, _)| i)
-}
-
 // ------------------------------------------------------------------------------------ window
 
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowId};
+use winit::window::WindowId;
 
 struct App {
     args: Args,
     world: World,
     cam: Camera,
     state: Option<WindowState>,
-    held: std::collections::HashSet<KeyCode>,
+    controls: CameraControl,
     last: Instant,
     start: Instant,
     acc: f32,
-    /// Direction of the last rotation (−1 / +1); a release inside a forbidden zone keeps going.
-    yaw_dir: f32,
     paused: bool,
     fast: bool,
     /// Debug mode: every control beyond the plain camera (see the module docs).
@@ -399,10 +260,7 @@ struct App {
 }
 
 struct WindowState {
-    window: Arc<Window>,
-    surface: wgpu::Surface<'static>,
-    config: wgpu::SurfaceConfiguration,
-    gpu: Gpu,
+    win: WindowSurface,
     renderer: Renderer,
     overlay: ui::Overlay,
 }
@@ -412,73 +270,33 @@ fn run_window(args: Args, world: World) -> Result<()> {
     let cam = initial_camera(&args, &world);
     let display = event_loop.owned_display_handle();
     let mut app = App {
+        debug: args.debug,
         args,
         world,
         cam,
         state: None,
-        held: Default::default(),
+        controls: CameraControl::new(),
         last: Instant::now(),
         start: Instant::now(),
         acc: 0.0,
-        yaw_dir: 1.0,
         paused: false,
         fast: false,
-        debug: true,
         cursor: None,
         reading: None,
         display,
     };
-    app.debug = app.args.debug;
     event_loop.run_app(&mut app)?;
     Ok(())
 }
 
 impl App {
     fn init(&mut self, el: &ActiveEventLoop) -> Result<()> {
-        let window = Arc::new(
-            el.create_window(
-                Window::default_attributes()
-                    .with_title("Lighterlands")
-                    .with_inner_size(winit::dpi::LogicalSize::new(
-                        self.args.size.0,
-                        self.args.size.1,
-                    )),
-            )?,
-        );
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(
-                Box::new(self.display.clone()),
-            ));
-        let surface = instance.create_surface(window.clone())?;
-        let gpu = Gpu::new(instance, Some(&surface))?;
-        let caps = surface.get_capabilities(&gpu.adapter);
-        let format = caps
-            .formats
-            .iter()
-            .copied()
-            .find(|f| f.is_srgb())
-            .unwrap_or(caps.formats[0]);
-        let size = window.inner_size();
-        let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format,
-            width: size.width.max(1),
-            height: size.height.max(1),
-            present_mode: wgpu::PresentMode::AutoVsync,
-            desired_maximum_frame_latency: 2,
-            alpha_mode: caps.alpha_modes[0],
-            view_formats: vec![],
-            color_space: wgpu::SurfaceColorSpace::Auto,
-        };
-        surface.configure(&gpu.device, &config);
-        let mut renderer = Renderer::new(&gpu, &self.args.data, format)?;
+        let win = WindowSurface::new(el, &self.display, "Lighterlands editor", self.args.size)?;
+        let mut renderer = Renderer::new(&win.gpu, &self.args.data, win.format())?;
         renderer.ssaa = self.args.ssaa;
-        let overlay = ui::Overlay::new(&gpu, &self.args.data, format)?;
+        let overlay = ui::Overlay::new(&win.gpu, &self.args.data, win.format())?;
         self.state = Some(WindowState {
-            window,
-            surface,
-            config,
-            gpu,
+            win,
             renderer,
             overlay,
         });
@@ -491,51 +309,11 @@ impl App {
         // cap made movement crawl
         let dt = (now - self.last).as_secs_f32().min(0.25);
         self.last = now;
-        let k = |c| self.held.contains(&c);
-        // camera movement relative to the view, at a constant screen speed: about 1.5 window
-        // widths per second (a window is width / (zoom · S) cells across); Shift ×3 in debug
-        let width = self.state.as_ref().map_or(1280, |s| s.config.width) as f32;
-        let cells_across = width / (self.cam.zoom * render::S);
-        let boost = if self.debug && (k(KeyCode::ShiftLeft) || k(KeyCode::ShiftRight)) {
-            3.0
-        } else {
-            1.0
-        };
-        let speed = 1.5 * cells_across * boost * dt;
-        let (r, b) = (self.cam.right(), self.cam.back());
-        let mut mv = glam::Vec2::ZERO;
-        if k(KeyCode::KeyW) || k(KeyCode::ArrowUp) {
-            mv -= glam::Vec2::new(b.x, b.z);
-        }
-        if k(KeyCode::KeyS) || k(KeyCode::ArrowDown) {
-            mv += glam::Vec2::new(b.x, b.z);
-        }
-        if k(KeyCode::KeyA) || k(KeyCode::ArrowLeft) {
-            mv -= glam::Vec2::new(r.x, r.z);
-        }
-        if k(KeyCode::KeyD) || k(KeyCode::ArrowRight) {
-            mv += glam::Vec2::new(r.x, r.z);
-        }
-        self.cam.focus += mv.normalize_or_zero() * speed;
-        // Q/E: free rotation, except near the four right angles (wall lines parallel to the
-        // view), where the 4-facing imposters look wrong. Those zones are crossed quickly, and
-        // a rotation released inside one coasts on until it is out.
-        let held = (k(KeyCode::KeyE) as i32 - k(KeyCode::KeyQ) as i32) as f32;
-        if held != 0.0 {
-            self.yaw_dir = held;
-        }
-        let in_zone = forbidden_zone(self.cam.yaw);
-        if held != 0.0 || in_zone {
-            let speed = if in_zone { 12.0 } else { 1.6 };
-            self.cam.yaw += self.yaw_dir * speed * dt;
-        }
-        if k(KeyCode::KeyZ) {
-            self.cam.zoom = (self.cam.zoom * (1.0 + 1.5 * dt)).min(8.0);
-        }
-        if k(KeyCode::KeyX) {
-            self.cam.zoom = (self.cam.zoom / (1.0 + 1.5 * dt)).max(0.5);
-        }
-        clamp_focus(&mut self.cam, &self.world);
+        let width = self.state.as_ref().map_or(1280, |s| s.win.config.width) as f32;
+        let shift = self.controls.held.contains(&KeyCode::ShiftLeft)
+            || self.controls.held.contains(&KeyCode::ShiftRight);
+        self.controls
+            .update(&mut self.cam, &self.world, dt, width, self.debug && shift);
         // simulation at a fixed tick
         if !self.paused {
             self.acc += dt * if self.fast { 8.0 } else { 1.0 };
@@ -547,40 +325,26 @@ impl App {
         }
     }
 
-    /// The usable object under the mouse cursor (see `pick`).
+    /// The usable object under the mouse cursor (see `ll_input::pick`).
     fn hovered(&self) -> Option<usize> {
         let st = self.state.as_ref()?;
-        pick(
-            &self.world,
-            &self.cam,
-            (st.config.width, st.config.height),
-            self.cursor?,
-        )
+        pick(&self.world, &self.cam, st.win.size(), self.cursor?)
     }
 
-    /// Use the object (lever, switch, door, …), read it (signs) or take the transport
-    /// (stairs, exit, …).
-    fn activate(&mut self, i: usize, take: bool) {
-        let Some(o) = self.world.level.objects.get(i) else {
-            return;
-        };
-        if !take && self.world.message(i).is_some() {
-            self.reading = Some(i);
-            return;
-        }
-        if o.arch.is_transport() {
-            if !take {
-                return;
-            }
-            if let Some((l, dx, dy)) = o.destination() {
-                if l != self.world.level.index {
-                    self.world.enter_level(l);
+    fn run(&mut self, cmd: Option<Command>) {
+        match cmd {
+            Some(Command::Read(i)) => self.reading = Some(i),
+            Some(Command::Travel { level, at }) => {
+                if level != self.world.level.index {
+                    self.world.enter_level(level);
                     self.reading = None;
                 }
-                self.cam.focus = glam::Vec2::new(dx as f32 / CELL as f32, dy as f32 / CELL as f32);
+                self.cam.focus = at;
             }
-        } else if !take {
-            self.world.debug_use(i);
+            Some(Command::Operate(i)) => {
+                self.world.debug_use(i);
+            }
+            None => {}
         }
     }
 
@@ -592,8 +356,7 @@ impl App {
                 return;
             }
             KeyCode::KeyR => {
-                self.cam.yaw = render::DEFAULT_YAW;
-                self.cam.zoom = 2.0;
+                ll_input::reset_view(&mut self.cam);
                 return;
             }
             _ => {}
@@ -624,14 +387,15 @@ impl App {
                 };
                 self.world.enter_level(next);
                 self.reading = None;
-                self.cam.focus = glam::Vec2::new(
+                self.cam.focus = Vec2::new(
                     self.world.level.width as f32 / 2.0,
                     self.world.level.height as f32 / 2.0,
                 );
             }
             KeyCode::KeyU | KeyCode::KeyT => {
                 if let Some(i) = self.hovered() {
-                    self.activate(i, code == KeyCode::KeyT);
+                    let cmd = command_for(&self.world, i, code == KeyCode::KeyT);
+                    self.run(cmd);
                 }
             }
             _ => {}
@@ -640,7 +404,7 @@ impl App {
 
     fn title(&self) -> String {
         format!(
-            "Lighterlands: {} — level {}  focus ({:.1}, {:.1})  yaw {:.0}°  tick {}{}{}{}{}{}",
+            "Lighterlands editor: {} — level {}  focus ({:.1}, {:.1})  yaw {:.0}°  tick {}{}{}{}{}{}",
             self.world.data.game.title(),
             self.world.level.index + 1,
             self.cam.focus.x,
@@ -703,9 +467,7 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::Resized(sz) => {
                 if let Some(s) = &mut self.state {
-                    s.config.width = sz.width.max(1);
-                    s.config.height = sz.height.max(1);
-                    s.surface.configure(&s.gpu.device, &s.config);
+                    s.win.resize(sz.width, sz.height);
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
@@ -728,11 +490,9 @@ impl ApplicationHandler for App {
                                     el.exit();
                                 }
                             }
-                            self.held.insert(code);
+                            self.controls.press(code);
                         }
-                        ElementState::Released => {
-                            self.held.remove(&code);
-                        }
+                        ElementState::Released => self.controls.release(code),
                     }
                 }
             }
@@ -748,13 +508,8 @@ impl ApplicationHandler for App {
                 if self.reading.take().is_some() {
                     // a click closes the message scroll
                 } else if let Some(i) = self.hovered() {
-                    let take = self
-                        .world
-                        .level
-                        .objects
-                        .get(i)
-                        .is_some_and(|o| o.arch.is_transport());
-                    self.activate(i, take);
+                    let cmd = click_command(&self.world, i);
+                    self.run(cmd);
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -762,7 +517,7 @@ impl ApplicationHandler for App {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / 60.0,
                 };
-                self.cam.zoom = (self.cam.zoom * 1.15f32.powf(d)).clamp(0.5, 8.0);
+                ll_input::wheel_zoom(&mut self.cam, d);
             }
             WindowEvent::RedrawRequested => {
                 self.update();
@@ -770,26 +525,14 @@ impl ApplicationHandler for App {
                 let title = self.title();
                 let time = self.start.elapsed().as_secs_f32();
                 let Some(s) = &mut self.state else { return };
-                s.window.set_title(&title);
-                let frame = match s.surface.get_current_texture() {
-                    wgpu::CurrentSurfaceTexture::Success(t)
-                    | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
-                    wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                        s.surface.configure(&s.gpu.device, &s.config);
-                        return;
-                    }
-                    _ => return,
-                };
+                s.win.window.set_title(&title);
+                let Some(frame) = s.win.frame() else { return };
                 let view = frame.texture.create_view(&Default::default());
-                if let Err(e) = s.renderer.render(
-                    &s.gpu,
-                    &self.world,
-                    &self.cam,
-                    &view,
-                    s.config.width,
-                    s.config.height,
-                    time,
-                ) {
+                let (w, h) = s.win.size();
+                if let Err(e) = s
+                    .renderer
+                    .render(&s.win.gpu, &self.world, &self.cam, &view, w, h, time)
+                {
                     eprintln!("render: {e:#}");
                 }
                 // signs show as plaques (scroll items will use ui::Style::Scroll)
@@ -797,15 +540,9 @@ impl ApplicationHandler for App {
                     .reading
                     .and_then(|i| self.world.message(i))
                     .map(|m| (m, ui::Style::Plaque));
-                s.overlay.set_message(&s.gpu, msg);
-                s.overlay.draw(
-                    &s.gpu,
-                    &view,
-                    s.config.width,
-                    s.config.height,
-                    self.cam.zoom,
-                );
-                s.gpu.queue.present(frame);
+                s.overlay.set_message(&s.win.gpu, msg);
+                s.overlay.draw(&s.win.gpu, &view, w, h, self.cam.zoom);
+                s.win.present(frame);
             }
             _ => {}
         }
@@ -813,17 +550,7 @@ impl ApplicationHandler for App {
 
     fn about_to_wait(&mut self, _el: &ActiveEventLoop) {
         if let Some(s) = &self.state {
-            s.window.request_redraw();
+            s.win.window.request_redraw();
         }
     }
-}
-
-/// Half-width of the no-stop zone around each right angle (wall lines parallel to the view).
-const FORBIDDEN_HALF_WIDTH: f32 = 10.0 * std::f32::consts::PI / 180.0;
-
-/// Is the yaw within the forbidden zone around 0°/90°/180°/270°?
-fn forbidden_zone(yaw: f32) -> bool {
-    let q = std::f32::consts::FRAC_PI_2;
-    let d = yaw - (yaw / q).round() * q;
-    d.abs() < FORBIDDEN_HALF_WIDTH
 }

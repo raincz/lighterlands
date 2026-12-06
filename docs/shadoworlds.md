@@ -7,7 +7,7 @@ The sci-fi sequel by the same makers runs on the same engine. This file holds on
 ## Media
 - **Amiga** (Krisalis, "M5"; uncracked original plus CDI cracks): the same disk layouts as Shadowlands' Amiga version. The data disk has 109 files, among them **named type modules** (`talien2.obj`, `tbarrel.obj`, `tbattery.obj`, `tgrenade.obj`, `tlaser.obj`, `tpipes.obj`, `tsoft.obj`, `tstock.obj`, `tstrip.obj`…) and `french`/`german`/`italian`/`spanish.dat` texts. The DOS `SW.EXE` has no type-name table, so these names name both versions' types (`module::SW_TYPE_NAMES`; `T.BLK` holds the same modules by id, 79 of 81 pixel-identical). It bakes like the DOS version (`baked/shadoworlds/sw-amiga-data-*`), with identical output except the source name, `tunlock`/`tnonmat` (frames differ), the party (in the program, as in Shadowlands) and the monster scripts' port differences (monsters.md). Its UI font is at main+0x27D4. Its sound is in sound.md.
 
-GOG ships the DOS CD version inside DOSBox: `setup_shadoworlds_0.9.1_(47187).exe`.
+The DOS version we have is a modern composite: assembled into a playable game by Ziggurat Interactive, sold through GOG and run inside DOSBox (`setup_shadoworlds_0.9.1_(47187).exe`). Whether a DOS version was ever released in its day is unknown; the Amiga version is the original.
 - **Installer:** GOG's own layout inside Inno Setup. The game files are stored under MD5 names, split into zlib parts; the real name and the MD5s ride Inno script hooks. `ll-import` reads it in process (`gog.rs`); the game is `CD/SHADOW.img`.
 - **CD image:** a raw Mode 1 image (2,352-byte sectors) holding ISO 9660 (`ll_formats::cdimage`).
   - Its root holds `SW.EXE` and four archives: `G.BLK`, `I.BLK`, `M.BLK` and `T.BLK`.
@@ -95,7 +95,7 @@ What this changes from Shadowlands:
 - `trat` (57) has class 0 in Shadowlands; here it is a monster (`0x8000`), as are the new types 78–80.
 - **Wide frames:** some monster frames are 32 pixels wide in an otherwise 16-wide module, marked by a negative height (objects.md, module format). Type 37 (the soldier) uses them for its standing pose facing north and other poses; read as missing, the soldier vanished whenever it stood still facing that way.
 - **Not placed anywhere:** stairs (5) and the swinging door (3). Levels are linked by teleporters (46 placed, the elevators) and exits.
-- **Light:** class bit `0x0004` marks the types that emit light in both games (objects.md). Here: the wall lamp (1), the light strip (62), the regenesis machine (41), the weapon recharge point (76) and the energy effects. The light strips are switched by the puzzle logic (24 of them are gate targets, action 3).
+- **Light:** class bit `0x0004` marks the types that emit light in both games (objects.md). Here: the torch (1, a blue bulb that can be carried), the light strip (62), the regenesis machine (41), the weapon recharge point (76) and the energy effects. The light strips are switched by the puzzle logic (24 of them are gate targets, action 3).
 
 **Message box.** Examining a sign opens a black box with a blue bevelled frame and green text (`$262`, 34,102,34), two centred lines. The frame's highlight is light blue (`$68E`) over darker blues (`$024`/`$026`). It replaces Shadowlands' beige or orange panel. The game pauses while the box is up, as in Shadowlands. The death message ("YOU HAVE FAILED IN YOUR QUEST / CLICK MOUSE BUTTON") uses the same box. Confirmed in the emulator (`R1_shadoworlds_1`, sign 11243 on level 12; `c1/r1-sign-11243.png`).
 
@@ -133,7 +133,7 @@ Confirmed in the emulator (`R4_shadoworlds_1`, leader at (20,16), view origin (2
 
 | Type | Slot | What it is | Placed |
 |---|---|---|---|
-| 1 | torch | wall lamp, glowing blue bulb (lit and unlit frames); light source | 20 |
+| 1 | torch | torch: a glowing blue bulb (lit and unlit frames), wall-mounted or carried; light source | 20 |
 | 2 | chest | equipment crate (container) | 13 |
 | 4 | key | keycards in several colours | 20 |
 | 6, 8, 9, 14, 18, 21 | lever, brick, lock, sign, switch, slot | wall lever, secret panel, card reader, sign plaque, red button, credit slot | 36, 15, 20, 26, 22, 4 |
@@ -166,7 +166,7 @@ Confirmed in the emulator (`R4_shadoworlds_1`, leader at (20,16), view origin (2
 | 60 | anubis | black-and-white android | 15 |
 | 62 | tstrip | light strip on the wall, both slants; light source, switched by gates | 72 |
 | 65 | tstock | gun bodies (frame = projectile) | 11 |
-| 66 | tbarrel | gun barrels: rod, red tube, clip. With a gun body (65) in the hand, the barrel in slot 1 selects fire mode and damage by its frame (0 burst, 1 more damage, 2 area projectile; shadoworlds-mechanics.md, gun table) | 12 |
+| 66 | tbarrel | gun barrels: rod, red tube, clip. With a gun body (65) in the hand, the barrel in slot 1 selects fire mode and damage by its frame (0 burst, 1 changes damage, 2 area projectile; shadoworlds-mechanics.md, gun table) | 12 |
 | 75 | tnumbers | floor number in red digits; the facing is the level's number (record +0x08, also +0x12) | 15 |
 | 76 | twcharge | grey wall machine with a lit face: the WEAPON RECHARGE POINT; one charge per machine, refills a battery, gun body or pistol to full (shadoworlds-mechanics.md) | 3 |
 | 77 | tpipes | railing kit | 103 |
@@ -193,10 +193,11 @@ They lie in a walled-off region of 2,613 cells (nearly all starfield) that doesn
 - ~~**Space as a background**~~ (done: tile 22 is sky; engine.md, Sky). The party can never reach a sky cell: on every station level (1-6 and 12) the starfield lies in wall-sealed areas no teleporter or pit lands in, with every door open and level 3's destroyable wall removed. Movement tests only walls and solid objects, never the floor tile (levels.md).
 
 ## Open
-- **DOS outdoor light:** at level setup `SW.EXE` 0x2063-0x20DE ORs every map cell's light bits with a value from the table at DS:0xB296 indexed by `[0x3894]` (it looks like time-of-day daylight), when the level palette word `[0x3426]` is non-zero and the level index `[0x38A4]` is not 4; otherwise it only clears the light bits (AND 0xFCFC). Does the Amiga have the same rule, including the exception for index 4 (file 5, the jungle level with palette 2)? If so, why is level 5 kept dark?
+- **DOS outdoor light:** at level setup `SW.EXE` 0x2063-0x20DE ORs every map cell's light bits with a value from the table at DS:0xB296 indexed by `[0x3894]` (it looks like time-of-day daylight), when the level palette word `[0x3426]` is non-zero and the level index `[0x38A4]` is not 4; otherwise it only clears the light bits (AND 0xFCFC). Read from the code, not run in DOSBox. The Amiga has the same rule, including the exception for index 4 (shadoworlds-mechanics.md, Day and night; W9).
 
 ### Undecidable from retail
 The design calls on these are recorded in design.md ("Monsters and retail bugs: where we leave retail"); this list keeps the retail facts.
 
-- **Light in the engine:** only `torch` emits light so far. The retail facts are known (class bit `0x0004`: wall lamp 1, light strip 62, regenesis machine 41, recharge point 76, energy effects; strips switched by gates), so retail has nothing left to decide. Design call: whether the engine derives light emitters generically from the class bit (both games) or from per-archetype data in the profile.
+- **Light in the engine:** only `torch` emits light so far. The retail facts are known (class bit `0x0004`: torch 1, light strip 62, regenesis machine 41, recharge point 76, energy effects; strips switched by gates), so retail has nothing left to decide. Design call: whether the engine derives light emitters generically from the class bit (both games) or from per-archetype data in the profile.
+- **Why file 5 is kept dark:** the jungle level (index 4, palette 2) is excluded from outdoor light by an explicit test in both versions (shadoworlds-mechanics.md, W9). Whether that is intent or a leftover can't be read from retail.
 - **Verification against footage:** comparing levels against a walkthrough or longplay for missing objects needs footage we don't have. Retail shows no release lacks objects relative to another: DOS `G.BLK` 1, 2, 4, 6, 11 and 13 are byte-identical to the Amiga `palettes.dat`, `sprites.pak`, `faces.dat`, `text.dat`, `names.dat` and `llist.obj`; `express.pak` matches `G.BLK` 3 in its first 4,096 bytes and is zero-padded on Amiga. Design call: whether to source a longplay later; nothing in the engine depends on it.

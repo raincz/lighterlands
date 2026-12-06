@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # NOTE: uses the superseded projection (map x down-right). The original is ((x+y)*16, (y-x)*8);
-# use `ll-client --shot` for previews.
+# use `ll-editor --shot` for previews.
 """Hypothesis renderer: isometric preview of a level from DOS data. usage: rendermap.py DOSDIR LEVEL OUT.png [pal]"""
 import sys, struct, os
 sys.path.insert(0, os.path.dirname(__file__))

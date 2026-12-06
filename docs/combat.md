@@ -111,10 +111,10 @@ Addresses refer to the Amiga SKR main program; `tmissile+$126` means offset `$12
 
 **The order sticks.** A walk order can't call a member off its attack target.
 - `cmd_walk` (`$13508`) sets only record `+0x14` bit 1 and ctrl `+0`/`+2` (the walk target).
-- `party_walk_tick` (`$102B8`–`$10312`) copies the target's position over the walk target while record `+0x15` bit 4 is set and the target is valid.
+- `party_walk_tick` (`$1028E`; code at `$102B8`–`$10312`) copies the target's position over the walk target while record `+0x15` bit 4 is set and the target is valid.
 - So the order ends only when the target dies, vanishes or is carried. During a swing (script ≥ 2) a new command is dropped anyway.
 - **Bump retarget.** A member with an attack order (`+0x15` bit 4) that is blocked by a creature (module `+0x27` bit 5) calls `monster_alert`, then makes the blocker its target (ctrl `+4` := blocker, `$10CD0`), bumps the blocked counter `+0x30` and faces it (`$10CB4`–`$10CEC`). Confirmed in the emulator: an order with target −1 wedged against monster A became an attack on A (R4_interaction_1, tools/retail_cases/R4_interaction_1.py).
-- Confirmed in the emulator on Shadoworlds (R2-3), whose code is the same; not run on SKR.
+- Also confirmed in the emulator on Shadoworlds (R2-3), whose code is the same.
 
 **Approach.** The member follows the target's position every tick. It can't overlap a solid creature, so the walk ends with a bump:
 - the creature is alerted (`monster_alert`; this happens on any bump, attack order or not). It goes to chase (state 5) on the member and to melee (state 7) on its next AI tick;
@@ -261,7 +261,7 @@ if creature.+0x22 >= 31: d −= d / k (band below); if d <= 0: d = 1
 - **Bow mode sticks.** `+0x07` bit 0 isn't cleared at the end of a volley. It is cleared by the panel buttons, opening the inventory, transit, a target-less cancel, and death. Changing the hand item probably always passes through one of those **[inferred]**.
 
 **The arrow** (`tmissile`): box 0x30, 0x40 units per tick, no range limit.
-- **On hitting a creature or a party member with HP ≠ 0:** damage `+0x1E − armour_table[armour / 10]`, applied only if > 0. The table `tmissile+$126` is `0 0 1 1 2 3 4 5 5 6 7 0` (index 11 reads 0).
+- **On hitting a creature or a party member with HP ≠ 0:** damage `+0x1E − armour_table[armour / 10]`, applied only if > 0. The table `tmissile+$126` is `0 0 1 1 2 3 4 5 5 6 7` (indices 0–10); index 11 reads a 0 past its end, then pixel data. No retail defence reaches index 10: party armour is at most 50, monster defence at most 99 (all records). We clamp to index 10 (deviations.md D-T3).
 - **No roll, no XP, no alert.**
 - **Friendly fire:** party members in the line of fire are hit. The shooter is spared only at the start (movement.md).
   - Shadoworlds example: in the 2×2 block, a gun on an east-column member firing west hits the west-column member in its row (`tmiss1`, 6 HP per shot, about every 6 ticks in burst). A default member dies in 3 shots (Shadoworlds R4-2, R4-6).
@@ -277,7 +277,7 @@ if creature.+0x22 >= 31: d −= d / k (band below); if d <= 0: d = 1
   - Every 1–2 point hit is soaked by FORCE, so a rat drains FORCE 1:1 first (70 FORCE ≈ 2600 ticks ≈ 3.6 min at period 1) and then takes about 1 HP per 38 ticks. A 10–30 HP member then dies in about 0.5–1.5 min; regeneration (+3 per 700 ticks) can't keep up.
   - Measured at period 1: 24 FORCE and 0 HP in 900 ticks with FORCE 70; 23 HP in 900 ticks with FORCE 0, in 1- and 2-point steps on the blow ticks (30 blows, 17 hurting). Over 2400 ticks: 80 bites exactly 30 ticks apart, costing 62 FORCE and no HP from FORCE 70, or 57 HP from FORCE 0 (R1_balance_2). Other members weren't touched.
   - Measured at period 2 (a boxed rat): bites exactly 45 ticks apart, 13 HP in 900 ticks with FORCE 0 (R1_balance_3); 342 bites, every gap 45 (R2_monsters_2).
-  - A free rat in sight bites first about 20 + 32·d game ticks after it sees a member d cells away (R2_monsters_1).
+  - A free rat in sight bites first about 32·(d − 0.5) + 12 game ticks after it acquires a member d cells away; acquisition comes 3–253 ticks after it appears (median about 20; monsters.md, R2_monsters_1).
 
 ## Armour
 - **The armour slot** (ctrl slot 16) takes only shields (type 40).

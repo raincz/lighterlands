@@ -6,9 +6,9 @@ Two off-the-shelf crunchers are used. Both decode **backwards**, from the end of
 |---|---|---|
 | `.CRU` `.CAL` `.CRL` (DOS) | Pack-Ice, old `Ice!` variant | DOS only |
 | `.pak` / `.PAK` | ByteKiller (Amiga) | Amiga and DOS (`sprites.pak` is a container, see below) |
-| `.huf` | ? (not yet analysed) | both, byte-identical |
+| `.huf` | Huffman (see below; levels.md) | both, byte-identical |
 
-Reference implementations: `tools/unice.py`, `tools/unbk.py`.
+Reference implementations: `tools/unice.py`, `tools/unbk.py`, `tools/unhuf.py`.
 
 ## Pack-Ice (`Ice!`)
 

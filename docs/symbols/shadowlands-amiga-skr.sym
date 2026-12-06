@@ -252,7 +252,7 @@ $101EA  act_take_events             take: ev1 -> $13B96, ev0 -> done
 $1021A  act_put_events              put: ev1 -> $13CA2, ev0 -> done
 $10242  act_use_events              operate/use: ev1 -> use_queue_add(target, hand item or -1, member)
 $1028E  party_walk_tick             walk toward ctrl target: track, turn 45/tick, detour, step
-$102E6  party_walk_tick             per-tick member walk; silently cancels a take whose item has +0x14 bit 0 (carried)
+$102E6  party_walk_target_carried   inside party_walk_tick: silently cancels a take whose item has +0x14 bit 0 (carried)
 $1036E  party_walk_turn             walk tick: facing != 8-way target sector -> turn 45 deg (+1 if bit 2 of facing-dir set, else -1), no step this tick
 $10396  party_walk_step_dir         walk tick: facing matches target sector -> step (blocked -> arrive)
 $10470  party_cell_change           leader: recompute visibility; light-flag member: light_dirty
@@ -408,7 +408,7 @@ $1474A  spell_darkness              spell 8: remove member light, douse carried 
 $1477A  darkness_douse_torches      clear +0x15 bit 6 of torches in 16 inventory slots
 $147A8  spell_lightning             spell 9: tlightin at the clicked point
 $14840  spell_poison_cloud          spell 10: tpcloud, life 6p, decay +0x25 3/2/1, flight +0x12
-$14900  volley_spread               two side velocities at -8.6 and +7.5 degrees, 0.89x speed (measured)
+$14900  volley_spread               two side velocities 7/8 v +- 1/8 perp(v): +-8.13 deg at 0.884x; asr skews by up to ~1 deg (M12: -8.6/+7.5)
 $1492E  spell_multi_fireball        spell 11: 3 tfireb (volley_spread), no +30
 $149E4  spell_multi_waterball       spell 12: 3 twaterb
 $14A98  spell_unlock                spell 13: tunlock bolt
@@ -426,7 +426,7 @@ $14F26  monster_st5_chase           AI state 5: chase visible target, ranged rol
 $15004  chase_run_script            chase runs the monster's current script after each successful step
 $15016  monster_lost_sight          state 5 -> 6: face last direction, +0x28 = $80
 $15040  monster_chase_drop          state 5 -> 3 (target invalid / outside territory)
-$1505C  monster_st6_pursue          AI state 6: walk straight toward last-seen direction for <=128 ticks
+$1505C  monster_st6_pursue          AI state 6: walk straight toward last-seen direction for at most 127 steps
 $1509E  monster_pursue_drop         state 6 -> 3, undo pursuit speed-up
 $150C6  monster_st7_melee           AI state 7: cooldown, face, reach test, script 2, blow
 $1511E  monster_melee_swing         the only write of monster script 2
@@ -487,7 +487,7 @@ $17870  entry_relocate              copies $32E86..$5D2A2 up to $52A5E
 $17986  copper_irq_list             [data] copper list fragment: wait line $10, INTREQ $8001
 $17B44  init_save_block_copy        startup: copy the initial block over save_area $35296 (sets rng_state = $89ABCDEF)
 $17D8E  main_end_check              bset #7 game_end_flag; clear before -> jmp $163D2 (ending sequence)
-$17DFA  game_over_check             all four dead ($358DD == $0F): 40 loops, "YOU HAVE FAILED IN YOUR QUEST", restart
+$17DFA  game_over_check             all four dead ($358DD == $0F): 40 loops, "YOU HAVE FAILED IN YOUR QUEST", then the load-saved-game dialog
 $17EAC  game_over_text              [data] "YOU HAVE FAILED IN YOUR QUEST. CLICK MOUSE BUTTON"
 $17F0E  footsteps_enabled           [data] byte: $FF = leader footstep sound on (key F toggles)
 $17F10  main_input_keys             F footsteps, H pause, Esc portrait layout, F1-F5 formation, light-flag refresh

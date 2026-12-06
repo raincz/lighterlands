@@ -1,0 +1,333 @@
+# Shadowlands rules: the retail Amiga (SKR) values, with the overflow clamps of design.md
+# ("Rules: clamp what retail overflows"). Every number cites docs/balance.md (section in
+# quotes) or the retail doc and address it comes from. Durations are game ticks.
+#
+# Lookup tables (`Table`) clamp their index to the last entry. Band tables (`Bands`) are
+# `[[from, value], ...]`: an input takes the value of the last band whose `from` it reaches.
+
+game = "shadowlands"
+
+# ---------------------------------------------------------------------------------------------
+[party]
+# balance.md "The party", combat.md "Experience and levels"
+max_level = 99           # combat and magic level cap (retail clamps)
+max_hp = 999             # max HP cap (retail clamps)
+max_strength = 99        # max strength cap (combat.md "Gains per combat level")
+max_food = 70            # party.md "Eating and drinking": food cap 70
+max_water = 70           # party.md: a water flask or fountain sets 70
+max_force = 70           # balance.md "Damage taken by a member": max 70
+carry_base_kg = 30       # balance.md "Survival": capacity = strength + 30 kg
+overload_speed_div = 2   # balance.md "Survival": over capacity, walking is half speed
+
+[party.creation]
+# balance.md "Character creation": four sliders summing to 125-175
+slider_sum = [125, 175]
+combat_level = [1, 3]
+magic_level = [1, 3]
+strength = [5, 20]
+hp = [10, 30]
+
+# balance.md "Template party" (quickstart); food / water / FORCE 70 each
+[[party.template]]
+name = "MAGICIAN"
+combat_level = 1
+magic_level = 2
+strength = 14
+hp = 16
+[[party.template]]
+name = "WARRIOR"
+combat_level = 2
+magic_level = 1
+strength = 20
+hp = 20
+[[party.template]]
+name = "ORC"
+combat_level = 2
+magic_level = 2
+strength = 17
+hp = 17
+[[party.template]]
+name = "PRIEST"
+combat_level = 1
+magic_level = 2
+strength = 12
+hp = 18
+
+# ---------------------------------------------------------------------------------------------
+[experience]
+# balance.md "Experience", combat.md "Experience and levels" (party_level_up $16464)
+combat_per_swing = 20     # +20 per swing or bow shot, hit or miss
+combat_per_damage = 2     # +2 x damage per melee hit
+magic_per_cast = 20       # + scroll power per cast
+# XP to the next level, by current level 1, 2, ... 9+ (index = level - 1). Retail caps the
+# lookup at level 9; level 0 reads level 1's threshold (deviations.md D-T5).
+combat_to_next = [300, 800, 800, 800, 1000, 1200, 1600, 1800, 2000]
+magic_to_next = [400, 800, 800, 800, 1000, 1200, 1600, 1800, 2000]
+# Gains per level-up (max values only; balance.md "Per level-up")
+combat_level_strength = [4, 8]
+combat_level_hp = [5, 12]
+magic_level_hp = [3, 10]
+
+# ---------------------------------------------------------------------------------------------
+[to_hit]
+# balance.md "To-hit": clamp(50 + 2*attack - (defence - 25) + condition bonus, 1, 99)
+# (party_to_hit $1175A, to_hit $115BE)
+base = 50
+attack_mul = 2
+defence_offset = 25
+min = 1
+max = 99
+always_hit = 99           # a d100 roll of 99 always hits
+always_miss = 1           # a roll of 1 always misses
+monster_dark_attack_div = 2   # monster attack halved outside its wanted light (monsters.md $115BE)
+# balance.md weapon-condition table: < 11, 11-25, 26-75, 76-90, 91-98, >= 99
+condition_bonus = [[0, -10], [11, 0], [26, 10], [76, 15], [91, 20], [99, 25]]
+# The d100 table d100_table $1165A (combat.md "The d100 table"): indexed by the RNG low byte;
+# six 99s and two 1s, giving balance.md's real hit rates.
+d100 = [
+  80, 68, 74, 95, 52, 90, 38, 26, 51, 17, 38, 88, 66, 22, 38, 35,
+  27,  8, 49, 81, 66, 62,  6, 90, 91, 22, 32, 10, 25, 87, 62, 11,
+  31, 27, 55, 59, 71,  4, 91, 76,  8, 71, 28, 32, 37, 26, 64, 10,
+  91, 71, 46, 99, 64, 72, 27, 95, 34, 73, 67, 70, 61, 34, 53, 11,
+  97, 63,  7, 84, 32, 98, 49, 43, 32, 82, 24, 33, 47, 69, 37, 23,
+  64, 98, 24, 44,  8, 53, 15,  5, 49, 15,  4, 26, 39, 77, 39, 73,
+  73, 31, 86,  4,  3, 75, 57, 48, 65, 27,  3, 44, 59, 42, 38, 43,
+  41, 44, 61, 46, 22, 36, 55, 51, 70, 58,  1, 79, 53, 93, 20, 90,
+  96, 79, 92, 35, 31, 20, 21, 25, 14, 36, 90,  9, 55, 80,  5, 50,
+  26, 76, 85, 62, 51, 14, 51, 15, 71,  9, 60, 98, 70, 17, 53, 70,
+  71, 97, 55, 25, 39, 93,  8, 21,  1,  4, 78, 50, 88, 32, 99, 66,
+  12, 99, 55, 73, 36,  6, 59, 53, 74, 31, 32, 24, 77, 33, 99, 31,
+  89, 24, 68, 68,  6, 82, 16, 99, 68, 51, 27, 41, 23, 35, 41, 19,
+  40, 28, 28, 31, 78, 67,  9, 85, 54, 94, 17, 55, 93, 37, 18, 50,
+  37, 88, 49, 95, 57, 40, 13, 57, 48, 95, 94, 82, 64, 12, 97, 16,
+  27, 25, 23, 88, 32, 36, 88, 42,  8, 15, 34, 43, 90, 99, 80, 16,
+]
+
+# ---------------------------------------------------------------------------------------------
+[melee]
+# balance.md "Damage" / "Hitting", combat.md "To-hit and damage"
+fist = [1, 6]               # no weapon in hand
+swing_ticks = 16            # a sword swing every 16 ticks, blow after 11 (T7, C1)
+swing_blow_tick = 11
+punch_ticks = 14            # a punch every 14 ticks, blow after 3
+punch_blow_tick = 3
+wear_mask = 3               # a swing wears the hand item 1 when rng & 3 == 0 ($107A2)
+# balance.md strength table: < 11, 11-30, 31-50, 51-75, 76-90, >= 91
+strength_bonus = [[0, -10], [11, 0], [31, 10], [51, 20], [76, 30], [91, 40]]
+# balance.md armour table: the cut divides damage by this (0 = no cut): d -= d / k
+# bands < 31, 31-50, 51-75, 76-98, >= 99
+armour_cut_div = [[0, 0], [31, 20], [51, 10], [76, 6], [99, 5]]
+
+# balance.md weapon table. Retail keeps these in the item modules (combat.md "Weapons");
+# listed here for the rulebook and as the reference for tuning.
+[melee.weapons]
+sword = { damage = [1, 20], weight_kg = 2.5 }
+axe = { damage = [5, 20], weight_kg = 2.0 }
+double_axe = { damage = [5, 30], weight_kg = 2.5 }
+hammer = { damage = [1, 15], weight_kg = 2.5 }
+torch = { damage = [1, 8], weight_kg = 3.25 }
+dagger = { damage = [1, 6], weight_kg = 2.5 }
+staff = { damage = [1, 3], weight_kg = 2.5 }
+stick = { damage = [1, 3], weight_kg = 1.5 }
+
+# ---------------------------------------------------------------------------------------------
+[bow]
+# balance.md "Bow", combat.md "Ranged attacks" (party_bow_tick $105AA)
+# Arrow damage $1076C, indexed by (combat + magic level)/2 + cost - 1; retail caps the index
+# at 15.
+damage = [4, 8, 12, 16, 16, 20, 20, 20, 24, 24, 24, 24, 28, 28, 28, 28]
+# Charges per shot by a random draw (k in {2,2,3,4}, cost k - 1), clamped to leave 1 charge.
+cost_draw = [1, 1, 2, 3]
+min_charges = 1             # the bow never fires at 1 charge
+first_shot_ticks = 7
+shot_ticks = 25
+# The arrow's armour table tmissile+$126 by defence / 10: 11 entries, 0..10. Retail reads on
+# past the end (index 11 is a 0, then pixel data); no retail defence gets there (party armour
+# <= 50, monsters <= 99). Clamped to index 10, so more defence never cuts less (D-T3).
+armour = [0, 0, 1, 1, 2, 3, 4, 5, 5, 6, 7]
+
+[thrown]
+# balance.md "Thrown items": 1-4, or 1 if the item weighs under 1 kg
+damage = [1, 4]
+light_damage = 1
+light_under_kg = 1.0
+
+[falls]
+pit_damage = [5, 20]        # combat.md "Damage sources": rand_range(5, 20), ignores armour
+
+# ---------------------------------------------------------------------------------------------
+[armour]
+# balance.md "Shields": the only armour, by frame
+shields = [10, 20, 30, 40, 50]
+max = 99                    # potion and spell boosts cap at 99 (combat.md "Armour")
+
+[force]
+# balance.md "Damage taken by a member": FORCE soaks up to half + 1 of every hit
+# (combat.md $1143A: a = min(d/2 + 1, FORCE))
+soak_div = 2
+soak_add = 1
+
+# ---------------------------------------------------------------------------------------------
+[survival]
+# balance.md "Survival", party.md "Food, water, rest" ($FB62). [awake, asleep] periods.
+food_period = [600, 60]
+water_period = [500, 50]
+regen_period = [700, 100]
+regen_amount = 3            # +3 strength, then +3 HP (needs food and water > 0)
+starve_one = 1              # food or water at 0: strength -1 ...
+starve_both = 3             # ... -3 if both; at strength 1 it becomes damage
+ration = 50                 # a ration's +0x1E (most food)
+
+[potions]
+# balance.md "Potions", party.md flask frames (all placed flasks have power 50)
+water = 70                  # sets water to 70
+force_mul = 1               # FORCE + power (cap max FORCE)
+heal_mul = 1                # HP + power (cap max HP)
+boost_div = 4               # strength / armour + power / 4 (cap 99)
+strength_ticks = 1300
+armour_ticks = 1200
+
+[torch]
+# balance.md "Torches", party.md "Torches" (ttorch)
+fuel = [36, 99]             # placed torches
+burn_ticks = 92             # 1 fuel per 92 ticks while carried or loose; never on a wall
+# Light intensity by fuel, table ttorch+$28A (party.md "Light by fuel"): fuel 1 is out, 2 lights
+# its own cell only, 3-7 $0E, 8-15 $16, 16-19 $20, >= 20 $24.
+intensity = [[0, 0], [3, 14], [8, 22], [16, 32], [20, 36]]
+lit_min_fuel = 2            # at fuel 1 the torch goes out and can't be relit
+
+# ---------------------------------------------------------------------------------------------
+[magic]
+# balance.md "Magic", magic.md "The spells"
+available = true
+# Damage spells: D = (power + add) / div * (level / level_div + 1)
+damage_power_add = 4
+damage_power_div = 2
+damage_level_div = 3
+area_falloff_quarters = [4, 3, 2, 1]   # 13-cell diamond, d - (d/4)*f by ring (balance.md)
+# FREEZE: min(max, power * k + base), k by level band < 4 / < 8 / >= 8 (magic.md $14312)
+freeze_base = 120
+freeze_max = 255
+freeze_mul = [[0, 1], [4, 2], [8, 3]]
+# HEAL: power * 0.5 / 1 / 2 / 3 by level < 3 / < 6 / < 9 / >= 9, in halves, + 1..8
+heal_mul_halves = [[0, 1], [3, 2], [6, 4], [9, 6]]
+heal_bonus = [1, 8]
+# ARMOUR and STRENGTH ($14622): amount power / div + bonus range, for power * mul ticks,
+# by level band < 3 / 3-5 / 6-8 / >= 9; each capped at 99
+boost_div = [[0, 10], [3, 8], [6, 6], [9, 4]]
+boost_bonus = [[1, 8], [9, 16], [17, 24], [17, 24]]
+boost_ticks_mul = [[0, 2], [3, 3], [6, 4], [9, 5]]
+# LIGHT: intensity $1418A[L], duration (power + $1419C[L] + 20) * 32, levels 0-17.
+# Retail reads other bytes from level 18; clamped to level 17 (deviations.md D-T1).
+light_intensity = [32, 48, 48, 48, 64, 64, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96, 96]
+light_duration_add = [0, 10, 10, 20, 20, 20, 30, 30, 30, 30, 40, 40, 40, 40, 50, 50, 50, 50]
+light_duration_base = 20
+light_duration_mul = 32
+light_rise_per_tick = 8     # magic.md "Sequence"
+light_fade_per_tick = 2
+# POISON CLOUD ($14840): life 6 * power; per cloud tick (rng & 1) + 4 - decay, decay by level
+poison_life_mul = 6
+poison_damage = 4
+poison_decay = [[0, 3], [4, 2], [8, 1]]
+
+# The spells by retail id (scroll +0x29). min_level: $13E2C. cast_ticks: release after the
+# command (balance.md "Cast time", magic.md scripts $0C-$0F). damage: multiple of D per
+# projectile, plus damage_add; projectiles > 1 for the MULTIs.
+[[magic.spell]]
+name = "FIREBALL"           # D + 30 (57 at L 0-2, 84 at L 4: S2, S8)
+min_level = 0
+cast_ticks = 18
+damage = 1
+damage_add = 30
+area = true
+[[magic.spell]]
+name = "LIGHT"
+min_level = 0
+cast_ticks = 24
+[[magic.spell]]
+name = "ARMOUR"
+min_level = 4
+cast_ticks = 24
+[[magic.spell]]
+name = "MINE"               # 3D (162 at L 4: S5)
+min_level = 4
+cast_ticks = 12
+damage = 3
+area = true
+[[magic.spell]]
+name = "FREEZE"
+min_level = 4
+cast_ticks = 18
+[[magic.spell]]
+name = "HEAL"
+min_level = 4
+cast_ticks = 24
+[[magic.spell]]
+name = "STRENGTH"
+min_level = 4
+cast_ticks = 24
+[[magic.spell]]
+name = "WATERBALL"
+min_level = 4
+cast_ticks = 18
+damage = 1
+area = true
+[[magic.spell]]
+name = "DARKNESS"
+min_level = 4
+cast_ticks = 24
+[[magic.spell]]
+name = "LIGHTENING"         # D at the clicked point, no flight
+min_level = 4
+cast_ticks = 12
+damage = 1
+area = true
+[[magic.spell]]
+name = "POISON CLOUD"
+min_level = 4
+cast_ticks = 18
+[[magic.spell]]
+name = "MULTI FIREBALL"     # three balls of D each, no +30 (magic.md)
+min_level = 4
+cast_ticks = 18
+damage = 1
+projectiles = 3
+area = true
+[[magic.spell]]
+name = "MULTI WATERBALL"
+min_level = 4
+cast_ticks = 18
+damage = 1
+projectiles = 3
+area = true
+[[magic.spell]]
+name = "UNLOCK"
+min_level = 4
+cast_ticks = 18
+[[magic.spell]]
+name = "UNDEAD"             # D to undead; heals other creatures by D, members by D/2
+min_level = 4
+cast_ticks = 18
+damage = 1
+
+# ---------------------------------------------------------------------------------------------
+[monsters]
+# balance.md "Monster melee" ($151B8, inclusive min..max) by damage class 0-15
+damage_class = [
+  [0, 2], [1, 3], [0, 6], [1, 5], [0, 10], [0, 20], [0, 30], [0, 40],
+  [8, 50], [8, 60], [10, 70], [10, 80], [10, 90], [10, 100], [50, 200], [100, 300],
+]
+ranged_damage_add = 3       # balance.md "Monster ranged": a fireball of attack + 3
+ranged_min_cells = 4        # monsters.md "State 5": rolls only at distance >= 4 cells
+# Ranged threshold T by aggression 0-9: ((10 - (a + 1)) * 8 + $14) & $FF; fires when a random
+# byte > T. Retail wraps from aggression 12; clamped to 9 (deviations.md D-T2).
+ranged_threshold = [92, 84, 76, 68, 60, 52, 44, 36, 28, 20]
+# Melee pause after a blow, in idle AI ticks, by aggression 0-9 (balance.md; monsters.md
+# "State 7": +0x28 = 10 - aggr). Clamped past 9.
+melee_pause = [9, 8, 7, 6, 5, 4, 3, 2, 1, 0]
+melee_reach = 128           # Chebyshev <= $80 between centres (monsters.md)
+pursue_max_steps = 127      # monsters.md "State 6"
+light_bypass_mask = 7       # a refused light-zone step passes when rng & 7 == 0 (1 in 8)
+pursuit_speedup_aggression = 8   # balance.md "Pursuit speed-up"
+# TODO(balance.md "Monsters in the data"): sight, tick periods and the scan interval
+# ((10 - n) * 4 look ticks) are per-record data today; decide which belong here.
