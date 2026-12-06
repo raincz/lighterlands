@@ -30,6 +30,13 @@ pub struct Behaviour {
     pub secret: bool,
     /// Runs the monster AI and its animation scripts.
     pub monster: bool,
+    /// Blocks movers whose box overlaps it (module class bit 15; movement.md, Object scans).
+    pub solid: bool,
+    /// Woken by a mover's box touching it (module `+0x36` bit 3: stairs, exits, pits, plates,
+    /// teleporters).
+    pub trigger: bool,
+    /// A creature: drawn facing relative to the view (monsters, party members).
+    pub creature: bool,
 }
 
 /// How an object moves between its two states. Frames come in sets of 4 (frame & 3 is the

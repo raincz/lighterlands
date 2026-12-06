@@ -13,15 +13,36 @@ use std::collections::HashSet;
 /// the nearest within about a cell's width on screen wins. Objects the original doesn't draw
 /// are pickable only while the camera shows hidden things.
 pub fn pick(world: &World, cam: &Camera, size: (u32, u32), cursor: (f32, f32)) -> Option<usize> {
+    pick_where(world, cam, size, cursor, |i, o| {
+        o.beh.operable() || o.beh.transport || world.message(i).is_some()
+    })
+}
+
+/// Any shown object at window pixel `cursor` (props, items and monsters too).
+pub fn pick_any(
+    world: &World,
+    cam: &Camera,
+    size: (u32, u32),
+    cursor: (f32, f32),
+) -> Option<usize> {
+    pick_where(world, cam, size, cursor, |_, _| true)
+}
+
+/// The nearest shown object at window pixel `cursor` that passes `keep` (see `pick`).
+pub fn pick_where(
+    world: &World,
+    cam: &Camera,
+    size: (u32, u32),
+    cursor: (f32, f32),
+    keep: impl Fn(usize, &ll_sim::Object) -> bool,
+) -> Option<usize> {
     let (w, h) = size;
     let vp = cam.view_proj(w, h);
     let px_per_unit = S * PITCH.cos();
     let mut best: Option<(usize, f32)> = None;
     for (i, o) in world.level.objects.iter().enumerate() {
         let shown = !(o.hidden || o.invisible) || cam.show_hidden;
-        if !shown
-            || !(o.beh.operable() || o.beh.transport || world.message(i).is_some())
-        {
+        if !shown || !keep(i, o) {
             continue;
         }
         // middle of the sprite, in height above the floor
@@ -100,6 +121,8 @@ pub fn clamp_focus(cam: &mut Camera, world: &World) {
 #[derive(Default)]
 pub struct CameraControl {
     pub held: HashSet<KeyCode>,
+    /// WASD / arrows move the focus (off when they walk a character instead).
+    pub pan_keys: bool,
     /// Direction of the last rotation (−1 / +1); a release inside a forbidden zone keeps going.
     yaw_dir: f32,
 }
@@ -108,6 +131,7 @@ impl CameraControl {
     pub fn new() -> Self {
         CameraControl {
             held: HashSet::new(),
+            pan_keys: true,
             yaw_dir: 1.0,
         }
     }
@@ -140,7 +164,9 @@ impl CameraControl {
         if k(KeyCode::KeyD) || k(KeyCode::ArrowRight) {
             mv += Vec2::new(r.x, r.z);
         }
-        cam.focus += mv.normalize_or_zero() * speed;
+        if self.pan_keys {
+            cam.focus += mv.normalize_or_zero() * speed;
+        }
         // Q/E: free rotation, except near the four right angles (wall lines parallel to the
         // view), where the 4-facing imposters look wrong. Those zones are crossed quickly, and
         // a rotation released inside one coasts on until it is out.
@@ -185,4 +211,43 @@ fn forbidden_zone(yaw: f32) -> bool {
     let q = std::f32::consts::FRAC_PI_2;
     let d = yaw - (yaw / q).round() * q;
     d.abs() < FORBIDDEN_HALF_WIDTH
+}
+
+/// The direction (0 north, clockwise, as `ll_sim::party::direction`) the held WASD / arrow
+/// keys point on screen, in the world: up is away from the viewer. None when none are held
+/// or they cancel out.
+pub fn walk_direction(cam: &Camera, held: &HashSet<KeyCode>) -> Option<u8> {
+    let k = |a, b| held.contains(&a) || held.contains(&b);
+    let (r, b) = (cam.right(), cam.back());
+    let mut mv = Vec2::ZERO;
+    if k(KeyCode::KeyW, KeyCode::ArrowUp) {
+        mv -= Vec2::new(b.x, b.z);
+    }
+    if k(KeyCode::KeyS, KeyCode::ArrowDown) {
+        mv += Vec2::new(b.x, b.z);
+    }
+    if k(KeyCode::KeyA, KeyCode::ArrowLeft) {
+        mv -= Vec2::new(r.x, r.z);
+    }
+    if k(KeyCode::KeyD, KeyCode::ArrowRight) {
+        mv += Vec2::new(r.x, r.z);
+    }
+    // round to the nearest of the 8 directions (the sector binning would favour clockwise)
+    let a = mv.x.atan2(-mv.y); // 0 north, clockwise
+    (mv.length() > 0.1)
+        .then(|| ((a / std::f32::consts::FRAC_PI_4).round() as i32).rem_euclid(8) as u8)
+}
+
+/// The floor point (in cells) under window pixel `cursor`.
+pub fn ground_point(cam: &Camera, size: (u32, u32), cursor: (f32, f32)) -> Vec2 {
+    let inv = cam.view_proj(size.0, size.1).inverse();
+    let (nx, ny) = (
+        cursor.0 / size.0 as f32 * 2.0 - 1.0,
+        1.0 - cursor.1 / size.1 as f32 * 2.0,
+    );
+    let a = inv.project_point3(ll_render::glam::Vec3::new(nx, ny, 0.0));
+    let b = inv.project_point3(ll_render::glam::Vec3::new(nx, ny, 1.0));
+    let t = a.y / (a.y - b.y);
+    let p = a + (b - a) * t;
+    Vec2::new(p.x, p.z)
 }

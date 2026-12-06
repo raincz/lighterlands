@@ -1,0 +1,154 @@
+//! The wizard walking as a retail party member does (movement.md, Party members), over the
+//! Shadowlands bake.
+
+use ll_sim::{CELL, World, collision, data::GameData};
+use std::sync::Arc;
+
+mod common;
+use common::data as data_of;
+
+fn data() -> Option<Arc<GameData>> {
+    data_of(ll_sim::Game::Shadowlands)
+}
+
+/// A spot on `level` with `cells` free cells to the east (walls and solid objects).
+fn open_row(w: &World, cells: i32) -> (i32, i32) {
+    for cy in 1..w.level.height - 1 {
+        for cx in 1..w.level.width - cells - 1 {
+            let (x, y) = (cx * CELL + 0x80, cy * CELL + 0x80);
+            if (0..=cells * 8).all(|s| w.free_spot_near(x + s * 0x20, y) == Some((x + s * 0x20, y)))
+            {
+                return (x, y);
+            }
+        }
+    }
+    panic!("no open row");
+}
+
+/// retail-checks T8: a member takes 8 ticks per cell, plus one tick per 45° turn (a member
+/// turns or steps, never both). The wizard starts facing south; east is two turns away.
+#[test]
+fn walks_eight_ticks_per_cell() {
+    let Some(d) = data() else { return };
+    let mut w = World::new(d, 0);
+    let (x, y) = open_row(&w, 8);
+    w.spawn_wizard(0, x, y);
+    w.order_walk(0, x + 8 * CELL, y);
+    let mut ticks = 0;
+    while w.party[0].target.is_some() {
+        w.step();
+        ticks += 1;
+        assert!(ticks < 200);
+    }
+    assert_eq!((w.party[0].body.x, w.party[0].body.y), (x + 8 * CELL, y));
+    // 2 turns + 64 steps, then the arrival is noticed on the next tick
+    assert_eq!(ticks, 2 + 64 + 1);
+}
+
+/// A step into a wall stops the walk (movement.md, When blocked); the box never enters it.
+#[test]
+fn stops_at_walls() {
+    let Some(d) = data() else { return };
+    let mut w = World::new(d, 2);
+    let (x, y) = w.free_spot_near(20 * CELL, 20 * CELL).unwrap();
+    w.spawn_wizard(2, x, y);
+    // walk far east: it must stop at the first wall
+    w.order_walk(0, x + 40 * CELL, y);
+    for _ in 0..800 {
+        w.step();
+        let b = &w.party[0].body;
+        assert!(collision::wall_free(&w.level, b.x, b.y, 0x40, 0x40));
+    }
+    assert!(w.party[0].target.is_none(), "stopped");
+    assert!(w.party[0].body.x < x + 40 * CELL);
+}
+
+/// Bumping into stairs takes the member to their destination, at its landing spot.
+#[test]
+fn stairs_change_level() {
+    let Some(d) = data() else { return };
+    let mut w = World::new(d, 0);
+    let st = w.level.objects.iter().position(|o| o.id == 10029).unwrap();
+    let (sx, sy) = (w.level.objects[st].x, w.level.objects[st].y);
+    let (dl, dx, dy) = w.level.objects[st].destination().unwrap();
+    // start two cells south of the stairs and walk north into them
+    let (x, y) = w.free_spot_near(sx, sy + 2 * CELL).unwrap();
+    w.spawn_wizard(0, x, y);
+    w.order_walk(0, sx, sy);
+    for _ in 0..100 {
+        w.step();
+        if w.level.index != 0 {
+            break;
+        }
+    }
+    assert_eq!(w.level.index, dl);
+    assert_eq!(w.party[0].level, dl);
+    let b = &w.party[0].body;
+    assert_eq!(
+        (b.x >> 8, b.y >> 8),
+        (dx >> 8, dy >> 8),
+        "in the destination cell"
+    );
+    assert_eq!(
+        (b.x & 0xff, b.y & 0xff),
+        (0x40, 0x40),
+        "member 0's landing spot"
+    );
+}
+
+/// movement.md, Consequence for big monsters: a member's 0x40 box fits a one-cell corridor
+/// when centred (it fits at xl 0x41..0xC0), so it walks straight through; two lattice steps
+/// off the centre line towards the low-x wall (xl 0x40) its box touches that wall, which
+/// counts as crossing it, so it stops at the corridor's mouth.
+#[test]
+fn one_cell_corridor() {
+    let map = "
+        #####
+        #...#
+        ##.##
+        ##.##
+        ##.##
+        #...#
+        #####";
+    let Some(mut w) = common::wizard_in(map, 2.5, 5.5) else {
+        return;
+    };
+    w.order_walk(0, 2 * CELL + 0x80, CELL + 0x80);
+    common::run_until(&mut w, 200, |w| w.party[0].target.is_none()).unwrap();
+    assert_eq!(
+        w.party[0].body.y >> 8,
+        1,
+        "through the corridor into the far room"
+    );
+
+    let Some(mut w) = common::wizard_in(map, 2.25, 5.5) else {
+        return;
+    };
+    w.order_walk(0, 2 * CELL + 0x40, CELL + 0x80);
+    common::run_until(&mut w, 200, |w| w.party[0].target.is_none()).unwrap();
+    assert_eq!(
+        w.party[0].body.y >> 8,
+        5,
+        "xl 0x40 touches the corridor's west wall"
+    );
+}
+
+/// The wizard's step size: twice retail's step walks a cell in 4 ticks; a step that doesn't
+/// divide the distance ends exactly on the target (the last step is clamped).
+#[test]
+fn wizard_step_size() {
+    let map = "
+        ############
+        #..........#
+        ############";
+    for (step, ticks) in [(0x40, 2 + 32 + 1), (0x26, 2 + 54 + 1)] {
+        let Some(mut w) = common::wizard_in(map, 1.5, 1.5) else {
+            return;
+        };
+        w.party[0].step = step;
+        w.order_walk(0, 9 * CELL + 0x80, CELL + 0x80);
+        let n = common::run_until(&mut w, 300, |w| w.party[0].target.is_none()).unwrap();
+        assert_eq!((w.party[0].body.x, w.party[0].body.y), (9 * CELL + 0x80, CELL + 0x80));
+        assert_eq!(n, ticks, "step {step:#x}");
+    }
+}

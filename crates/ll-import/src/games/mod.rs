@@ -166,23 +166,26 @@ pub fn behaviour(archetype: &str) -> serde_json::Value {
         "door_slide" => json!({"motion": {"kind": "slide", "path": TSDOOR}}),
         "door_slide_pair" => json!({"motion": {"kind": "slide", "path": TSDOOR1, "pair": true}}),
         "door_lift" => json!({"motion": {"kind": "lift"}}),
-        "stairs" | "pit" => json!({"transport": true}),
+        // triggers (module +0x36 bit 3): woken by a mover's box touching them
+        "stairs" | "pit" => json!({"transport": true, "trigger": true}),
         "lever" => json!({"motion": {"kind": "toggle"}, "gate_input": true}),
         // a lever drawn to blend into the wall
         "brick" => json!({"motion": {"kind": "toggle"}, "gate_input": true, "secret": true}),
         "lock" | "wall_switch" | "slot" => json!({"gate_input": true}),
         // tfswitch tick: shows frame 1 while pressed
-        "floor_switch" => json!({"gate_input": true, "pressed_frame": true}),
+        "floor_switch" => json!({"gate_input": true, "pressed_frame": true, "trigger": true}),
         // texit: an editor marker; "show" keeps it undrawn ($2C84)
-        "exit" => json!({"transport": true, "never_drawn": true, "show_keeps_undrawn": true}),
+        "exit" => json!({
+            "transport": true, "trigger": true, "never_drawn": true, "show_keeps_undrawn": true,
+        }),
         // ttele tick (+0x88): 4 frames every tick
-        "teleporter" => json!({"transport": true, "cycle": {"len": 4}}),
+        "teleporter" => json!({"transport": true, "trigger": true, "cycle": {"len": 4}}),
         // water / fire bowl: 3 frames every other tick, phase 3 the dry fountain / unlit
         // bowl (the altar's rate is a guess)
         "fountain" | "altar" => json!({"cycle": {"len": 3, "period": 2, "stop_phase": 3}}),
         // destroy module: removes its wall when triggered; never drawn
         "destroyable" => json!({"removes_wall": true, "never_drawn": true}),
-        "monster" => json!({"monster": true}),
+        "monster" => json!({"monster": true, "creature": true}),
         _ => json!({}),
     }
 }

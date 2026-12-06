@@ -658,9 +658,19 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
         .iter()
         .map(|t| {
             let a = t.info.archetype;
+            let mut b = (pc.behaviour)(a);
+            // solid: module class bit 15 (movement.md, Data the movement code reads)
+            let class = sprite_index
+                .get(&t.name)
+                .and_then(|e| e.get("class"))
+                .and_then(|c| c.as_u64())
+                .unwrap_or(0);
+            if class & 0x8000 != 0 {
+                b["solid"] = serde_json::json!(true);
+            }
             (
                 t.name.clone(),
-                serde_json::json!({"archetype": a, "behaviour": (pc.behaviour)(a)}),
+                serde_json::json!({"archetype": a, "behaviour": b}),
             )
         })
         .collect();

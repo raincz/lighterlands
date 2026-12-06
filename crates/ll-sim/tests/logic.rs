@@ -3,30 +3,13 @@
 //! their deviations.md IDs.
 
 use ll_sim::{World, data::GameData};
-use std::path::PathBuf;
 use std::sync::Arc;
 
-fn data() -> Option<Arc<GameData>> {
-    use ll_import::pipeline::{Outcome, ensure_baked};
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let out = ensure_baked(
-        &root.join("gamedata"),
-        &root.join("assets/baked"),
-        "shadowlands",
-        ll_import::audio::Tracker::Builtin,
-        false,
-    );
-    match out {
-        Ok(Outcome::NoData) => None,
-        Ok(Outcome::UpToDate(d) | Outcome::Baked(d)) => Some(Arc::new(GameData::load(&d).unwrap())),
-        Err(e) => panic!("baking: {e:#}"),
-    }
-}
+mod common;
+use common::{by_id, data as data_of};
 
-fn by_id(w: &World, id: u16) -> usize {
-    w.level.objects.iter().position(|o| o.id == id).unwrap()
+fn data() -> Option<Arc<GameData>> {
+    data_of(ll_sim::Game::Shadowlands)
 }
 
 /// Steps until the object's frame first changes; returns the step count (None within `max`).
@@ -50,7 +33,11 @@ fn event_runs_on_the_d_plus_first_pass() {
         let mut w = World::new(d.clone(), 1);
         let (l, dr) = (by_id(&w, lever), by_id(&w, door));
         assert!(w.debug_use(l));
-        assert_eq!(steps_until_moves(&mut w, dr, 40), Some(moves_at), "door {door}");
+        assert_eq!(
+            steps_until_moves(&mut w, dr, 40),
+            Some(moves_at),
+            "door {door}"
+        );
     }
 }
 
@@ -68,9 +55,16 @@ fn released_gate_applies_its_inverse_at_start() {
     for _ in 0..10 {
         w.step();
     }
-    assert!(w.level.objects[door].on, "opened by the released gate's inverse");
+    assert!(
+        w.level.objects[door].on,
+        "opened by the released gate's inverse"
+    );
     // once: the queue doesn't fill with re-queued inverses (D-G4)
-    assert!(w.level.events.len() < 5, "{} events pending", w.level.events.len());
+    assert!(
+        w.level.events.len() < 5,
+        "{} events pending",
+        w.level.events.len()
+    );
 }
 
 /// Self-reset (`$2B46`): the first signal after an input turns on queues a toggle on itself
@@ -97,7 +91,12 @@ fn self_reset_levers_spring_back() {
         let first_on = on_ticks.iter().position(|&o| o).unwrap() as u32 + 1;
         let last_on = on_ticks.iter().rposition(|&o| o).unwrap() as u32 + 1;
         assert_eq!(first_on, 2);
-        assert_eq!(last_on, delay + 2, "lever {} (delay {delay})", w.level.objects[l].id);
+        assert_eq!(
+            last_on,
+            delay + 2,
+            "lever {} (delay {delay})",
+            w.level.objects[l].id
+        );
         assert!(!on_ticks.last().unwrap(), "stays off");
     }
 }
@@ -155,4 +154,26 @@ fn levels_persist_with_frozen_events() {
     // are skipped after the return, the 7th runs it and the door moves the tick after
     let n = steps_until_moves(&mut w, dr2, 20).unwrap();
     assert_eq!(n, 12 - 4, "resumes where it stopped");
+}
+
+/// The inspect text names a target's gate, its action and inputs, and its pending events.
+#[test]
+fn describe_shows_wiring_and_pending_events() {
+    let Some(d) = data() else { return };
+    let mut w = World::new(d, 1);
+    let (l, dr) = (by_id(&w, 10037), by_id(&w, 11074));
+    let text = w.describe(dr).join("\n");
+    assert!(text.contains("GATE 7 ON FROM 10037"), "{text}");
+    assert!(text.contains("DELAY 8"), "{text}");
+    w.debug_use(l);
+    for _ in 0..3 {
+        w.step();
+    }
+    let text = w.describe(dr).join("\n");
+    assert!(text.contains("PENDING ON IN"), "{text}");
+    assert!(
+        w.describe(l)
+            .join("\n")
+            .contains("INPUT OF GATE 7: ON 11074")
+    );
 }

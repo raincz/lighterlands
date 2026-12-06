@@ -46,8 +46,9 @@ The aim is an engine that could also run Shadoworlds (the sci-fi sequel by the s
   2. finish the contract: the remaining render decisions into the bake, world behaviours as components (emitters included) (done 2026-12-06: `types.json` components, bake format 23; generic emitters from the class bit wait for the light model);
   3. rules as data: the skeleton, the per-game rules interface, the table clamps (skeleton done 2026-12-06: `ll-sim/src/rules/`, `ll-sim/rules/<game>.toml`; not wired into the world yet);
   4. retail fidelity in `ll-sim` (collision, monster AI, events and gates, moving objects), each emulator finding becoming a unit test that cites its deviations.md ID where we depart (events and gates done 2026-12-06, `tests/logic.rs`);
-  5. the party and play: commands with our control departures, inventory, combat, magic, the one-field light model;
-  6. the game around it: intro and menus, saving, sound playback, tick-rate tuning.
+  5. **the world with one character** (revised by the user 2026-12-06): a single fixed character with special powers, spawned anywhere in wizard mode (below), drives the world: movement and collision, commands with our control departures, items, combat, magic, the one-field light model. Steps 4 and 5 interleave: the character is what the world gets played and fixed against (started 2026-12-06: `--wizard`, retail walking and collision for the character);
+  6. the game around it: intro and menus, saving, sound playback, tick-rate tuning;
+  7. **the party last:** all four members, character generation (its design to be iterated by the user), formations and group commands.
   Deferred: Shadoworlds rules, the creature redesign, the coin economy, balance tuning, D-O8.
 
 ## Rules: clamp what retail overflows
@@ -71,6 +72,10 @@ Decided 2026-12-05, from the retail analysis (combat.md, movement.md) and the us
   - **pathfinding** for every party order (above);
   - **the view:** a freer zoom and a wider view, so the place to go is on screen and not under the UI; the UI must not cover the places a player wants to click.
   - For the simulation this means: party movement as commands (a step, a path, a target), not raw cursor clicks, so keyboard, mouse and group orders drive the same code.
+- **The game's view** (user notes, 2026-12-06; to do in the front end, not yet decided in detail):
+  - **zoom between a minimum and a maximum**, not retail's fixed scale. The default: with retail's four portraits in the window's corners, the rectangle they leave free is exactly the size of the original full screen, which means zooming out by roughly 30 %;
+  - **edge scrolling:** the pointer is captured, and touching a window edge scrolls the view gradually in that direction (diagonals included);
+  - **bound to the active member:** scrolling looks around the active member but always keeps it reasonably within the frame; it is not a free camera (that stays in the editor).
 
 ## Monsters and retail bugs: where we leave retail
 Decided 2026-12-06 by the user, from the "Undecidable from retail" entries in the retail docs.
@@ -122,6 +127,12 @@ Decided 2026-12-05.
   - **`ll-render`**, extracted from the old `ll-client` (renderer, asset loading, shaders), with options (lighting, cutaway) and overlay passes the editor adds. Headless rendering stays available to both, for tests.
   - **Input-to-command mapping** (cursor modes, pickers), in a small shared crate, so the editor can "play from here" with the same controls by driving the same library, not a copy of the game.
 - **Developer switches in the game** are plain launch flags (start level, skip the intro) or behind a cargo feature, never an exploration mode.
+- **Wizard mode** (`--wizard`; proposed by the user 2026-12-06, details to evolve): the game, with one difference: the player controls a single fixed **wizard character** instead of the party. The world acts exactly as it will in the final game; only the character is special:
+  - powers: invulnerable, infinite FORCE, and more as needed;
+  - spawned at startup at any level and position (`--level`, `--at X,Y`);
+  - in play: teleport anywhere, edit its character sheet, and other things as they come up;
+  - it enables further launch options, which will evolve with the work.
+  It is the main way to play the world while the engine is built, and to set up situations to test. The four-member party comes after it (Implementation order, step 7).
 - **When:** the `ll-render` extraction and the split are the first step of the implementation phase, before the game binary has much to run.
 
 ## Shadoworlds needs more than faithfulness

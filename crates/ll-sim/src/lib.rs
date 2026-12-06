@@ -7,9 +7,11 @@
 
 pub mod anim;
 pub mod behaviour;
+pub mod collision;
 pub mod data;
 pub mod logic;
 pub mod monster;
+pub mod party;
 pub mod rules;
 pub mod world;
 

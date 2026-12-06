@@ -30,6 +30,7 @@ ed sw1 --game sw --level 1 --yaw 60 --zoom 0.7
 ed sw7 --game sw --level 7 --floor-edges 1 --variant 0
 game game-sl --game sl --ticks 20
 game game-sw --game sw --ticks 20
+game game-wizard --game sl --wizard --level 3 --at 22.5,49.5 --tool 2 --ticks 5
 [ "$mode" = record ] && { echo "recorded $(ls "$gold" | wc -l) goldens in $gold"; exit $fail; }
 for f in "$gold"/*.png; do
     n=$(basename "$f")

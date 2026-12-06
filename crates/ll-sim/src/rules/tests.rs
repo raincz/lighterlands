@@ -281,7 +281,10 @@ fn arrow_armour_clamps_at_its_last_entry() {
     assert_eq!(bow.armour.get(10), 7);
     assert_eq!(bow.armour.get(11), 7);
     assert_eq!(bow.armour.get(25), 7);
-    assert_eq!(code.arrow_damage(1, 2, 1, 100), code.arrow_damage(1, 2, 1, 250));
+    assert_eq!(
+        code.arrow_damage(1, 2, 1, 100),
+        code.arrow_damage(1, 2, 1, 250)
+    );
     assert_eq!(code.arrow_damage(1, 2, 1, 250), 1);
 }
 

@@ -1,10 +1,10 @@
 //! World state and the main tick.
 
 use crate::anim::AnimState;
+use crate::behaviour::{Behaviour, Motion};
 use crate::data::{GameData, ObjectFile, Scripts};
 use crate::logic::{Event, Gate};
 use crate::monster::MonsterAi;
-use crate::behaviour::{Behaviour, Motion};
 use crate::{Archetype, CELL, Mount, Rng};
 use std::sync::Arc;
 
@@ -51,6 +51,8 @@ pub struct Object {
     /// Door edge this object controls: (cell x, cell y, is_west_edge).
     pub door_edge: Option<(i32, i32, bool)>,
     pub change_requested: bool,
+    /// A trigger touched by a mover's box since its last tick (`+0x07` bit 7).
+    pub touched: bool,
     /// The input was on when the gates last collected their inputs: the first signal after
     /// it turns on queues its self-resets (`gate_signal_one` `$2B46`, `+0x15` bit 1).
     pub signalled: bool,
@@ -107,6 +109,7 @@ impl Object {
             monster,
             door_edge,
             change_requested: false,
+            touched: false,
             signalled: false,
             door_step: 0,
             door_closed: o.frame & 3,
@@ -145,6 +148,23 @@ pub struct Level {
 }
 
 impl Level {
+    /// A bare level of `w`×`h` tiles, for tests.
+    pub fn test_level(w: i32, h: i32, tiles: Vec<Tile>) -> Level {
+        Level {
+            index: 0,
+            width: w,
+            height: h,
+            palette: 0,
+            floor_ids: [0; 16],
+            wall_ids: [0; 16],
+            tiles,
+            objects: Vec::new(),
+            gates: Vec::new(),
+            events: Vec::new(),
+            walls_version: 0,
+        }
+    }
+
     pub fn tile(&self, x: i32, y: i32) -> Option<&Tile> {
         (x >= 0 && y >= 0 && x < self.width && y < self.height)
             .then(|| &self.tiles[(y * self.width + x) as usize])
@@ -237,6 +257,8 @@ pub struct World {
     /// Levels visited and left, as they were left: objects, walls, gates and pending events
     /// (frozen until the level is entered again; party.md, Level persistence; D-G2).
     pub stored: std::collections::HashMap<usize, Level>,
+    /// The party (for now at most the wizard; design.md, Wizard mode).
+    pub party: Vec<crate::party::Member>,
     pub tick: u64,
     pub rng: Rng,
 }
@@ -248,6 +270,19 @@ impl World {
             data,
             level: lvl,
             stored: Default::default(),
+            party: Vec::new(),
+            tick: 0,
+            rng: Rng(0x2b41_1d87),
+        }
+    }
+
+    /// A world on a level built elsewhere (synthetic test levels).
+    pub fn with_level(data: Arc<GameData>, level: Level) -> Self {
+        World {
+            data,
+            level,
+            stored: Default::default(),
+            party: Vec::new(),
             tick: 0,
             rng: Rng(0x2b41_1d87),
         }
@@ -426,7 +461,11 @@ impl World {
         // gate has no delay/revert trailer (interaction.md; a brick re-arms its own gate too,
         // where retail clears the next gate's: D-G6)
         if self.level.objects[i].door_step == 0
-            && let Some(g) = self.level.gates.iter_mut().find(|g| g.def.target == Some(i))
+            && let Some(g) = self
+                .level
+                .gates
+                .iter_mut()
+                .find(|g| g.def.target == Some(i))
             && !g.has_trailer()
         {
             g.fired = false;
@@ -500,6 +539,7 @@ impl World {
     /// Advance one tick.
     pub fn step(&mut self) {
         self.tick += 1;
+        self.party_tick();
         self.update_objects();
         self.run_logic();
     }
@@ -656,5 +696,140 @@ fn apply_action(lvl: &mut Level, target: usize, action: u16) {
                 o.change_requested = true;
             }
         }
+    }
+}
+
+/// The name of a gate action (logic.md, Event queue).
+pub fn action_name(action: u16) -> &'static str {
+    match action & 0xf {
+        0 | 1 => "TOGGLE",
+        2 => "HIDE",
+        3 => "SHOW",
+        4 => "ON",
+        5 => "OFF",
+        6 => "PULSE IF OFF",
+        7 => "PULSE IF ON",
+        _ => "?",
+    }
+}
+
+impl World {
+    /// What object `i` is and does, as short upper-case lines for an inspect panel: type and
+    /// id, position, state, parameters, its gate wiring and its pending events.
+    pub fn describe(&self, i: usize) -> Vec<String> {
+        let Some(o) = self.level.objects.get(i) else {
+            return Vec::new();
+        };
+        let mut out = vec![
+            format!("{} {}  (OBJECT {i})", o.type_name.to_uppercase(), o.id),
+            format!(
+                "{:?} AT {:.2},{:.2}",
+                o.arch,
+                o.x as f32 / CELL as f32,
+                o.y as f32 / CELL as f32
+            )
+            .to_uppercase(),
+        ];
+        let mut state = vec![if o.on { "ON" } else { "OFF" }.to_string()];
+        if o.hidden {
+            state.push("HIDDEN".into());
+        }
+        if o.invisible {
+            state.push("UNDRAWN".into());
+        }
+        if o.lit {
+            state.push("LIT".into());
+        }
+        state.push(format!("FRAME {} FACING {}", o.frame, o.facing));
+        out.push(state.join(" "));
+        if let Some(m) = &o.monster {
+            out.push(format!("HP {} STATE {} SPEED {}", m.hp, m.state, m.speed));
+        }
+        if let Some((l, x, y)) = o.destination() {
+            out.push(format!(
+                "TO LEVEL {} AT {:.2},{:.2}",
+                l + 1,
+                x as f32 / CELL as f32,
+                y as f32 / CELL as f32
+            ));
+        }
+        if let serde_json::Value::Object(p) = &o.params {
+            let skip = [
+                "dest_level",
+                "dest_x",
+                "dest_y",
+                "hp",
+                "speed",
+                "home",
+                "range",
+            ];
+            let rest: Vec<String> = p
+                .iter()
+                .filter(|(k, v)| !skip.contains(&k.as_str()) && !v.is_null())
+                .map(|(k, v)| format!("{k} {v}").to_uppercase())
+                .collect();
+            for chunk in rest.chunks(3) {
+                out.push(chunk.join("  "));
+            }
+        }
+        for &gi in &o.outputs {
+            if let Some(g) = self.level.gates.get(gi) {
+                let target = g
+                    .def
+                    .target
+                    .and_then(|t| self.level.objects.get(t))
+                    .map_or("-".into(), |t| t.id.to_string());
+                out.push(format!(
+                    "INPUT OF GATE {gi}: {} {target}",
+                    action_name(g.def.action_code)
+                ));
+            }
+        }
+        for (gi, g) in self.level.gates.iter().enumerate() {
+            if g.def.target == Some(i) {
+                let inputs: Vec<String> = g
+                    .def
+                    .inputs
+                    .iter()
+                    .filter_map(|inp| inp.object.and_then(|j| self.level.objects.get(j)))
+                    .map(|s| s.id.to_string())
+                    .collect();
+                let mut flags = Vec::new();
+                if g.def.all_inputs {
+                    flags.push("ALL".to_string());
+                }
+                if g.def.revert_on_release {
+                    flags.push("REVERT ON RELEASE".into());
+                }
+                if g.def.delay_ticks != 0 {
+                    flags.push(format!("DELAY {}", g.def.delay_ticks));
+                }
+                if g.def.revert_after_ticks != 0 {
+                    flags.push(format!("REVERT {}", g.def.revert_after_ticks));
+                }
+                if g.fired {
+                    flags.push("FIRED".into());
+                }
+                if g.latched {
+                    flags.push("LATCHED".into());
+                }
+                out.push(format!(
+                    "GATE {gi} {} FROM {}",
+                    action_name(g.def.action_code),
+                    inputs.join(",")
+                ));
+                if !flags.is_empty() {
+                    out.push(format!("  {}", flags.join(" ")));
+                }
+            }
+        }
+        for e in self.level.events.iter().filter(|e| e.target == i) {
+            out.push(format!(
+                "PENDING {} IN {} TICKS",
+                action_name(e.action),
+                e.remaining + 1
+            ));
+        }
+        out
     }
 }

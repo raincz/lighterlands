@@ -10,6 +10,8 @@ use std::path::Path;
 use wgpu::util::DeviceExt;
 
 pub struct Overlay {
+    /// Where the panel goes on screen.
+    pub anchor: Anchor,
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     rect: wgpu::Buffer,
@@ -34,7 +36,30 @@ pub enum Style {
     /// A readable scroll: parchment between two rolls. Kept for scroll items (with the party).
     #[allow(dead_code)]
     Scroll,
+    /// A menu on a plaque: lines left-aligned, the selected one inverted (dark band, light
+    /// text), a thin rule under line `rule_after` (to set a header apart from the entries).
+    Menu {
+        selected: Option<usize>,
+        rule_after: Option<usize>,
+    },
 }
+
+/// Where a panel is drawn.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Anchor {
+    #[default]
+    Center,
+    /// In the window's top-right corner.
+    TopRight,
+}
+
+/// Panel margins in panel pixels: bevel and text margin, x and y (plaques and menus).
+const BX: i32 = 2;
+const BY: i32 = 2;
+const MX: i32 = 6;
+const MY: i32 = 4;
+/// Text line pitch in panel pixels.
+const LINE: i32 = 20;
 
 // plaque colours (picked from memory of the original; to be matched against a capture)
 const PLAQUE: [u8; 3] = [214, 112, 34];
@@ -164,7 +189,7 @@ fn compose_plaque(font: Option<&Image>, lines: &[String]) -> (u32, u32, Vec<u8>)
         .max(1) as i32;
     let rows = lines.len().max(1) as i32;
     let (tw, th) = (cols * 8, rows * 20 - 4);
-    let (bx, by, mx, my) = (2, 2, 6, 4);
+    let (bx, by, mx, my) = (BX, BY, MX, MY);
     let (w, h) = (tw + 2 * (bx + mx), th + 2 * (by + my));
     let mut px = vec![0u8; (w * h * 4) as usize];
     let mut put = |x: i32, y: i32, c: [u8; 3]| {
@@ -194,6 +219,50 @@ fn compose_plaque(font: Option<&Image>, lines: &[String]) -> (u32, u32, Vec<u8>)
         });
     }
     (w as u32, h as u32, px)
+}
+
+/// A menu: a plaque with its lines left-aligned and the `selected` one inverted.
+fn compose_menu(
+    font: Option<&Image>,
+    lines: &[String],
+    selected: Option<usize>,
+    rule_after: Option<usize>,
+) -> (u32, u32, Vec<u8>) {
+    let cols = lines.iter().map(|l| l.chars().count()).max().unwrap_or(1).max(1);
+    // pad to equal length: draw_text centres each line, so equal lines align left
+    let padded: Vec<String> = lines.iter().map(|l| format!("{l:<cols$}")).collect();
+    let (w, h, mut px) = compose_plaque(None, &padded);
+    let w = w as i32;
+    let mut put = |x: i32, y: i32, c: [u8; 3]| {
+        if x >= 0 && y >= 0 && x < w && y < h as i32 {
+            let i = ((y * w + x) * 4) as usize;
+            px[i..i + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+        }
+    };
+    let tw = cols as i32 * 8;
+    for (r, line) in padded.iter().enumerate() {
+        let y0 = BY + MY + r as i32 * LINE;
+        let sel = selected == Some(r);
+        if sel {
+            for y in y0 - 3..y0 + LINE - 3 {
+                for x in BX..w - BX {
+                    put(x, y, PLAQUE_DARK);
+                }
+            }
+        }
+        if rule_after == Some(r) {
+            for x in BX + 2..w - BX - 2 {
+                put(x, y0 + 17, PLAQUE_DARK);
+            }
+        }
+        if let Some(f) = font {
+            let ink = if sel { PLAQUE_LIGHT } else { PLAQUE_INK };
+            draw_text(f, std::slice::from_ref(line), (BX + MX, y0), tw, &mut |x, y| {
+                put(x, y, ink)
+            });
+        }
+    }
+    (w as u32, h, px)
 }
 
 impl Overlay {
@@ -265,6 +334,7 @@ impl Overlay {
             eprintln!("no ui/font.png in the bake: messages show without text");
         }
         Ok(Overlay {
+            anchor: Anchor::Center,
             pipeline,
             layout,
             rect,
@@ -289,6 +359,10 @@ impl Overlay {
         let (w, h, px) = match style {
             Style::Plaque => compose_plaque(self.font.as_ref(), lines),
             Style::Scroll => compose_scroll(self.font.as_ref(), lines),
+            Style::Menu {
+                selected,
+                rule_after,
+            } => compose_menu(self.font.as_ref(), lines, selected, rule_after),
         };
         let tex = gpu.device.create_texture_with_data(
             &gpu.queue,
@@ -338,19 +412,12 @@ impl Overlay {
     /// pixels (see `compose`), so one panel pixel is zoom / 2 screen pixels, rounded to a whole
     /// number so the font stays crisp, and shrunk only if the window can't fit it.
     pub fn draw(&self, gpu: &Gpu, target: &wgpu::TextureView, w: u32, h: u32, zoom: f32) {
-        let Some(Panel {
-            size: (pw, ph),
-            group,
-            ..
-        }) = &self.panel
+        let (Some(Panel { group, .. }), Some((x, y, s))) = (&self.panel, self.layout(w, h, zoom))
         else {
             return;
         };
-        let fit = (w as f32 / *pw as f32).min(h as f32 / *ph as f32).floor();
-        let s = (zoom / 2.0).round().min(fit).max(1.0);
-        let (dw, dh) = (*pw as f32 * s, *ph as f32 * s);
-        let x = ((w as f32 - dw) / 2.0).floor();
-        let y = ((h as f32 - dh) / 2.0).floor();
+        let (pw, ph) = self.panel.as_ref().unwrap().size;
+        let (dw, dh) = (pw as f32 * s, ph as f32 * s);
         let data: [f32; 8] = [x, y, dw, dh, w as f32, h as f32, 0.0, 0.0];
         gpu.queue
             .write_buffer(&self.rect, 0, bytemuck::cast_slice(&data));
@@ -374,5 +441,51 @@ impl Overlay {
             pass.draw(0..6, 0..1);
         }
         gpu.queue.submit([enc.finish()]);
+    }
+}
+
+impl Overlay {
+    /// The shown panel's top-left corner and scale (screen pixels per panel pixel).
+    fn layout(&self, w: u32, h: u32, zoom: f32) -> Option<(f32, f32, f32)> {
+        let (pw, ph) = self.panel.as_ref()?.size;
+        let fit = (w as f32 / pw as f32).min(h as f32 / ph as f32).floor();
+        let s = (zoom / 2.0).round().min(fit).max(1.0);
+        let (dw, dh) = (pw as f32 * s, ph as f32 * s);
+        let (x, y) = match self.anchor {
+            Anchor::Center => (((w as f32 - dw) / 2.0).floor(), ((h as f32 - dh) / 2.0).floor()),
+            Anchor::TopRight => ((w as f32 - dw - 8.0).max(0.0), 8.0),
+        };
+        Some((x, y, s))
+    }
+
+    /// Is window pixel `p` on the shown panel?
+    pub fn contains(&self, p: (f32, f32), w: u32, h: u32, zoom: f32) -> bool {
+        let Some((x, y, s)) = self.layout(w, h, zoom) else {
+            return false;
+        };
+        let (pw, ph) = self.panel.as_ref().unwrap().size;
+        p.0 >= x && p.1 >= y && p.0 < x + pw as f32 * s && p.1 < y + ph as f32 * s
+    }
+
+    /// The text column (character) under window pixel `p`, counted from the panel's left text
+    /// margin (menus, whose lines are left-aligned).
+    pub fn column_at(&self, p: (f32, f32), w: u32, h: u32, zoom: f32) -> Option<usize> {
+        if !self.contains(p, w, h, zoom) {
+            return None;
+        }
+        let (x, _, s) = self.layout(w, h, zoom)?;
+        let px = ((p.0 - x) / s) as i32 - (BX + MX);
+        (px >= 0).then_some((px / 8) as usize)
+    }
+
+    /// The text line of the shown panel under window pixel `p` (menus: which entry).
+    pub fn line_at(&self, p: (f32, f32), w: u32, h: u32, zoom: f32) -> Option<usize> {
+        if !self.contains(p, w, h, zoom) {
+            return None;
+        }
+        let (_, y, s) = self.layout(w, h, zoom)?;
+        let py = ((p.1 - y) / s) as i32 - (BY + MY - 3);
+        let n = self.panel.as_ref()?.lines.len();
+        (py >= 0).then_some((py / LINE) as usize).filter(|&r| r < n)
     }
 }

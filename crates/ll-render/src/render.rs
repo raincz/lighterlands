@@ -1505,7 +1505,10 @@ fn build_sprites(
 ) -> Vec<SpriteInstance> {
     let mut out = Vec::new();
     let rails = rail_layout(world, cam);
-    for (oi, o) in world.level.objects.iter().enumerate() {
+    // the level's objects, then the party members on it (index usize::MAX: never a door,
+    // a rail or the hover target)
+    let members = world.members_here().map(|m| (usize::MAX, &m.body));
+    for (oi, o) in world.level.objects.iter().enumerate().chain(members) {
         // tint: 0 normal, 1 hidden (debug), 2 hovered (debug)
         let tint = if cam.highlight == Some(oi) {
             2.0
@@ -1525,7 +1528,7 @@ fn build_sprites(
         let Some(Some(st)) = world.data.sprites.get(&o.type_name) else {
             continue;
         };
-        let f = cam.facing_index(o.facing, st, o.monster.is_some());
+        let f = cam.facing_index(o.facing, st, o.beh.creature);
         let Some(frames) = st.facings.get(f) else {
             continue;
         };
