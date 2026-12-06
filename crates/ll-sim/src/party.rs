@@ -56,6 +56,9 @@ pub struct Member {
     /// share (`World::damage_member`). So it measures what the world dealt, the same for a
     /// mortal and an invulnerable member; what got through shows in HP and FORCE.
     pub damage_taken: u64,
+    /// Its position at the start of the last tick, for drawing it in between ticks (the
+    /// renderer's interpolation; play never reads it).
+    pub prev: (i32, i32),
     /// Damage of this tick waiting to be applied through FORCE (ctrl `+0x44`).
     pub pending: i32,
     /// Distance per step on each axis the facing points along, in position units (retail
@@ -180,6 +183,7 @@ impl Member {
             heading: None,
             powers: Powers::WIZARD,
             damage_taken: 0,
+            prev: (snap(x), snap(y)),
             pending: 0,
             step: RETAIL_STEP,
             fall: None,
@@ -318,6 +322,9 @@ impl World {
     /// A member in teleport transit counts it down instead, and one caught by a teleporter
     /// (frozen) doesn't tick (`$FA96-$FAB2`).
     pub(crate) fn party_tick(&mut self) {
+        for mb in &mut self.party {
+            mb.prev = (mb.body.x, mb.body.y);
+        }
         for m in 0..self.party.len() {
             if self.party[m].level != self.level.index {
                 continue;

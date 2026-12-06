@@ -330,3 +330,75 @@ pub fn ground_point(cam: &Camera, size: (u32, u32), cursor: (f32, f32)) -> Vec2 
     let p = a + (b - a) * t;
     Vec2::new(p.x, p.z)
 }
+
+/// A camera that follows a subject (the controlled character) smoothly, every frame:
+/// - a **deadzone**: the subject may move within `deadzone` cells of the view's target
+///   without moving it, so the view isn't nailed to the character; past it the target is
+///   dragged along;
+/// - a **glide**: the camera's focus approaches the target exponentially (half the remaining
+///   way every `halflife` seconds), fast at first and settling gently. A jump of the target
+///   (another character, a teleport) is one long glide.
+#[derive(Clone, Copy, Debug)]
+pub struct CameraFollow {
+    pub target: Vec2,
+    pub deadzone: f32,
+    pub halflife: f32,
+}
+
+impl CameraFollow {
+    /// Following from `at`, with the defaults (a deadzone of 1.5 cells, a halflife of 0.12 s).
+    pub fn new(at: Vec2) -> Self {
+        CameraFollow {
+            target: at,
+            deadzone: 1.5,
+            halflife: 0.12,
+        }
+    }
+
+    /// Keep the subject at `p` within the deadzone of the target.
+    pub fn track(&mut self, p: Vec2) {
+        let d = p - self.target;
+        let len = d.length();
+        if len > self.deadzone {
+            self.target += d * (1.0 - self.deadzone / len);
+        }
+    }
+
+    /// Look at `p` (the view glides there).
+    pub fn look_at(&mut self, p: Vec2) {
+        self.target = p;
+    }
+
+    /// Move the camera's focus `dt` seconds of the way toward the target.
+    pub fn update(&self, cam: &mut Camera, dt: f32) {
+        let k = 1.0 - 0.5f32.powf(dt / self.halflife.max(1e-3));
+        cam.focus += (self.target - cam.focus) * k;
+    }
+}
+
+#[cfg(test)]
+mod follow_tests {
+    use super::*;
+
+    #[test]
+    fn deadzone_and_glide() {
+        let mut f = CameraFollow::new(Vec2::ZERO);
+        f.track(Vec2::new(1.0, 0.0));
+        assert_eq!(f.target, Vec2::ZERO, "inside the deadzone: the view stays");
+        f.track(Vec2::new(3.0, 0.0));
+        assert!(
+            (f.target.x - 1.5).abs() < 1e-5,
+            "dragged to keep it at the edge"
+        );
+        let mut cam = Camera::new();
+        cam.focus = Vec2::ZERO;
+        f.look_at(Vec2::new(10.0, 0.0));
+        f.update(&mut cam, 0.12);
+        assert!(
+            (cam.focus.x - 5.0).abs() < 1e-3,
+            "half the way in one halflife"
+        );
+        f.update(&mut cam, 0.12);
+        assert!((cam.focus.x - 7.5).abs() < 1e-3);
+    }
+}

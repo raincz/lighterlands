@@ -50,6 +50,10 @@ pub struct Camera {
     /// How far the sky background drifts while the view crosses the whole level, in sky
     /// tiles (parallax: the stars are far away, so they move only a little).
     pub sky_drift: f32,
+    /// How far the frame lies between the last two simulation ticks (0–1): party members
+    /// are drawn that far from their previous position to their current one, so their
+    /// steps look smooth. 1 draws the simulation as it is (headless shots).
+    pub tick_alpha: f32,
 }
 
 impl Default for Camera {
@@ -72,6 +76,7 @@ impl Camera {
             highlight: None,
             snap: 1.0,
             sky_drift: 3.0,
+            tick_alpha: 1.0,
         }
     }
     pub fn back(&self) -> Vec3 {
@@ -898,7 +903,8 @@ impl Renderer {
         // the party's own light (the wizard's): the light play uses, at the member
         for m in world.members_here() {
             if let Some(gl) = m.body.glow.filter(|_| m.body.lit && !m.body.hidden) {
-                let (x, z) = (m.body.x as f32 / CELL as f32, m.body.y as f32 / CELL as f32);
+                let (dx, dy) = drawn_at(m, cam.tick_alpha);
+                let (x, z) = (dx as f32 / CELL as f32, dy as f32 / CELL as f32);
                 g.lights[n] = [x, 1.2, z, (gl.intensity as f32 / 8.0).clamp(1.5, 6.0)];
                 n += 1;
             }
@@ -1517,7 +1523,17 @@ fn build_sprites(
     let rails = rail_layout(world, cam);
     // the level's objects, then the party members on it (index usize::MAX: never a door,
     // a rail or the hover target)
-    let members = world.members_here().map(|m| (usize::MAX, &m.body));
+    // members drawn between their last two tick positions (`Camera::tick_alpha`); a jump of
+    // more than a cell (teleport, fall, level change) isn't smoothed
+    let drawn: Vec<ll_sim::Object> = world
+        .members_here()
+        .map(|m| {
+            let mut b = m.body.clone();
+            (b.x, b.y) = drawn_at(m, cam.tick_alpha);
+            b
+        })
+        .collect();
+    let members = drawn.iter().map(|b| (usize::MAX, b));
     for (oi, o) in world.level.objects.iter().enumerate().chain(members) {
         // tint: 0 normal, 1 hidden (debug), 2 hovered (debug)
         let tint = if cam.highlight == Some(oi) {
@@ -2125,4 +2141,18 @@ fn in_cutaway(cam: &Camera, x: f32, y: f32) -> bool {
 /// Sprite flag (`extra.w`): 1 = doors stay in the cutaway (they show their outline frame).
 fn keep_flag(o: &ll_sim::Object) -> f32 {
     if o.beh.door().is_some() { 1.0 } else { 0.0 }
+}
+
+/// Where member `m` is drawn at `alpha` (0–1) between its last two tick positions; a jump of
+/// more than a cell (teleport, fall, level change) isn't smoothed.
+pub fn drawn_at(m: &ll_sim::party::Member, alpha: f32) -> (i32, i32) {
+    let (b, (px, py)) = (&m.body, m.prev);
+    if (b.x - px).abs() > CELL || (b.y - py).abs() > CELL {
+        return (b.x, b.y);
+    }
+    let t = alpha.clamp(0.0, 1.0);
+    (
+        px + ((b.x - px) as f32 * t).round() as i32,
+        py + ((b.y - py) as f32 * t).round() as i32,
+    )
 }

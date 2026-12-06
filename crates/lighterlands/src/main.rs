@@ -218,6 +218,8 @@ fn main() -> Result<()> {
     let inventory = args.inventory && app_wizard;
     let mut app = App {
         cam: initial_camera(&world),
+        follow: ll_input::CameraFollow::new(initial_camera(&world).focus),
+        follow_level: world.level.index,
         args,
         world,
         state: None,
@@ -254,6 +256,10 @@ struct App {
     args: Args,
     world: World,
     cam: Camera,
+    /// The view's smooth follow of the wizard.
+    follow: ll_input::CameraFollow,
+    /// The level the follow is on (a level change puts the view there at once).
+    follow_level: usize,
     state: Option<WindowState>,
     controls: CameraControl,
     last: Instant,
@@ -348,9 +354,22 @@ impl App {
             }
         }
         self.follow_held();
-        // the view follows the wizard
-        if let Some(p) = wizard_at(&self.world) {
-            self.cam.focus = p;
+        // the wizard is drawn between its last two tick positions, and the view follows that
+        // drawn position, smoothly every frame (`CameraFollow`); on another level it is
+        // there at once
+        self.cam.tick_alpha = (self.acc * TICK_HZ).clamp(0.0, 1.0);
+        let drawn = self.world.members_here().next().map(|m| {
+            let (x, y) = ll_render::drawn_at(m, self.cam.tick_alpha);
+            Vec2::new(x as f32 / CELL as f32, y as f32 / CELL as f32)
+        });
+        if let Some(p) = drawn {
+            if self.follow_level != self.world.level.index {
+                self.follow_level = self.world.level.index;
+                self.follow.look_at(p);
+                self.cam.focus = p;
+            }
+            self.follow.track(p);
+            self.follow.update(&mut self.cam, dt);
             ll_input::clamp_focus(&mut self.cam, &self.world);
         }
     }
@@ -811,7 +830,9 @@ mod tests {
             .collect();
         assert_eq!(
             shown,
-            ["6.25", "12.5", "18.75", "25", "31.25", "37.5", "43.75", "50"]
+            [
+                "6.25", "12.5", "18.75", "25", "31.25", "37.5", "43.75", "50"
+            ]
         );
     }
 }

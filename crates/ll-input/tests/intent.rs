@@ -80,7 +80,11 @@ fn fountains_and_altars() {
     w.level.objects[sword].charges = full;
     assert_eq!(intent(&w, 0, a, Some(sword)), None, "a perfect sword");
     w.level.objects[sword].charges = full - 10;
-    assert_eq!(intent(&w, 0, a, Some(sword)), Some(Intent::Use(a)), "a worn one");
+    assert_eq!(
+        intent(&w, 0, a, Some(sword)),
+        Some(Intent::Use(a)),
+        "a worn one"
+    );
 }
 
 /// Signs are read and levers pulled, on a retail level: every object's intent agrees with the

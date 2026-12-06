@@ -13,7 +13,7 @@
   - furniture rebuilt in 3D (desks, tables, beds, cabinets) and some cards (chairs, stools) are drawn without their painted shadow, which the engine is to draw itself (see the shadow direction below).
 - **No palettes past the importer.** Baked assets are RGB(A); palette tricks caused transition glitches in the original.
 - **The game and the editor are separate programs** over one engine (see below). Development controls live in the editor; the game runs as it is meant to be played.
-- **The tick rate is ours to choose.** Retail has no real one: Amiga Shadowlands slows with load (≤ 16.7 ticks/s), DOS Shadowlands runs unpaced, Shadoworlds DOS paces to the VGA retrace and Shadoworlds Amiga like Shadowlands (party.md, shadoworlds-mechanics.md). The game runs at one fixed rate, tuned by play-testing; the retail figures are only a starting point.
+- **The tick rate is ours to choose.** Retail has no real one: Amiga Shadowlands slows with load (≤ 16.7 ticks/s), DOS Shadowlands runs unpaced, Shadoworlds DOS paces to the VGA retrace and Shadoworlds Amiga like Shadowlands (party.md, shadoworlds-mechanics.md). The game runs at one fixed rate, tuned by play-testing; the retail figures are only a starting point. Judge it with the picture interpolated between ticks: at the retail walk of 1/8 cell per tick, the user found 12.5 ticks/s slow while the steps showed, and fine once members were drawn smoothly between ticks (2026-12-06).
 
 ## Architecture: a game-agnostic engine fed by per-game importers
 The aim is an engine that could also run Shadoworlds (the sci-fi sequel by the same makers) from its own retail assets.
@@ -72,6 +72,7 @@ Decided 2026-12-05, from the retail analysis (combat.md, movement.md) and the us
   - **pathfinding** for every party order (above);
   - **the view:** a freer zoom and a wider view, so the place to go is on screen and not under the UI; the UI must not cover the places a player wants to click.
   - For the simulation this means: party movement as commands (a step, a path, a target), not raw cursor clicks, so keyboard, mouse and group orders drive the same code.
+- **One cursor, retail's body-part selectors kept** (user, 2026-12-06; the plan for the final player interface, built from retail assets): retail makes the player pick a body part (hand, leg…) for every action, yet nearly every target can be acted on one way only. So, as the wizard's context cursor already does (deviations.md D-C11), a plain click does whatever the target allows. The retail selectors stay, to force an action; while aiming with none selected, the UI highlights the implied body part in a different colour, marking it as implicit. Manual selection remains for the few things a click can't infer: walking the whole party (the right leg rather than the left), throwing (both hands), and the like.
 - **The game's view** (user notes, 2026-12-06; to do in the front end, not yet decided in detail):
   - **zoom between a minimum and a maximum**, not retail's fixed scale. The default: with retail's four portraits in the window's corners, the rectangle they leave free is exactly the size of the original full screen, which means zooming out by roughly 30 %;
   - **edge scrolling:** the pointer is captured, and touching a window edge scrolls the view gradually in that direction (diagonals included);
