@@ -148,7 +148,46 @@ fn wizard_step_size() {
         w.party[0].step = step;
         w.order_walk(0, 9 * CELL + 0x80, CELL + 0x80);
         let n = common::run_until(&mut w, 300, |w| w.party[0].target.is_none()).unwrap();
-        assert_eq!((w.party[0].body.x, w.party[0].body.y), (9 * CELL + 0x80, CELL + 0x80));
+        assert_eq!(
+            (w.party[0].body.x, w.party[0].body.y),
+            (9 * CELL + 0x80, CELL + 0x80)
+        );
         assert_eq!(n, ticks, "step {step:#x}");
+    }
+}
+
+/// A held direction (keyboard walking) walks straight that way at any step size: no
+/// lattice, no target (the old one-cell-ahead target, snapped to the 1/8-cell lattice,
+/// skewed off-lattice walkers into the neighbouring direction). Each step moves `step` on
+/// every axis the direction points along.
+#[test]
+fn held_direction_walks_straight_at_any_step() {
+    let map = "
+        ##########
+        #........#
+        #........#
+        #........#
+        #........#
+        #........#
+        ##########";
+    for step in [0x20, 0x52, 0x66] {
+        for dir in 0..8u8 {
+            let Some(mut w) = common::wizard_in(map, 4.5, 3.5) else {
+                return;
+            };
+            w.party[0].step = step;
+            w.party[0].body.facing = dir;
+            w.order_heading(0, Some(dir));
+            let (x0, y0) = (w.party[0].body.x, w.party[0].body.y);
+            w.step();
+            w.step();
+            let (dx, dy) = (w.party[0].body.x - x0, w.party[0].body.y - y0);
+            let (sx, sy) = ll_sim::party::STEP[dir as usize];
+            assert_eq!(
+                (dx, dy),
+                (2 * sx.signum() * step, 2 * sy.signum() * step),
+                "step {step:#x} dir {dir}"
+            );
+        }
     }
 }

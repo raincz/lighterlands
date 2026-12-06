@@ -1,5 +1,5 @@
 //! The per-game rules interface (design.md "Architecture": rules that don't reduce to data plug
-//! in per game). Skeleton: the documented combat formulas, not yet wired into the world.
+//! in per game). The world holds one (`World::rules`) and runs its combat through it.
 
 use super::{Range, Rules};
 use crate::{Game, Rng};
@@ -21,8 +21,10 @@ pub fn rand_range(rng: &Rng, lo: i32, hi: i32) -> i32 {
 
 /// Per-game rule code over a `Rules` value. Values come from `rules()`; methods hold the
 /// formulas' shape.
-pub trait GameRules {
+pub trait GameRules: Send + Sync {
     fn rules(&self) -> &Rules;
+    /// For live changes (the editor).
+    fn rules_mut(&mut self) -> &mut Rules;
 
     /// To-hit chance 1..=99 (balance.md "To-hit"). `condition` is the hand weapon's.
     fn to_hit_chance(&self, attack: i32, defence: i32, condition: Option<i32>) -> i32;
@@ -97,6 +99,9 @@ impl Shadowlands {
 impl GameRules for Shadowlands {
     fn rules(&self) -> &Rules {
         &self.rules
+    }
+    fn rules_mut(&mut self) -> &mut Rules {
+        &mut self.rules
     }
 
     fn to_hit_chance(&self, attack: i32, defence: i32, condition: Option<i32>) -> i32 {

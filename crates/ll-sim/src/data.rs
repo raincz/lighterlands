@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 /// The bake format this build reads (`ll_formats::BAKE_FORMAT`; a test keeps them equal).
-pub const BAKE_FORMAT: u32 = 24;
+pub const BAKE_FORMAT: u32 = 27;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct LevelFile {
@@ -28,6 +28,9 @@ pub struct LevelFile {
     /// the floor's diamond lattice.
     #[serde(default)]
     pub ground: Option<String>,
+    /// Outdoors: the day phase sets every cell's base light (party.md, `light_reset`).
+    #[serde(default)]
+    pub daylight: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -49,10 +52,16 @@ pub struct ObjectFile {
     /// Saved state +0x14 bit 3: not drawn (unless the type is wall-mounted, see `SpriteType::class`).
     #[serde(default)]
     pub no_draw: bool,
+    /// Saved state +0x14 bit 0: carried by a creature or inside a container.
+    #[serde(default)]
+    pub carried: bool,
     pub weight: u8,
     pub id: u16,
     pub outputs: Vec<usize>,
     pub params: serde_json::Value,
+    /// A light emitter's record light (`crate::light::Glow`), shining while `lit`.
+    #[serde(default)]
+    pub glow: Option<crate::light::Glow>,
     pub raw: String,
 }
 

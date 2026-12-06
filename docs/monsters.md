@@ -120,7 +120,7 @@ if script == 3 (dying):
     run the script; when it raises event bit 2: type = $FFFF (record freed),
     relight if +0x15 bit 6, drop the carried item (api_8a)
     return "handled"
-if HP == 0: state 4, script 3, +0x10 = 1 (death animation every 2nd game tick), death sound
+if HP == 0: state 4, script 3, +0x10 = 1 and +0x11 = 0 (one word write, $154F8: death animation every 2nd game tick), death sound
 ```
 - **A freed record keeps its fields.** Death writes only type `$FFFF` and keeps `+0x26` (the object id, `$154CA`) and the rest of the record, script 3 included.
 - **Pit deaths.** A pit sets HP to 0, so a pit-fallen creature starts dying on its first tick at the destination and drops its carried item there. Confirmed in the emulator (`tools/retail_cases/R3_magic_1.py`): state 4 at t455, freed at t474, key at the destination. For a cross-level pit that first tick falls in the muted settle ticks after the party arrives, so the death sound is lost [inferred].
@@ -230,7 +230,7 @@ step: moved -> run the walk script
   - Confirmed in the emulator (retail-checks M5, `tools/retail_cases/M5.py`): a monster7 that lost sight when the party turned off a corridor walked straight on, past the opening the party had taken, for exactly 127 steps. It then looked and wandered, and found the party again only by a later scan.
 - **Stops:** when it sees the target again (back to state 5), when it is blocked, when the target becomes invalid, or when time runs out.
 - **On stopping:** state 3, `+0x28 = aggr/2 + 1`, scan counter reset. A block by a party member retargets.
-- **Speed-up** (`$15554`). On entry, if aggr ≥ 8, the module has `+0x36` bit 4 and `+0x10 ≠ 0`: `+0x10 −= 1` (it thinks faster) and `+0x07` bit 4 is set. A normal exit undoes it.
+- **Speed-up** (`$15554`). On entry, if aggr ≥ 8, the module has `+0x36` bit 4 and `+0x10 ≠ 0`: `+0x10 −= 1` (it thinks faster), the countdown `+0x11` takes the new period (`$15578`), and `+0x07` bit 4 is set. A normal exit undoes it.
   - Any monster meeting the three conditions gets it (in the emulator a monster7 and a monster1 given `+0x10 = 1` did, retail-checks M5). In the retail records only the 9 tanubis records meet all three (1 → 0): every other record with aggression ≥ 8 has `+0x10 = 0` or is a tmummy.
   - **Leak:** if pursuit is left through a party bump instead, the speed-up stays until the next normal exit.
 

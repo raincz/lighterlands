@@ -228,7 +228,12 @@ fn compose_menu(
     selected: Option<usize>,
     rule_after: Option<usize>,
 ) -> (u32, u32, Vec<u8>) {
-    let cols = lines.iter().map(|l| l.chars().count()).max().unwrap_or(1).max(1);
+    let cols = lines
+        .iter()
+        .map(|l| l.chars().count())
+        .max()
+        .unwrap_or(1)
+        .max(1);
     // pad to equal length: draw_text centres each line, so equal lines align left
     let padded: Vec<String> = lines.iter().map(|l| format!("{l:<cols$}")).collect();
     let (w, h, mut px) = compose_plaque(None, &padded);
@@ -257,9 +262,13 @@ fn compose_menu(
         }
         if let Some(f) = font {
             let ink = if sel { PLAQUE_LIGHT } else { PLAQUE_INK };
-            draw_text(f, std::slice::from_ref(line), (BX + MX, y0), tw, &mut |x, y| {
-                put(x, y, ink)
-            });
+            draw_text(
+                f,
+                std::slice::from_ref(line),
+                (BX + MX, y0),
+                tw,
+                &mut |x, y| put(x, y, ink),
+            );
         }
     }
     (w as u32, h, px)
@@ -452,7 +461,10 @@ impl Overlay {
         let s = (zoom / 2.0).round().min(fit).max(1.0);
         let (dw, dh) = (pw as f32 * s, ph as f32 * s);
         let (x, y) = match self.anchor {
-            Anchor::Center => (((w as f32 - dw) / 2.0).floor(), ((h as f32 - dh) / 2.0).floor()),
+            Anchor::Center => (
+                ((w as f32 - dw) / 2.0).floor(),
+                ((h as f32 - dh) / 2.0).floor(),
+            ),
             Anchor::TopRight => ((w as f32 - dw - 8.0).max(0.0), 8.0),
         };
         Some((x, y, s))

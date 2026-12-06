@@ -106,6 +106,10 @@ pub fn load(s: &Sources) -> Result<Pieces> {
         beyond: beyond_tile(s, &mut provenance).map_or(Beyond::None, Beyond::Program),
         behaviour: super::behaviour,
         start_level: 0,
+        // `light_reset` `$B70E`: palette index `$3381C` == 1 (levels 1, 7, 13; party.md)
+        daylight: |_, palette| palette == 1,
+        // `monster_ranged_1`/`_3` `$155C2`/`$1569C` spawn type `$11`, `tfireb` (monsters.md)
+        fireball: Some(0x11),
         provenance,
     })
 }

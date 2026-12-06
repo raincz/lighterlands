@@ -5,8 +5,8 @@ use crate::assets::{self, LevelImages, Variant, WALL_H, WALL_W};
 use anyhow::{Context, Result};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
-use ll_sim::data::GameData;
 use ll_sim::behaviour::Motion;
+use ll_sim::data::GameData;
 use ll_sim::{CELL, Mount, World};
 use std::path::{Path, PathBuf};
 use wgpu::util::DeviceExt;
@@ -895,9 +895,19 @@ impl Renderer {
         ];
         g.params = [1.0 / S, 1.0 / (S * PITCH.cos()), 0.05, time];
         let mut n = 0;
-        // debug light that follows the focus, so the lit view is explorable
-        g.lights[n] = [cam.focus.x, 1.2, cam.focus.y, 3.5];
-        n += 1;
+        // the party's own light (the wizard's): the light play uses, at the member
+        for m in world.members_here() {
+            if let Some(gl) = m.body.glow.filter(|_| m.body.lit && !m.body.hidden) {
+                let (x, z) = (m.body.x as f32 / CELL as f32, m.body.y as f32 / CELL as f32);
+                g.lights[n] = [x, 1.2, z, (gl.intensity as f32 / 8.0).clamp(1.5, 6.0)];
+                n += 1;
+            }
+        }
+        // without a party, a debug light follows the focus, so the lit view is explorable
+        if world.party.is_empty() {
+            g.lights[n] = [cam.focus.x, 1.2, cam.focus.y, 3.5];
+            n += 1;
+        }
         for o in &world.level.objects {
             if n >= MAX_LIGHTS {
                 break;
@@ -1351,7 +1361,7 @@ fn rail_layout(world: &World, cam: &Camera) -> std::collections::HashMap<usize, 
     // pieces: (object, runs in world, post in world)
     let mut pieces: Vec<RailRaw> = Vec::new();
     for (oi, o) in world.level.objects.iter().enumerate() {
-        if o.mount != Mount::Rail || (o.hidden && !cam.show_hidden) {
+        if o.mount != Mount::Rail || o.gone || (o.hidden && !cam.show_hidden) {
             continue;
         }
         let Some(Some(st)) = world.data.sprites.get(&o.type_name) else {
@@ -1516,10 +1526,10 @@ fn build_sprites(
             o.hidden as u32 as f32
         };
         // Objects the original doesn't draw (state bit 3, see `Object::invisible`): destroyable
-        // walls and exits (editor markers), teleporters until shown, invisible pressure plates.
-        // With "show hidden" they show tinted.
-        let invisible = o.invisible;
-        if (o.hidden || invisible) && !cam.show_hidden {
+        // walls and exits (editor markers), teleporters until shown, invisible pressure plates;
+        // nor carried items (state bit 0). With "show hidden" they show tinted.
+        let invisible = o.invisible || o.carried;
+        if o.gone || ((o.hidden || invisible) && !cam.show_hidden) {
             continue;
         }
         // with "show hidden", also tint wall bricks: secret switches drawn to blend into the wall

@@ -30,9 +30,12 @@ impl AnimState {
         }
     }
 
-    /// Run commands until the next frame byte. Guarded against runaway scripts.
+    /// Run commands until the next frame byte (`$11278`), with the event bits cleared first.
+    /// Retail scripts have no terminator and run on into the next script's bytes; ours wrap
+    /// to their start at the next script's offset (D-M6). Guarded against runaway scripts.
     pub fn step(&mut self, s: &Scripts, rng: &mut Rng) -> StepOut {
         let mut out = StepOut::default();
+        self.events = 0;
         if self.wait > 0 {
             self.wait -= 1;
             return out;
@@ -44,7 +47,17 @@ impl AnimState {
             return out;
         }
         let at = |p: usize| s.code.get(p).copied();
+        let end = s
+            .offsets
+            .iter()
+            .copied()
+            .filter(|&o| o > base)
+            .min()
+            .map_or(s.code.len(), |o| o as usize);
         for _ in 0..32 {
+            if base as usize + self.pos as usize >= end {
+                self.pos = 0;
+            }
             let p = base as usize + self.pos as usize;
             let Some(b) = at(p) else { return out };
             if b < 0x80 {

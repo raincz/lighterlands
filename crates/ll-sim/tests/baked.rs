@@ -1,7 +1,7 @@
 //! Runs the simulation over the Shadowlands bake, made from `gamedata/` first if needed
 //! (skipped when there's no Shadowlands data).
 
-use ll_sim::{Archetype, CELL, World, data::GameData};
+use ll_sim::{Archetype, CELL, World, collision, data::GameData};
 use std::sync::Arc;
 
 mod common;
@@ -22,23 +22,20 @@ fn monsters_roam_within_walls() {
             let before: Vec<(i32, i32)> = w.level.objects.iter().map(|o| (o.x, o.y)).collect();
             w.step();
             for (i, o) in w.level.objects.iter().enumerate() {
-                if o.monster.is_some() && (o.x, o.y) != before[i] {
+                // a walk step (not a teleporter or a pit) always ends clear of walls
+                // (`$9B98`)
+                let (dx, dy) = (o.x - before[i].0, o.y - before[i].1);
+                if o.monster.is_some()
+                    && !o.gone
+                    && (dx, dy) != (0, 0)
+                    && dx.abs() <= 16
+                    && dy.abs() <= 16
+                {
+                    let (hx, hy) = collision::half_extents(o);
                     assert!(
-                        w.level.passable(before[i].0, before[i].1, o.x, o.y),
-                        "level {level} obj {i} crossed a wall"
+                        collision::wall_free(&w.level, o.x, o.y, hx, hy),
+                        "level {level} obj {i} walked into a wall"
                     );
-                    // a footprint that was clear of walls stays clear
-                    let (ex, ey) = if o.facing & 2 != 0 {
-                        (o.extent.1, o.extent.0)
-                    } else {
-                        o.extent
-                    };
-                    if w.level.box_free(before[i].0, before[i].1, ex, ey) {
-                        assert!(
-                            w.level.box_free(o.x, o.y, ex, ey),
-                            "level {level} obj {i} walked into a wall"
-                        );
-                    }
                 }
             }
         }
@@ -276,9 +273,20 @@ fn destroyable_walls_open() {
     eprintln!("{n} destroyable walls");
 }
 
-/// Level 4's plate puzzle in debug terms: toggling its three floor switches on satisfies the
-/// ALL gate, which pulses the lever; the lever shows the three teleporters on the plates for
-/// 24 ticks and reveals a key 8 ticks later. Level 4's secret passage opens from one brick.
+/// Something of `weight` put on plate `plate` (position units), and the plate woken as a
+/// mover's touch would (an object put down doesn't wake it: movement.md, Floor switch).
+fn weigh_down(w: &mut World, plate: usize, weight: u8) -> usize {
+    let (x, y) = (w.level.objects[plate].x, w.level.objects[plate].y);
+    let i = w.place("tsword", x, y, serde_json::Value::Null);
+    w.level.objects[i].weight = weight;
+    w.level.objects[plate].touched = true;
+    i
+}
+
+/// Level 4's plate puzzle (logic.md, Level 4): a person's weight on each of its three plates
+/// satisfies the ALL gate, which pulses the lever; the lever shows the three teleporters on
+/// the plates for 24 ticks, which send whatever stands there away, and reveals a key 8 ticks
+/// later. Level 4's secret passage opens from one brick.
 #[test]
 fn level4_plate_puzzle_and_secret_passage() {
     let Some(d) = data() else { return };
@@ -289,16 +297,17 @@ fn level4_plate_puzzle_and_secret_passage() {
         .iter()
         .map(|&id| find(&w, id))
         .collect();
+    let mut weights = Vec::new();
     for id in [10293, 10294] {
         let i = find(&w, id);
-        assert!(w.debug_use(i));
+        weights.push(weigh_down(&mut w, i, 90));
     }
     for _ in 0..40 {
         w.step();
     }
     assert!(!w.level.objects[lever].on, "two plates are not enough");
     let i = find(&w, 10295);
-    assert!(w.debug_use(i));
+    weights.push(weigh_down(&mut w, i, 90));
     let mut shown = false;
     for _ in 0..20 {
         w.step();
@@ -317,6 +326,24 @@ fn level4_plate_puzzle_and_secret_passage() {
         teles.iter().all(|&t| w.level.objects[t].hidden),
         "the teleporters vanish again"
     );
+    // each teleporter sent what stood on its plate to its destination, the tick after it
+    // caught it
+    let dests: Vec<(i32, i32)> = teles
+        .iter()
+        .map(|&t| {
+            w.level.objects[t]
+                .destination()
+                .map(|(_, x, y)| (x, y))
+                .unwrap()
+        })
+        .collect();
+    for &o in &weights {
+        let o = &w.level.objects[o];
+        assert!(
+            dests.contains(&(o.x, o.y)),
+            "what stood on a plate was sent away"
+        );
+    }
 
     // the secret passage at (39.5, 6): one wall brick
     let brick = find(&w, 10406);
@@ -332,8 +359,8 @@ fn level4_plate_puzzle_and_secret_passage() {
 }
 
 /// Level 1's developer shortcut: an invisible pressure plate (saved state bit 3) that needs
-/// exactly one food ration. Turned on, it shows a teleporter to level 11 and a chest; "show"
-/// clears their don't-draw bit, so both become visible.
+/// exactly one food ration (weight 2). Pressed, it shows a teleporter to level 11 and a chest;
+/// "show" clears their don't-draw bit, so both become visible.
 #[test]
 fn level1_invisible_plate_shows_teleporter_and_chest() {
     let Some(d) = data() else { return };
@@ -342,7 +369,7 @@ fn level1_invisible_plate_shows_teleporter_and_chest() {
     let (plate, tele, chest) = (find(&w, 10933), find(&w, 10269), find(&w, 12491));
     assert!(w.level.objects[plate].invisible, "the plate is not drawn");
     assert!(w.level.objects[tele].hidden && w.level.objects[chest].hidden);
-    assert!(w.debug_use(plate));
+    weigh_down(&mut w, plate, 2);
     for _ in 0..40 {
         w.step();
     }

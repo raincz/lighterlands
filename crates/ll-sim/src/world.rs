@@ -1,10 +1,12 @@
 //! World state and the main tick.
 
 use crate::anim::AnimState;
-use crate::behaviour::{Behaviour, Motion};
+use crate::behaviour::{Behaviour, Motion, Touch};
+use crate::collision;
 use crate::data::{GameData, ObjectFile, Scripts};
 use crate::logic::{Event, Gate};
 use crate::monster::MonsterAi;
+use crate::rules::{GameRules, game_rules};
 use crate::{Archetype, CELL, Mount, Rng};
 use std::sync::Arc;
 
@@ -69,6 +71,29 @@ pub struct Object {
     pub invisible: bool,
     /// Footprint half-extents (x, y) when facing north/south; swapped for east/west.
     pub extent: (i32, i32),
+    /// No longer on this level: dead and freed, or moved to another level, whose object list
+    /// holds it now. Kept in place (hidden) so gate object indices stay valid; skipped by
+    /// everything, gate actions included (D-G1).
+    pub gone: bool,
+    /// Teleport transit (`+0x09`): ticks left; it counts down instead of the object's tick
+    /// (`transit_countdown` `$FD3E`).
+    pub transit: u8,
+    /// Caught by a teleporter (`+0x14` bit 2): its next overlap sends it.
+    pub tele_mark: bool,
+    /// Its tick is skipped (`+0x14` bit 7): caught by a teleporter, until its transit ends.
+    pub frozen: bool,
+    /// Pits and plates: scans left after a touch (`+0x28`).
+    pub rescan: u8,
+    /// A gate hide waits for its next tick (`+0x07` bit 0; `defers_hide`).
+    pub hide_pending: bool,
+    /// A light emitter's record light, shining while `lit` (`crate::light`).
+    pub glow: Option<crate::light::Glow>,
+    /// Carried by a creature or inside a container (`+0x14` bit 0): not drawn, and pits and
+    /// teleporters pass it by (it goes with its carrier); plates still weigh it
+    /// (movement.md, Floor switch).
+    pub carried: bool,
+    /// A missile in flight or bursting (`crate::combat`).
+    pub flight: Option<crate::combat::Flight>,
 }
 
 impl Object {
@@ -85,9 +110,7 @@ impl Object {
                 (x.div_euclid(CELL), (y + 32).div_euclid(CELL), false)
             }
         });
-        let monster = beh
-            .monster
-            .then(|| MonsterAi::from_params(&o.params, o.facing));
+        let monster = beh.monster.then(|| MonsterAi::from_params(&o.params));
         Object {
             arch: o.archetype,
             beh,
@@ -115,6 +138,50 @@ impl Object {
             door_closed: o.frame & 3,
             invisible: o.no_draw,
             extent: (0, 0),
+            glow: o.glow,
+            carried: o.carried,
+            ..Object::blank()
+        }
+    }
+
+    /// An object with nothing set: the base the constructors fill in.
+    pub fn blank() -> Object {
+        Object {
+            arch: Archetype::Prop,
+            beh: Behaviour::default(),
+            mount: Mount::Upright,
+            retail_kind: 0,
+            type_name: String::new(),
+            id: 0,
+            hidden: false,
+            x: 0,
+            y: 0,
+            frame: 0,
+            facing: 0,
+            on: false,
+            lit: false,
+            weight: 0,
+            outputs: Vec::new(),
+            params: serde_json::Value::Null,
+            anim: AnimState::default(),
+            monster: None,
+            door_edge: None,
+            change_requested: false,
+            touched: false,
+            signalled: false,
+            door_step: 0,
+            door_closed: 0,
+            invisible: false,
+            extent: (0, 0),
+            gone: false,
+            transit: 0,
+            tele_mark: false,
+            frozen: false,
+            rescan: 0,
+            hide_pending: false,
+            glow: None,
+            carried: false,
+            flight: None,
         }
     }
 
@@ -145,6 +212,10 @@ pub struct Level {
     pub events: Vec<Event>,
     /// Bumped whenever a wall is removed (destroyable walls), so renderers rebuild.
     pub walls_version: u32,
+    /// Outdoors: the day phase sets the base light.
+    pub daylight: bool,
+    /// Cell light, 0 dark, 1 dim, 2 bright, row-major (`crate::light`).
+    pub light: Vec<u8>,
 }
 
 impl Level {
@@ -162,6 +233,30 @@ impl Level {
             gates: Vec::new(),
             events: Vec::new(),
             walls_version: 0,
+            daylight: false,
+            light: Vec::new(),
+        }
+    }
+
+    /// What the INIT handlers do at every level entry, a re-entry included (movement.md,
+    /// Pits, teleporters, floor switches; `level_enter` `$17F9A` → `objects_init_level`
+    /// `$3766`): pits, plates and teleporters wake (`+0x07` bit 7), hidden ones included,
+    /// so they scan on their first tick once shown.
+    pub fn init(&mut self) {
+        for o in &mut self.objects {
+            if o.beh.touch.is_some() && !o.gone {
+                o.touched = true;
+            }
+        }
+        self.relight();
+    }
+
+    /// `triggers_arm_all` (`$FB28`): every shown trigger wakes, after a gate show or hide.
+    fn arm_triggers(&mut self) {
+        for o in &mut self.objects {
+            if o.beh.trigger && !o.hidden && !o.gone {
+                o.touched = true;
+            }
         }
     }
 
@@ -172,64 +267,6 @@ impl Level {
     fn tile_mut(&mut self, x: i32, y: i32) -> Option<&mut Tile> {
         (x >= 0 && y >= 0 && x < self.width && y < self.height)
             .then(|| &mut self.tiles[(y * self.width + x) as usize])
-    }
-
-    /// Can something move in a straight line from (x0,y0) to (x1,y1) (one step, < 1 cell)?
-    pub fn passable(&self, x0: i32, y0: i32, x1: i32, y1: i32) -> bool {
-        let (c0x, c0y) = (x0.div_euclid(CELL), y0.div_euclid(CELL));
-        let (c1x, c1y) = (x1.div_euclid(CELL), y1.div_euclid(CELL));
-        if self.tile(c1x, c1y).is_none() {
-            return false;
-        }
-        let xcross = |cx0: i32, cx1: i32, row: i32| -> bool {
-            if cx1 > cx0 {
-                !self.tile(cx1, row).is_none_or(|t| t.block_west)
-            } else {
-                !self.tile(cx0, row).is_none_or(|t| t.block_west)
-            }
-        };
-        let ycross = |cy0: i32, cy1: i32, col: i32| -> bool {
-            if cy1 > cy0 {
-                !self.tile(col, cy1).is_none_or(|t| t.block_north)
-            } else {
-                !self.tile(col, cy0).is_none_or(|t| t.block_north)
-            }
-        };
-        match (c0x != c1x, c0y != c1y) {
-            (false, false) => true,
-            (true, false) => xcross(c0x, c1x, c0y),
-            (false, true) => ycross(c0y, c1y, c0x),
-            // diagonal across a corner: both orderings must be possible
-            (true, true) => {
-                (xcross(c0x, c1x, c0y) && ycross(c0y, c1y, c1x))
-                    && (ycross(c0y, c1y, c0x) && xcross(c0x, c1x, c1y))
-            }
-        }
-    }
-
-    /// Is a footprint box (centre x, y; half-extents ex, ey) inside the map and free of blocked
-    /// edges? Walls are thin: only edges strictly inside the box count.
-    pub fn box_free(&self, x: i32, y: i32, ex: i32, ey: i32) -> bool {
-        let (x0, x1) = (
-            (x - ex).div_euclid(CELL),
-            (x + ex - 1).max(x - ex).div_euclid(CELL),
-        );
-        let (y0, y1) = (
-            (y - ey).div_euclid(CELL),
-            (y + ey - 1).max(y - ey).div_euclid(CELL),
-        );
-        if x0 < 0 || y0 < 0 || x1 >= self.width || y1 >= self.height {
-            return false;
-        }
-        for cy in y0..=y1 {
-            for cx in x0..=x1 {
-                let t = self.tile(cx, cy).unwrap();
-                if (cx > x0 && t.block_west) || (cy > y0 && t.block_north) {
-                    return false;
-                }
-            }
-        }
-        true
     }
 
     fn set_door(&mut self, i: usize, open: bool) {
@@ -261,31 +298,70 @@ pub struct World {
     pub party: Vec<crate::party::Member>,
     pub tick: u64,
     pub rng: Rng,
+    /// The game's rules (`rules/<game>.toml`) and the per-game formulas over them.
+    pub rules: Box<dyn GameRules>,
 }
 
 impl World {
     pub fn new(data: Arc<GameData>, level: usize) -> Self {
         let lvl = Self::build_level(&data, level);
-        World {
-            data,
-            level: lvl,
-            stored: Default::default(),
-            party: Vec::new(),
-            tick: 0,
-            rng: Rng(0x2b41_1d87),
-        }
+        Self::with_level(data, lvl)
     }
 
     /// A world on a level built elsewhere (synthetic test levels).
     pub fn with_level(data: Arc<GameData>, level: Level) -> Self {
-        World {
+        let rules = game_rules(data.game);
+        let mut w = World {
             data,
             level,
             stored: Default::default(),
             party: Vec::new(),
             tick: 0,
             rng: Rng(0x2b41_1d87),
+            rules,
+        };
+        w.level.init();
+        w
+    }
+
+    /// Put a new object of type `type_name` at (x, y) on the current level, after the
+    /// level's own objects (so gate indices stay valid); its index. `params` as in the bake's
+    /// `objects/NN.json` (a monster's `hp`, `home`, `range`, `avoid_pits`, `carries`…;
+    /// `carried` for an item a creature carries). For wizard mode
+    /// and tests.
+    pub fn place(&mut self, type_name: &str, x: i32, y: i32, params: serde_json::Value) -> usize {
+        let def = self.data.types.get(type_name);
+        let beh = def.map(|t| t.behaviour).unwrap_or_default();
+        let arch = def
+            .and_then(|t| serde_json::from_value(serde_json::json!(t.archetype)).ok())
+            .unwrap_or(Archetype::Prop);
+        // a light emitter's record light (and its lit bit) from `params.glow`
+        let glow = params
+            .get("glow")
+            .and_then(|g| serde_json::from_value(g.clone()).ok());
+        let mut o = Object {
+            arch,
+            beh,
+            type_name: type_name.into(),
+            x,
+            y,
+            lit: glow.is_some(),
+            glow,
+            carried: params.get("carried").and_then(|v| v.as_bool()) == Some(true),
+            monster: beh.monster.then(|| MonsterAi::from_params(&params)),
+            params,
+            ..Object::blank()
+        };
+        if let Some(Some(st)) = self.data.sprites.get(type_name)
+            && let Some([ex, ey]) = st.extent
+        {
+            o.extent = (ex as i32, ey as i32);
         }
+        // its INIT, as at level entry
+        o.touched = beh.touch.is_some();
+        self.level.objects.push(o);
+        self.level.relight();
+        self.level.objects.len() - 1
     }
 
     fn build_level(data: &GameData, index: usize) -> Level {
@@ -346,6 +422,8 @@ impl World {
             gates,
             events: Vec::new(),
             walls_version: 0,
+            daylight: lf.daylight,
+            light: Vec::new(),
         };
         for i in 0..level.objects.len() {
             if let Some(m) = level.objects[i].beh.door() {
@@ -376,6 +454,7 @@ impl World {
             .unwrap_or_else(|| Self::build_level(&self.data, index));
         let left = std::mem::replace(&mut self.level, next);
         self.stored.insert(left.index, left);
+        self.level.init();
     }
 
     pub fn scripts(&self, type_name: &str) -> Option<&Scripts> {
@@ -539,9 +618,21 @@ impl World {
     /// Advance one tick.
     pub fn step(&mut self) {
         self.tick += 1;
+        let carried: Vec<_> = self
+            .members_here()
+            .filter(|m| m.body.lit && !m.body.hidden)
+            .filter_map(|m| m.body.glow.map(|g| (m.body.cell(), g)))
+            .collect();
+        self.level.relight_with(carried);
         self.party_tick();
         self.update_objects();
         self.run_logic();
+        // the view follows the leader to the level a teleporter took it to
+        if let Some(l) = self.party.first().map(|m| m.level)
+            && l != self.level.index
+        {
+            self.enter_level(l);
+        }
     }
 
     fn update_objects(&mut self) {
@@ -552,7 +643,17 @@ impl World {
             .map(|o| self.scripts(&o.type_name).cloned())
             .collect();
         for i in 0..self.level.objects.len() {
-            if self.level.objects[i].hidden {
+            // the object loop (`$FA96-$FAB2`): an object in teleport transit counts it down
+            // instead of ticking; one caught by a teleporter doesn't tick
+            let o = &mut self.level.objects[i];
+            if o.hidden || o.gone {
+                continue;
+            }
+            if o.transit != 0 {
+                transit_step(o);
+                continue;
+            }
+            if o.frozen {
                 continue;
             }
             // switches / levers / doors: apply requested state changes
@@ -580,8 +681,29 @@ impl World {
             if self.level.objects[i].door_step != 0 {
                 self.step_door(i);
             }
-            if self.level.objects[i].monster.is_some() {
-                crate::monster::tick(&mut self.level, i, scripts[i].as_ref(), &mut self.rng);
+            match self.level.objects[i].beh.touch {
+                Some(Touch::Drop) => self.pit_tick(i),
+                Some(Touch::Send) => self.teleporter_tick(i),
+                Some(Touch::Weigh) => self.plate_tick(i),
+                None => {}
+            }
+            let o = &self.level.objects[i];
+            if o.hidden || o.gone {
+                continue;
+            }
+            if o.beh.missile {
+                self.missile_tick(i);
+                continue;
+            }
+            if let Some(ai) = self.level.objects[i].monster.as_mut() {
+                // the rate (`$FA96`): the AI runs when the countdown `+0x11` is 0, which then
+                // reloads from the period `+0x10`
+                if ai.countdown != 0 {
+                    ai.countdown -= 1;
+                    continue;
+                }
+                ai.countdown = ai.period;
+                self.monster_tick(i, scripts[i].as_ref());
             } else if let Some(c) = self.level.objects[i].beh.cycle {
                 // frame loops: torch flames, teleporters, fountains, altar bowls
                 let o = &mut self.level.objects[i];
@@ -655,6 +777,242 @@ impl World {
     }
 }
 
+/// Teleport transit on one level (`ttele+$216`): 22 ticks hidden and frozen.
+const TRANSIT: u8 = 22;
+
+impl World {
+    /// Move object `i` of the current level to (x, y) on `level`. To another level it goes
+    /// with that level (built now if never visited): a copy is appended to that level's
+    /// objects and the original stays in place as `gone`, so neither level's gate indices
+    /// change.
+    /// A creature's carried item goes with it (`api_86`). A missile sent to another level is
+    /// destroyed (movement.md, Teleporter).
+    pub fn send_object(&mut self, i: usize, level: usize, x: i32, y: i32) {
+        if level == self.level.index {
+            let o = &mut self.level.objects[i];
+            o.x = x;
+            o.y = y;
+            self.carry_follow(i);
+            return;
+        }
+        let o = &mut self.level.objects[i];
+        let mut copy = o.clone();
+        o.gone = true;
+        o.hidden = true;
+        if copy.beh.missile {
+            return;
+        }
+        copy.x = x;
+        copy.y = y;
+        let carried = copy.monster.as_ref().and_then(|a| a.carries);
+        let item = carried.and_then(|c| {
+            let it = self.level.objects.get_mut(c).filter(|it| !it.gone)?;
+            let mut item = it.clone();
+            it.gone = true;
+            it.hidden = true;
+            item.x = x;
+            item.y = y;
+            Some(item)
+        });
+        let dest = self
+            .stored
+            .entry(level)
+            .or_insert_with(|| Self::build_level(&self.data, level));
+        if let Some(a) = copy.monster.as_mut() {
+            a.carries = item.is_some().then_some(dest.objects.len() + 1);
+        }
+        dest.objects.push(copy);
+        dest.objects.extend(item);
+    }
+
+    /// A pit's tick (`tpit+$58`): after a touch it scans for 4 ticks, with a 0x60 box against
+    /// each object's own box. A member there starts its fall; anything else is moved to the
+    /// pit's destination, a creature with HP 0 (movement.md, Pit). Skipped: hidden objects,
+    /// objects in transit, falling members, and pit-proof types.
+    fn pit_tick(&mut self, i: usize) {
+        let pit = &mut self.level.objects[i];
+        if std::mem::take(&mut pit.touched) {
+            pit.rescan = 4;
+        } else if pit.rescan == 0 {
+            return;
+        }
+        pit.rescan -= 1;
+        let (at, half) = ((pit.x, pit.y), (0x60, 0x60));
+        let Some(dest) = pit.destination() else {
+            return;
+        };
+        let here = self.level.index;
+        for m in 0..self.party.len() {
+            let mb = &self.party[m];
+            if mb.level == here
+                && !mb.body.hidden
+                && mb.body.transit == 0
+                && mb.fall.is_none()
+                && collision::overlap(
+                    at,
+                    half,
+                    (mb.body.x, mb.body.y),
+                    collision::half_extents(&mb.body),
+                )
+            {
+                self.start_fall(m, at, dest);
+            }
+        }
+        for j in 0..self.level.objects.len() {
+            let o = &mut self.level.objects[j];
+            if j == i || o.hidden || o.gone || o.carried || o.transit != 0 || o.beh.pit_proof {
+                continue;
+            }
+            if !collision::overlap(at, half, (o.x, o.y), collision::half_extents(o)) {
+                continue;
+            }
+            if let Some(ai) = o.monster.as_mut() {
+                ai.hp = 0;
+            }
+            self.send_object(j, dest.0, dest.1, dest.2);
+        }
+    }
+
+    /// A teleporter's tick (`ttele+$88`). After a touch it scans with a 0x40 box against each
+    /// object's own box, staying awake while anything overlaps. A first overlap catches the
+    /// object (marked and frozen); the next one sends it (movement.md, Teleporter). A pending
+    /// gate hide hides it instead and sends only what it had already caught.
+    fn teleporter_tick(&mut self, i: usize) {
+        let t = &mut self.level.objects[i];
+        let hiding = std::mem::take(&mut t.hide_pending);
+        if hiding {
+            t.hidden = true;
+        } else if !std::mem::take(&mut t.touched) {
+            return;
+        }
+        let (at, half) = ((t.x, t.y), (0x40, 0x40));
+        let Some(dest) = t.destination() else {
+            return;
+        };
+        let here = self.level.index;
+        for m in 0..self.party.len() {
+            let mb = &mut self.party[m];
+            let b = &mut mb.body;
+            if mb.level != here
+                || b.hidden
+                || !collision::overlap(at, half, (b.x, b.y), collision::half_extents(b))
+            {
+                continue;
+            }
+            if !hiding {
+                self.level.objects[i].touched = true;
+            }
+            if b.tele_mark {
+                self.teleport_member(m, dest);
+            } else if !hiding {
+                b.tele_mark = true;
+                b.frozen = true;
+            }
+        }
+        for j in 0..self.level.objects.len() {
+            let o = &mut self.level.objects[j];
+            if j == i || o.hidden || o.gone || o.carried || o.beh.teleport_proof {
+                continue;
+            }
+            if !collision::overlap(at, half, (o.x, o.y), collision::half_extents(o)) {
+                continue;
+            }
+            if !hiding {
+                self.level.objects[i].touched = true;
+            }
+            let o = &mut self.level.objects[j];
+            if o.tele_mark {
+                self.teleport_object(j, dest);
+            } else if !hiding {
+                o.tele_mark = true;
+                o.frozen = true;
+            }
+        }
+    }
+
+    /// Send a caught object (`ttele+$210`): on this level it is hidden for the transit at the
+    /// destination; to another level it goes at once. A creature landing outside its
+    /// territory gets an 8×8 one there (`api_3a` `$FC72`).
+    fn teleport_object(&mut self, j: usize, (level, x, y): (usize, i32, i32)) {
+        let o = &mut self.level.objects[j];
+        if let Some(ai) = o.monster.as_mut() {
+            ai.land_at(x, y);
+        }
+        if level == self.level.index {
+            o.invisible = true;
+            o.transit = TRANSIT;
+            o.x = x;
+            o.y = y;
+            self.carry_follow(j);
+        } else {
+            o.transit = 0;
+            o.frozen = false;
+            o.invisible = false;
+            o.tele_mark = false;
+            self.send_object(j, level, x, y);
+        }
+    }
+
+    /// Send a caught member: to its landing spot in the destination cell (`ttele+$24C`), its
+    /// walk cancelled; on this level after the transit, to another level at once (the view
+    /// follows at the end of the tick).
+    fn teleport_member(&mut self, m: usize, (level, x, y): (usize, i32, i32)) {
+        self.place_member(m, level, x, y);
+        let b = &mut self.party[m].body;
+        if level == self.level.index {
+            b.invisible = true;
+            b.transit = TRANSIT;
+        } else {
+            b.transit = 0;
+            b.frozen = false;
+            b.invisible = false;
+            b.tele_mark = false;
+        }
+    }
+
+    /// A weight plate's tick (`tfswitch+$60`). After a touch it weighs for 4 ticks: the
+    /// weight of everything overlapping its 0x40 box (party members ×4), skipping objects in
+    /// transit; it is on while `weight_min <= sum <= weight_max`. Otherwise it keeps its state
+    /// (movement.md, Floor switch; D-O8 open).
+    fn plate_tick(&mut self, i: usize) {
+        let p = &mut self.level.objects[i];
+        if std::mem::take(&mut p.touched) {
+            p.rescan = 4;
+        } else if p.rescan == 0 {
+            return;
+        }
+        p.rescan -= 1;
+        let (at, half) = ((p.x, p.y), (0x40, 0x40));
+        let range = |k: &str| p.params.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
+        let (lo, hi) = (range("weight_min"), range("weight_max"));
+        let here = self.level.index;
+        let on = |o: &Object| {
+            !o.hidden
+                && !o.gone
+                && o.transit == 0
+                && collision::overlap(at, half, (o.x, o.y), collision::half_extents(o))
+        };
+        let members: u64 = self
+            .party
+            .iter()
+            .filter(|m| m.level == here && on(&m.body))
+            .map(|m| m.body.weight as u64 * 4)
+            .sum();
+        let objects: u64 = self
+            .level
+            .objects
+            .iter()
+            .enumerate()
+            .filter(|&(j, o)| j != i && on(o))
+            .map(|(_, o)| o.weight as u64)
+            .sum();
+        let sum = members + objects;
+        let p = &mut self.level.objects[i];
+        p.on = (lo..=hi).contains(&sum);
+        p.frame = (p.frame & !1) | p.on as u16;
+    }
+}
+
 /// Sliding doors move along their edge as they open: the tick routine sets the low bytes of
 /// the position (sub-cell x, y) from a table per direction (record +0x08) and frame & 3:
 /// the motion's `path`.
@@ -670,9 +1028,25 @@ fn apply_action(lvl: &mut Level, target: usize, action: u16) {
     let Some(o) = lvl.objects.get_mut(target) else {
         return;
     };
+    if o.gone {
+        return; // a freed or moved record (D-G1)
+    }
     match action & 0xf {
         0 | 1 => o.change_requested = true,
-        2 => o.hidden = true,
+        2 => {
+            // `evt_hide` `$2C52`: wakes every trigger first; a teleporter stays shown one more
+            // tick (`defers_hide`)
+            if o.hidden {
+                return;
+            }
+            lvl.arm_triggers();
+            let o = &mut lvl.objects[target];
+            if o.beh.defers_hide {
+                o.hide_pending = true;
+            } else {
+                o.hidden = true;
+            }
+        }
         3 => {
             // "show" also clears the don't-draw bit, except for exits ($2C84)
             if !o.beh.show_keeps_undrawn {
@@ -680,10 +1054,13 @@ fn apply_action(lvl: &mut Level, target: usize, action: u16) {
             }
             if o.hidden {
                 o.hidden = false;
+                // a pending hide is cancelled only by a show of the hidden object
+                o.hide_pending = false;
                 if o.door_edge.is_some() {
                     let open = o.on;
                     lvl.set_door(target, open);
                 }
+                lvl.arm_triggers();
             }
         }
         4 | 6 => {
@@ -696,6 +1073,19 @@ fn apply_action(lvl: &mut Level, target: usize, action: u16) {
                 o.change_requested = true;
             }
         }
+    }
+}
+
+/// One tick of teleport transit (`transit_countdown` `$FD3E`): at 2 the object shows again and
+/// ticks; at 0 its teleporter mark clears.
+pub(crate) fn transit_step(o: &mut Object) {
+    if o.transit == 2 {
+        o.frozen = false;
+        o.invisible = false;
+    }
+    o.transit = o.transit.saturating_sub(1);
+    if o.transit == 0 {
+        o.tele_mark = false;
     }
 }
 
@@ -740,10 +1130,19 @@ impl World {
         if o.lit {
             state.push("LIT".into());
         }
+        if o.carried {
+            state.push("CARRIED".into());
+        }
         state.push(format!("FRAME {} FACING {}", o.frame, o.facing));
         out.push(state.join(" "));
         if let Some(m) = &o.monster {
-            out.push(format!("HP {} STATE {} SPEED {}", m.hp, m.state, m.speed));
+            out.push(format!(
+                "HP {} STATE {} COUNT {} PERIOD {}",
+                m.hp, m.state, m.counter, m.period
+            ));
+            if let Some(t) = m.target {
+                out.push(format!("TARGET {t} SCAN IN {}", m.scan));
+            }
         }
         if let Some((l, x, y)) = o.destination() {
             out.push(format!(
@@ -759,7 +1158,7 @@ impl World {
                 "dest_x",
                 "dest_y",
                 "hp",
-                "speed",
+                "period",
                 "home",
                 "range",
             ];

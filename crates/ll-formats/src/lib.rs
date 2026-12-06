@@ -53,8 +53,13 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// 20 = levels' `floor` -1 for no floor (outside cells, sky), `sky` backgrounds; 21 = the beyond
 /// tile: levels' `ground` (Shadowlands), the sky (Shadoworlds); 22 = bake.json `start_level`;
 /// 23 = `types.json` (behaviour components per type), frames' `lies_flat`; 24 = `solid`,
-/// `trigger`, `creature` components.
-pub const BAKE_FORMAT: u32 = 24;
+/// `trigger`, `creature` components; 25 = `touch`, `pit_proof`, `teleport_proof`,
+/// `defers_hide` components, monsters' `avoid_pits`/`avoid_teleporters`/`avoid_plates`;
+/// 26 = monster AI fields (`period`, `countdown`, `counter`, `scan`, `sight`, light and
+/// ranged flags; `speed` renamed `scan_nibble`), objects' `glow`, levels' `daylight`,
+/// `sentient` and `pursuit_speedup` components; 27 = objects' `carried`, monsters'
+/// `damage_class`, the `attacks` and `missile` components and types' `fires`.
+pub const BAKE_FORMAT: u32 = 27;
 
 pub(crate) fn be32(d: &[u8], off: usize) -> Result<u32> {
     d.get(off..off + 4)

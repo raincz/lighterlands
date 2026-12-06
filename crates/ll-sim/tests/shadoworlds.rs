@@ -34,10 +34,18 @@ fn monsters_roam_within_walls() {
             let before: Vec<(i32, i32)> = w.level.objects.iter().map(|o| (o.x, o.y)).collect();
             w.step();
             for (i, o) in w.level.objects.iter().enumerate() {
-                if o.monster.is_some() && (o.x, o.y) != before[i] {
+                // a walk step (not a teleporter or a pit) always ends clear of walls
+                let (dx, dy) = (o.x - before[i].0, o.y - before[i].1);
+                if o.monster.is_some()
+                    && !o.gone
+                    && (dx, dy) != (0, 0)
+                    && dx.abs() <= 16
+                    && dy.abs() <= 16
+                {
+                    let (hx, hy) = ll_sim::collision::half_extents(o);
                     assert!(
-                        w.level.passable(before[i].0, before[i].1, o.x, o.y),
-                        "level {} obj {i} ({}) crossed a wall",
+                        ll_sim::collision::wall_free(&w.level, o.x, o.y, hx, hy),
+                        "level {} obj {i} ({}) walked into a wall",
                         level + 1,
                         o.type_name
                     );

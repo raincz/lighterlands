@@ -8,7 +8,9 @@
 pub mod anim;
 pub mod behaviour;
 pub mod collision;
+pub mod combat;
 pub mod data;
+pub mod light;
 pub mod logic;
 pub mod monster;
 pub mod party;

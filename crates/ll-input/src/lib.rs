@@ -41,8 +41,8 @@ pub fn pick_where(
     let px_per_unit = S * PITCH.cos();
     let mut best: Option<(usize, f32)> = None;
     for (i, o) in world.level.objects.iter().enumerate() {
-        let shown = !(o.hidden || o.invisible) || cam.show_hidden;
-        if !shown || !keep(i, o) {
+        let shown = !(o.hidden || o.invisible || o.carried) || cam.show_hidden;
+        if !shown || o.gone || !keep(i, o) {
             continue;
         }
         // middle of the sprite, in height above the floor

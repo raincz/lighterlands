@@ -90,6 +90,8 @@ struct LevelJson<'a> {
     north: Vec<i8>,
     /// Local wall slot on the west edge, or -1.
     west: Vec<i8>,
+    /// Outdoors: the day phase sets every cell's base light (party.md, `light_reset`).
+    daylight: bool,
     /// The background where there's no floor: a seamless image to repeat behind the level
     /// (`tiles/sky/…`, `tiles/beyond.pP.png`), or absent for none.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -312,6 +314,7 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
             floor_ids: &l.floor_ids,
             wall_ids: &l.wall_ids,
             extra: &l.extra,
+            daylight: (pc.daylight)(i, l.extra[0]),
             floor,
             north: m.cells.iter().map(|c| slot(c.north)).collect(),
             west: m.cells.iter().map(|c| slot(c.west)).collect(),
@@ -668,13 +671,60 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
             if class & 0x8000 != 0 {
                 b["solid"] = serde_json::json!(true);
             }
-            (
-                t.name.clone(),
-                serde_json::json!({"archetype": a, "behaviour": b}),
-            )
+            // module +0x27 (movement.md, Data the movement code reads; ttele+$F2, tpit+$C8,
+            // evt_hide $2C78): bit 3 pits pass it by, bit 1 teleporters do, bit 2 a gate hide
+            // is deferred one tick. Wall-mounted types (class bit 11) are skipped by both scans.
+            let flags = t
+                .module
+                .as_ref()
+                .and_then(|m| m.get(0x27).copied())
+                .unwrap_or(0);
+            let wall = class & 0x0800 != 0;
+            // module +0x27 bit 5: a creature (monsters.md, Module fields: party bumps alert
+            // it); +0x36 bit 4: the pursuit speed-up (`$15554`)
+            let byte = |off: usize| t.module.as_ref().and_then(|m| m.get(off).copied());
+            let ai = byte(0x36).unwrap_or(0);
+            for (key, on) in [
+                ("pit_proof", flags & 0x08 != 0 || wall),
+                ("teleport_proof", flags & 0x02 != 0 || wall),
+                ("defers_hide", flags & 0x04 != 0),
+                ("sentient", flags & 0x20 != 0),
+                (
+                    "pursuit_speedup",
+                    b.get("monster").is_some() && ai & 0x10 != 0,
+                ),
+            ] {
+                if on {
+                    b[key] = serde_json::json!(true);
+                }
+            }
+            let mut def = serde_json::json!({"archetype": a});
+            // monsters' ranged attacks, module +0x37 bits 0-2 (`$14DB0`, monsters.md State 8):
+            // one fireball, a strike at the target, a volley of three; the fireball type
+            let fireball = pc.fireball.and_then(|k| pc.type_entry(k));
+            let attacks = byte(0x37).unwrap_or(0);
+            if b.get("monster").is_some() && attacks & 7 != 0 {
+                b["attacks"] = serde_json::json!({
+                    "single": attacks & 1 != 0,
+                    "strike": attacks & 2 != 0,
+                    "volley": attacks & 4 != 0,
+                });
+                if let Some(f) = fireball {
+                    def["fires"] = serde_json::json!(f.name);
+                }
+            }
+            // the fireball flies until blocked, then bursts (`tfireb+$A4`, magic.md)
+            if fireball.is_some_and(|f| f.name == t.name) {
+                b["missile"] = serde_json::json!(true);
+            }
+            def["behaviour"] = b;
+            (t.name.clone(), def)
         })
         .collect();
-    fs::write(out.join("types.json"), serde_json::to_string_pretty(&types)?)?;
+    fs::write(
+        out.join("types.json"),
+        serde_json::to_string_pretty(&types)?,
+    )?;
 
     // Objects and logic
     let lists = level::object_lists(&pc.object_lists)?;
@@ -692,6 +742,31 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
         let index_of = |id: u16| decoded.iter().position(|o| o.id == id);
         let gates = &gate_tables[i];
         let gate_of = |off: u16| gates.iter().position(|g| g.offset == off);
+        // light emitters (module class bit 2; party.md, light_sources): intensity +0x23, or
+        // +0x2D for creatures (module +0x27 bit 5); record +0x07 bit 3 lights only its own
+        // cell, dim if +0x15 bit 1, else bright
+        let glow = |kind: u16, r: &[u8]| -> serde_json::Value {
+            let t = pc.type_entry(kind);
+            let class = t
+                .and_then(|t| sprite_index.get(&t.name))
+                .and_then(|e| e.get("class"))
+                .and_then(|c| c.as_u64())
+                .unwrap_or(0);
+            if class & 0x0004 == 0 {
+                return serde_json::Value::Null;
+            }
+            let creature = t
+                .and_then(|t| t.module.as_ref())
+                .and_then(|m| m.get(0x27))
+                .is_some_and(|f| f & 0x20 != 0);
+            let intensity = if creature { r[0x2d] } else { r[0x23] };
+            let mark = match (r[0x07] & 0x08 != 0, r[0x15] & 0x02 != 0) {
+                (false, _) => 0,
+                (true, true) => 1,
+                (true, false) => 2,
+            };
+            serde_json::json!({"intensity": intensity, "mark": mark})
+        };
         let objs: Vec<serde_json::Value> = decoded
             .iter()
             .zip(recs)
@@ -711,10 +786,16 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
                     level::Params::Monster(m) => serde_json::json!({
                         "hp": m.hp, "attack": m.attack, "defence": m.defence,
                         "damage": level::MELEE_DAMAGE[m.damage_class as usize],
-                        "speed": m.speed, "aggression": m.aggression,
+                        "damage_class": m.damage_class,
+                        "scan_nibble": m.scan_nibble, "aggression": m.aggression,
                         "home": [m.home.0, m.home.1], "range": [m.range.0, m.range.1],
                         "carries": m.carries.and_then(index_of), "carries_id": m.carries,
-                        "ai_state": m.state,
+                        "ai_state": m.state, "period": m.period, "countdown": m.countdown,
+                        "counter": m.counter, "scan": m.scan, "sight": m.sight,
+                        "light_bound": m.light_bound, "wants_light": m.wants_light,
+                        "ranged": m.ranged,
+                        "avoid_pits": m.avoid_pits, "avoid_teleporters": m.avoid_teleporters,
+                        "avoid_plates": m.avoid_plates,
                     }),
                 };
                 serde_json::json!({
@@ -733,6 +814,8 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
                     "lit": o.state[1] & 0x40 != 0,
                     // state +0x14 bit 3: not drawn (see docs/objects.md, never-drawn objects)
                     "no_draw": o.state[0] & 0x08 != 0,
+                    // state +0x14 bit 0: carried by a creature or in a container (objects.md)
+                    "carried": o.state[0] & 0x01 != 0,
                     "facing": r[8] & 7,
                     "weight": o.weight,
                     "flags": o.flags,
@@ -740,6 +823,7 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
                     "contents": o.contents,
                     "outputs": o.outputs.iter().filter_map(|&g| gate_of(g)).collect::<Vec<_>>(),
                     "params": params,
+                    "glow": glow(o.kind, r),
                     "raw": r.iter().map(|b| format!("{b:02x}")).collect::<String>(),
                 })
             })

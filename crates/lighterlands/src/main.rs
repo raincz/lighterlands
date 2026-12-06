@@ -19,6 +19,8 @@
 //!                    with no checks
 //!       3 INSPECT    show what the clicked object is: state, parameters, gate wiring,
 //!                    pending events
+//!       4 DAMAGE     hit the clicked monster for 25 hit points (Shift+click: kill it); it
+//!                    dies as from a blow, playing its death and dropping what it carries
 //!
 //! usage: lighterlands [--game shadowlands|shadoworlds] [--data <BAKE_DIR>] [--level N]
 //!                     [--wizard [--at X,Y] [--tool N]] [--size WxH] [--shot out.png [--ticks N]]
@@ -192,6 +194,7 @@ fn main() -> Result<()> {
         key_walking: false,
         shown: None,
         tool: args_tool,
+        shift: false,
         display: event_loop.owned_display_handle(),
     };
     event_loop.run_app(&mut app)?;
@@ -220,6 +223,8 @@ struct App {
     shown: Option<Vec<String>>,
     /// The wizard's cursor tool; None is the normal cursor.
     tool: Option<Tool>,
+    /// Shift is held (the DAMAGE tool kills).
+    shift: bool,
     display: winit::event_loop::OwnedDisplayHandle,
 }
 
@@ -237,13 +242,18 @@ enum Tool {
     Teleport,
     Operate,
     Inspect,
+    Damage,
 }
 
-const TOOLS: [(Tool, &str); 3] = [
+const TOOLS: [(Tool, &str); 4] = [
     (Tool::Teleport, "TELEPORT"),
     (Tool::Operate, "OPERATE"),
     (Tool::Inspect, "INSPECT"),
+    (Tool::Damage, "DAMAGE"),
 ];
+
+/// Hit points the DAMAGE tool takes per click: a few clicks kill most monsters.
+const TOOL_DAMAGE: u32 = 25;
 
 impl App {
     fn init(&mut self, el: &ActiveEventLoop) -> Result<()> {
@@ -269,14 +279,11 @@ impl App {
         let width = self.state.as_ref().map_or(1280, |s| s.win.config.width) as f32;
         self.controls
             .update(&mut self.cam, &self.world, dt, width, false);
-        // the wizard walks while the keys are held: a target one cell ahead, renewed each frame
+        // the wizard walks in the held keys' direction (renewed each frame: the view may turn)
         if !self.world.party.is_empty() {
             let held = ll_input::walk_direction(&self.cam, &self.controls.held);
             if let Some(dir) = held {
-                let (dx, dy) = ll_sim::party::STEP[dir as usize];
-                let b = &self.world.party[0].body;
-                let (x, y) = (b.x + dx * 8, b.y + dy * 8);
-                self.world.order_walk(0, x, y);
+                self.world.order_heading(0, Some(dir));
                 self.key_walking = true;
             } else if self.key_walking {
                 self.key_walking = false;
@@ -337,6 +344,9 @@ impl App {
                 pick_where(&self.world, &self.cam, size, c, |_, o| o.beh.operable())
             }
             Some(Tool::Inspect) => pick_any(&self.world, &self.cam, size, c),
+            Some(Tool::Damage) => pick_where(&self.world, &self.cam, size, c, |_, o| {
+                o.monster.as_ref().is_some_and(|a| a.hp != 0)
+            }),
             _ => pick(&self.world, &self.cam, size, c).filter(|&i| self.world.message(i).is_some()),
         }
     }
@@ -395,6 +405,15 @@ impl App {
                     self.shown = Some(self.world.describe(i));
                 }
             }
+            Some(Tool::Damage) => {
+                if let Some(i) = self.hovered() {
+                    if self.shift {
+                        self.world.kill_monster(i);
+                    } else {
+                        self.world.damage_monster(i, TOOL_DAMAGE);
+                    }
+                }
+            }
             None => match self.hovered().and_then(|i| click_command(&self.world, i)) {
                 Some(Command::Read(i)) => {
                     self.shown = self.world.message(i).map(<[String]>::to_vec);
@@ -431,9 +450,14 @@ impl ApplicationHandler for App {
                 };
                 match event.state {
                     ElementState::Pressed => {
-                        let tool_key = [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3]
-                            .iter()
-                            .position(|&k| k == code);
+                        let tool_key = [
+                            KeyCode::Digit1,
+                            KeyCode::Digit2,
+                            KeyCode::Digit3,
+                            KeyCode::Digit4,
+                        ]
+                        .iter()
+                        .position(|&k| k == code);
                         match code {
                             KeyCode::Escape | KeyCode::Enter | KeyCode::NumpadEnter
                                 if self.shown.is_some() =>
@@ -462,6 +486,7 @@ impl ApplicationHandler for App {
                 self.cursor = Some((position.x as f32, position.y as f32));
             }
             WindowEvent::CursorLeft { .. } => self.cursor = None,
+            WindowEvent::ModifiersChanged(m) => self.shift = m.state().shift_key(),
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,

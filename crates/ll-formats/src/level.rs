@@ -192,10 +192,23 @@ pub struct MonsterParams {
     pub defence: u8,
     /// Index into the melee damage table (`MELEE_DAMAGE`).
     pub damage_class: u8,
-    /// 0–15: higher moves more often.
-    pub speed: u8,
-    /// 0–15: higher attacks more often.
+    /// `+0x25` high nibble n: the party scan comes every `(10 − n)·4` look ticks (not a speed).
+    pub scan_nibble: u8,
+    /// `+0x25` low nibble, 0–15: higher attacks more often.
     pub aggression: u8,
+    /// AI tick period / countdown (`+0x10` / `+0x11`): the AI runs every `period + 1` ticks.
+    pub period: u8,
+    pub countdown: u8,
+    /// State countdown `+0x28` and scan countdown `+0x2A`.
+    pub counter: u8,
+    pub scan: u8,
+    /// Sight range in cells (`+0x2C`): the line of sight reaches `sight − 1` cells.
+    pub sight: u8,
+    /// Light-zone flags (`+0x07` bit 5 light-bound, bit 2 wants light) and the ranged
+    /// attack flag (`+0x07` bit 7).
+    pub light_bound: bool,
+    pub wants_light: bool,
+    pub ranged: bool,
     /// Territory: home cell and roaming range (cells).
     pub home: (u8, u8),
     pub range: (u8, u8),
@@ -203,9 +216,15 @@ pub struct MonsterParams {
     pub carries: Option<u16>,
     /// Initial AI state (+0x29).
     pub state: u8,
+    /// What its steps refuse to walk onto (movement.md, Object scans): pits (+0x14 bit 1),
+    /// teleporters (+0x14 bit 4), floor switches (+0x07 bit 1).
+    pub avoid_pits: bool,
+    pub avoid_teleporters: bool,
+    pub avoid_plates: bool,
 }
 
-/// Melee damage table at `$151B8`, indexed by `MonsterParams::damage_class`: (base, spread).
+/// Melee damage table at `$151B8`, indexed by `MonsterParams::damage_class`: inclusive
+/// (min, max) for `rand_range` (monsters.md, Combat formulas).
 pub const MELEE_DAMAGE: [(u16, u16); 16] = [
     (0, 2),
     (1, 3),
@@ -341,12 +360,23 @@ pub fn object_record_as(
             attack: r[0x24],
             defence: r[0x22],
             damage_class: r[0x23] & 15,
-            speed: r[0x25] >> 4,
+            scan_nibble: r[0x25] >> 4,
             aggression: r[0x25] & 15,
+            period: r[0x10],
+            countdown: r[0x11],
+            counter: r[0x28],
+            scan: r[0x2a],
+            sight: r[0x2c],
+            light_bound: r[0x07] & 0x20 != 0,
+            wants_light: r[0x07] & 0x04 != 0,
+            ranged: r[0x07] & 0x80 != 0,
             home: (r[0x1e], r[0x1f]),
             range: (r[0x12], r[0x13]),
             carries: (w(0x16) != 0xffff).then_some(w(0x16)),
             state: r[0x29],
+            avoid_pits: r[0x14] & 0x02 != 0,
+            avoid_teleporters: r[0x14] & 0x10 != 0,
+            avoid_plates: r[0x07] & 0x02 != 0,
         }),
         ParamKind::None => Params::None,
     };

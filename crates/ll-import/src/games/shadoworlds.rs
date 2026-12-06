@@ -163,6 +163,11 @@ pub fn load(s: &Sources) -> Result<Pieces> {
         // a new game starts in the tutorial corridor, file 12 (shadoworlds-mechanics.md)
         behaviour,
         start_level: 11,
+        // `$CEEA`: level word +0x24 != 0 and level index != 4 (shadoworlds-mechanics.md, Day
+        // and night)
+        daylight: |index, palette| palette != 0 && index != 4,
+        // its own AI generator's attacks aren't decoded yet (deviations.md D-W3)
+        fireball: None,
         provenance,
     })
 }

@@ -37,6 +37,53 @@ pub struct Behaviour {
     pub trigger: bool,
     /// A creature: drawn facing relative to the view (monsters, party members).
     pub creature: bool,
+    /// What a trigger does to what touches it (movement.md, Pits, teleporters, floor
+    /// switches). Movers whose record says so refuse to step onto it; any other trigger
+    /// (stairs, exits) blocks every mover but party members.
+    pub touch: Option<Touch>,
+    /// Pits pass it by (module `+0x27` bit 3, or wall-mounted).
+    pub pit_proof: bool,
+    /// Teleporters pass it by (module `+0x27` bit 1, or wall-mounted).
+    pub teleport_proof: bool,
+    /// A gate hide leaves it shown one more tick (module `+0x27` bit 2, `evt_hide` `$2C78`).
+    pub defers_hide: bool,
+    /// A creature in retail's sense (module `+0x27` bit 5): a member walking into it alerts
+    /// it (`monster_alert` `$1527A`); area effects and freeze apply. Rats lack it.
+    pub sentient: bool,
+    /// Pursuing a target unseen speeds its AI up, if aggressive enough (module `+0x36`
+    /// bit 4, `$15554`).
+    pub pursuit_speedup: bool,
+    /// A monster's ranged attacks (module `+0x37` bits 0-2, `$14DB0`); the type it fires is
+    /// its `TypeDef::fires`.
+    pub attacks: Option<Attacks>,
+    /// Flies on its velocity every tick until a wall, a solid or a transport blocks it, then
+    /// bursts with area damage of its power at its cell (the fireball, `tfireb+$A4`).
+    pub missile: bool,
+}
+
+/// The ranged attacks a monster picks from (monsters.md, State 8): the draw starts at one
+/// of them and takes the first it has, in this order.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Attacks {
+    /// One fireball at the target (`$155C2`).
+    pub single: bool,
+    /// A lightning strike placed at the target (`$15620`; no retail module has it).
+    pub strike: bool,
+    /// Three fireballs in one tick, the side ones spread (`$1569C`).
+    pub volley: bool,
+}
+
+/// What a trigger does to what touches it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Touch {
+    /// A pit (`tpit`): drops what stands on it to its destination.
+    Drop,
+    /// A teleporter (`ttele`): sends what stands on it to its destination.
+    Send,
+    /// A weight plate (`tfswitch`): on while the weight on it is in its record's range.
+    Weigh,
 }
 
 /// How an object moves between its two states. Frames come in sets of 4 (frame & 3 is the
@@ -138,4 +185,7 @@ pub struct TypeDef {
     pub archetype: String,
     #[serde(default)]
     pub behaviour: Behaviour,
+    /// The type a monster's ranged attacks spawn (a `missile`).
+    #[serde(default)]
+    pub fires: Option<String>,
 }

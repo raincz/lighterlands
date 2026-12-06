@@ -1,6 +1,9 @@
 //! Collision as retail does it (docs/movement.md): the wall test `box_wall_check` `$9B98`
-//! with its asymmetric box edges, and the object scan (`$9942`, the party's `$98F4`).
+//! with its asymmetric box edges, and the object scan (`$9942`, the party's `$98F4`), shared by
+//! every mover.
 
+use crate::behaviour::Touch;
+use crate::party::Member;
 use crate::world::{Level, Object};
 
 /// Is a box (centre x, y; half-extents hx, hy, low bytes only) free of walls? `$9B98`: four
@@ -62,7 +65,7 @@ pub fn half_extents(o: &Object) -> (i32, i32) {
 }
 
 /// Do two boxes overlap? Strict: exactly touching doesn't count (`$9966-$99C6`).
-fn overlap(a: (i32, i32), ah: (i32, i32), b: (i32, i32), bh: (i32, i32)) -> bool {
+pub fn overlap(a: (i32, i32), ah: (i32, i32), b: (i32, i32), bh: (i32, i32)) -> bool {
     (a.0 - b.0).abs() < ah.0 + bh.0 && (a.1 - b.1).abs() < ah.1 + bh.1
 }
 
@@ -70,16 +73,42 @@ fn overlap(a: (i32, i32), ah: (i32, i32), b: (i32, i32), bh: (i32, i32)) -> bool
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Blocker {
     Wall,
+    /// An object of the level (index).
     Object(usize),
+    /// A party member (index into `World::party`).
+    Member(usize),
 }
 
-/// The party's step check (`$98F4`): walls, then the level's objects (never the party
-/// members). Every trigger the box overlaps is marked touched (`+0x07` bit 7) until the scan
-/// stops; for a party member a trigger blocks only when it is also solid (stairs, exits). A
-/// solid that already overlapped the box at the old position `from` doesn't block, so
-/// overlapping things can separate.
-pub fn party_step(
+/// Which triggers a mover refuses to step onto (a monster's record: movement.md, Trigger
+/// avoidance in the data).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Avoids {
+    pub pits: bool,
+    pub teleporters: bool,
+    pub plates: bool,
+}
+
+/// Who is moving, for the object scan's trigger rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mover {
+    /// A party member (`$98F4`): the other members are skipped, and triggers block only
+    /// when they are also solid (stairs, exits).
+    Member,
+    /// Anything else (`$9942`): the members are scanned first, as objects 0–3 are. Level
+    /// object `me` (the mover itself) is skipped. A trigger blocks per `avoids`
+    /// (pits, teleporters, plates) or always (stairs, exits), with no old-position exemption.
+    Other { me: Option<usize>, avoids: Avoids },
+}
+
+/// One step's collision test: walls (`$9B98`), then the object scan (`$9942`, the party's
+/// `$98F4`). `to` is the new centre, `from` the reference position (the old one: `$33F46`),
+/// `half` the mover's box. Every trigger the box overlaps is marked touched (`+0x07` bit 7)
+/// until the scan stops at the first blocker. A solid that already overlapped the box at
+/// `from` doesn't block, so overlapping things can separate.
+pub fn step_check(
     lvl: &mut Level,
+    members: &[Member],
+    mover: Mover,
     to: (i32, i32),
     from: (i32, i32),
     half: (i32, i32),
@@ -87,8 +116,24 @@ pub fn party_step(
     if !wall_free(lvl, to.0, to.1, half.0, half.1) {
         return Some(Blocker::Wall);
     }
+    let solid_blocks = |o: &Object| {
+        let oh = half_extents(o);
+        overlap(to, half, (o.x, o.y), oh) && !overlap(from, half, (o.x, o.y), oh)
+    };
+    let me = match mover {
+        Mover::Member => None,
+        Mover::Other { me, .. } => {
+            // members are objects 0–3: solid, never triggers
+            for (m, mb) in members.iter().enumerate() {
+                if mb.level == lvl.index && !mb.body.hidden && solid_blocks(&mb.body) {
+                    return Some(Blocker::Member(m));
+                }
+            }
+            me
+        }
+    };
     for (i, o) in lvl.objects.iter_mut().enumerate() {
-        if o.hidden || !(o.beh.trigger || o.beh.solid) {
+        if Some(i) == me || o.hidden || o.gone || !(o.beh.trigger || o.beh.solid) {
             continue;
         }
         let oh = half_extents(o);
@@ -97,6 +142,17 @@ pub fn party_step(
         }
         if o.beh.trigger {
             o.touched = true;
+            if let Mover::Other { avoids, .. } = mover {
+                let blocks = match o.beh.touch {
+                    Some(Touch::Drop) => avoids.pits,
+                    Some(Touch::Send) => avoids.teleporters,
+                    Some(Touch::Weigh) => avoids.plates,
+                    None => true, // stairs, exits
+                };
+                if blocks {
+                    return Some(Blocker::Object(i));
+                }
+            }
         }
         if o.beh.solid && !overlap(from, half, (o.x, o.y), oh) {
             return Some(Blocker::Object(i));
