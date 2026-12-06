@@ -509,4 +509,15 @@ fn a_swing_plays_its_directions_entry() {
         !frames.iter().any(|f| (12..=15).contains(f)),
         "not the north entry: {frames:?}"
     );
+    // the bake reads those poses as retail draws them (bank 7 + the frame's offset): fixed
+    // poses of the image set 7 shows, anchored as the module's frame table says
+    let Some(Some(st)) = w.data.sprites.get("tplayer") else {
+        return;
+    };
+    let set = &st.facings[st.facing(7)];
+    for &f in &frames {
+        let fi = set[f as usize].as_ref().expect("an image");
+        assert!(fi.fixed, "frame {f} is a fixed pose");
+        assert_eq!((fi.w, fi.x_off, fi.y_off), (16, -8, 1), "frame {f}");
+    }
 }

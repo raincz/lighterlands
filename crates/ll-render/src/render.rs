@@ -1538,7 +1538,19 @@ fn build_sprites(
         let Some(Some(st)) = world.data.sprites.get(&o.type_name) else {
             continue;
         };
-        let f = cam.facing_index(o.facing, st, o.beh.creature);
+        // A pose past the direction banks (`fixed`) has the right pixels only at its stored
+        // facing, so it isn't turned with the view.
+        let stored = st.facing(o.facing as usize);
+        let fixed = st
+            .facings
+            .get(stored)
+            .and_then(|fr| fr.get(o.frame as usize))
+            .is_some_and(|fi| fi.as_ref().is_some_and(|fi| fi.fixed));
+        let f = if fixed {
+            stored
+        } else {
+            cam.facing_index(o.facing, st, o.beh.creature)
+        };
         let Some(frames) = st.facings.get(f) else {
             continue;
         };

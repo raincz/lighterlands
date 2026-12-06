@@ -450,6 +450,11 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
                     )?;
                 }
                 let mut info = serde_json::json!({"x_off": fr.x_off, "y_off": fr.y_off, "w": fr.width, "h": fr.height});
+                // A pose past the direction banks is drawn at the one facing its script sets
+                // (module.rs `past_banks`); the renderer doesn't turn it with the view.
+                if fr.past_banks {
+                    info["fixed"] = true.into();
+                }
                 // Fountains reach out over the floor: the basin in front of the wall becomes a
                 // floor part, the rest stays on the wall (its slant follows the frame: 0–3 on
                 // x-edges, 4–7 on y-edges). See iso::split_floor.

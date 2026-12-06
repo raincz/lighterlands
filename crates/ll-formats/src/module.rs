@@ -21,6 +21,9 @@ pub enum Endian {
 
 #[derive(Debug, Clone)]
 pub struct Frame {
+    /// The frame's offset lies past the direction banks (`+0x0E`): one pose drawn at the
+    /// single facing its script sets, not one image per direction.
+    pub past_banks: bool,
     pub x_off: i16,
     pub y_off: i16,
     pub width: usize,
@@ -88,8 +91,8 @@ pub fn parse(d: &[u8]) -> Result<Module> {
     for (f, b) in banks.iter_mut().enumerate() {
         *b = r.u16(0x0e + 2 * f)? as usize;
     }
-    // Frames whose offset is beyond the first bank are shared by all directions (monsters).
-    let stride = banks.iter().copied().filter(|&b| b > 0).min().unwrap_or(0);
+    // Frames at or past the smallest non-zero bank lie in no direction's bank.
+    let first_bank = banks.iter().copied().filter(|&b| b > 0).min();
     // The frame table runs up to the first handler entry point or the pixel data; the count
     // word at +0x30 is not authoritative (tsdoor: count 8, 16 entries).
     let mut table_end = hdr;
@@ -130,7 +133,11 @@ pub fn parse(d: &[u8]) -> Result<Module> {
         if off == 0xffff || height == 0 || height > 200 {
             return Ok(None);
         }
-        let base = hdr + off + if stride != 0 && off < stride { bank } else { 0 };
+        // Retail always adds the facing's bank (`$D76E`), also to frames past the banks:
+        // those are drawn at the one facing their script sets (tplayer's swing and handling
+        // poses at facing 7, its death and cast poses at facing 0; monster deaths at 0 or 7,
+        // projectile bursts at 0). At any other facing they read another bank's pixels.
+        let base = hdr + bank + off;
         let Some(src) = d
             .get(base..base + height * row)
             .filter(|_| base + height * row <= end)
@@ -151,6 +158,7 @@ pub fn parse(d: &[u8]) -> Result<Module> {
             }
         }
         Ok(Some(Frame {
+            past_banks: first_bank.is_some_and(|b| off >= b),
             x_off,
             y_off,
             width,

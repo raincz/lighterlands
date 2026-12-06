@@ -165,8 +165,11 @@ The bulk of each module is sprite pixel data, identical on Amiga and DOS. The he
 +0x08  u16 file size           +0x0A  u16 start of pixel data
 +0x0E + 2·dir  u16 pixel bank for record direction dir (+0x08 & 7), as the draw routine `$D76E`
               does. Monsters repeat each bank for a direction pair; doors such as tnsdoor use
-              dir 1 for their second orientation's images. Offsets beyond the smallest
-              non-zero bank are shared by all directions (monster death/attack frames).
+              dir 1 for their second orientation's images. The bank is added to every
+              frame (`$D762`-`$D796`): a frame whose offset lies past the banks is one pose,
+              right only at the facing its script sets (tplayer's swing and item poses at 7,
+              its death and cast poses at 0; monster deaths at 0 or 7; bursts at 0); at other
+              facings it reads other pixels (combat.md, Party animation scripts).
 +0x22  u16 width code: 4 → 32 px, otherwise 16 px
 +0x24  u16 class flags: bit 15 = solid (movement.md; tplayer $8000, tstairs/texit $C008),
        bit 14 = a fixed target (an action order doesn't follow it, movement.md), bit 11 = wall-mounted,
@@ -191,7 +194,7 @@ The bulk of each module is sprite pixel data, identical on Amiga and DOS. The he
 
 Pixel rows are plane-major: 4 planes, each `width/16` big-endian words. Colour 0 is transparent. Draw anchor, as used by the renderer: top-left = (sx + x_off, sy − height + y_off), where (sx, sy) is the object's projected position.
 
-1023 frames on Amiga with the full frame tables (e.g. 8-direction projectiles, 8-orientation wall switch).
+867 frames on Amiga with the full frame tables (e.g. 8-direction projectiles, 8-orientation wall switch), each image set read at its own bank; a frame whose bank + offset runs past the module's end has none.
 
 ### Port differences found in modules (DOS vs Amiga SKR)
 - `tnsdoor`: every frame has y_off 5 on DOS, 6 on Amiga, so DOS draws it one pixel higher.

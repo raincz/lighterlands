@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 /// The bake format this build reads (`ll_formats::BAKE_FORMAT`; a test keeps them equal).
-pub const BAKE_FORMAT: u32 = 31;
+pub const BAKE_FORMAT: u32 = 32;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct LevelFile {
@@ -97,6 +97,11 @@ pub struct FrameInfo {
     pub y_off: i16,
     pub w: u32,
     pub h: u32,
+    /// A pose past the module's direction banks, drawn at the one facing its script sets
+    /// (tplayer's swing, handling, death and cast poses; monster deaths; bursts). Its other
+    /// image sets hold other banks' pixels, so the view doesn't turn it.
+    #[serde(default)]
+    pub fixed: bool,
     /// Straightened copy for wall decals.
     pub flat: Option<FlatInfo>,
     /// Tall stairs: ramp, doorway and side pieces (`ll_formats::iso::stairs_wedge`).

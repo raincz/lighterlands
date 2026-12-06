@@ -63,7 +63,9 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// the bows' `fires`; 30 = inventory icons (`sprites/<type>/icon_NN.png`, types' `icon`
 /// rule) and scrolls' `spell` param.
 /// 31 = sprites.json `scripts`: the whole offset table (the party's 20 scripts, not 7).
-pub const BAKE_FORMAT: u32 = 31;
+/// 32 = frames past a module's direction banks read with the facing's bank added, as retail
+/// draws them, and flagged `fixed` in sprites.json.
+pub const BAKE_FORMAT: u32 = 32;
 
 pub(crate) fn be32(d: &[u8], off: usize) -> Result<u32> {
     d.get(off..off + 4)

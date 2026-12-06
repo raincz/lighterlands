@@ -147,8 +147,9 @@ fn type_modules_parse_and_match_across_platforms() {
             }
         }
     }
-    // frame tables run to the first handler entry (the +0x30 word is not a count)
-    assert_eq!(frames, 1023);
+    // frame tables run to the first handler entry (the +0x30 word is not a count); frames
+    // whose bank + offset runs past the module's end have no image
+    assert_eq!(frames, 867);
     let tree = module::parse(&dos2_file(&adf, "ttree.obj")).unwrap();
     assert_eq!(tree.facings.len(), 1);
     assert_eq!(
@@ -158,6 +159,68 @@ fn type_modules_parse_and_match_across_platforms() {
             .map(|f| f.height)
             .collect::<Vec<_>>(),
         [16, 21, 43, 43, 43]
+    );
+}
+
+/// The party's frames are read as the draw `$D762`–`$D78A` reads them: pixel data (+0x0A) +
+/// the facing's bank (+0x0E + 2·facing) + the frame's offset, also for the action poses past
+/// the eight `$500`-byte banks (docs/combat.md, Party animation scripts). The swing's frames
+/// 12–27 are drawn at facing 7, so they lie just past bank 7 (`$2300`); the death frames from
+/// 28 on are drawn at facing 0. Checked against the Amiga program's own copy (`$18906`).
+#[test]
+fn tplayer_frames_are_addressed_as_retail_draws_them() {
+    use ll_formats::module;
+    let (Some(adf), Some(dos)) = (load(SKR1), load("dos/TYPES/TPLAYER.OVR")) else {
+        return;
+    };
+    let main = amiga::program_disk(&adf).unwrap().main;
+    let tp = &main[0x18906 - 0x1000..];
+    let be = |o: usize| u16::from_be_bytes([tp[o], tp[o + 1]]) as usize;
+    let m = module::parse(&dos).unwrap();
+    assert_eq!(m.facing_map, [0, 1, 2, 3, 4, 5, 6, 7]);
+    // 16×h, 4 planes of one big-endian word per row
+    let planar = |at: usize, h: usize| -> Vec<u8> {
+        let mut px = vec![0u8; 16 * h];
+        for y in 0..h {
+            for p in 0..4 {
+                let o = at + (y * 4 + p) * 2;
+                let w = u16::from_be_bytes([tp[o], tp[o + 1]]);
+                for b in 0..16 {
+                    px[y * 16 + b] |= (((w >> (15 - b)) & 1) as u8) << p;
+                }
+            }
+        }
+        px
+    };
+    for (facing, frame) in [
+        (0, 0),
+        (3, 2),
+        (7, 0),
+        (7, 5),
+        (7, 12),
+        (7, 14),
+        (7, 16),
+        (7, 27),
+        (0, 28),
+    ] {
+        let fr = m.facings[facing][frame].as_ref().unwrap();
+        let entry = 0x44 + 8 * frame;
+        let at = be(0x0a) + be(0x0e + 2 * facing) + be(entry);
+        assert_eq!(fr.height, be(entry + 6), "facing {facing} frame {frame}");
+        assert_eq!(
+            fr.pixels,
+            planar(at, fr.height),
+            "facing {facing} frame {frame}"
+        );
+        assert_eq!(fr.past_banks, frame >= 5, "facing {facing} frame {frame}");
+    }
+    // the action poses at facing 7 fill the space between bank 7 and the death frames
+    assert_eq!(be(0x0e + 14) + be(0x44 + 8 * 5), 0x2800);
+    assert_eq!(be(0x0e + 14) + be(0x44 + 8 * 27) + 0x100, be(0x44 + 8 * 28));
+    // at facing 0 the swing's frame 12 reads bank 2's walk frame 2 instead
+    assert_eq!(
+        m.facings[0][12].as_ref().unwrap().pixels,
+        m.facings[2][2].as_ref().unwrap().pixels
     );
 }
 

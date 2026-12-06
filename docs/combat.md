@@ -434,10 +434,12 @@ HP = max(0, HP − d); wake if asleep
 |---|---|---|
 | 0 | idle | `0` loop |
 | 1 | walk | `1 2 1 [ev3] 3 4 3 [ev3]` (event 3 = footstep) |
-| 2 | melee swing | `[face7] 12 12 13 14 15 [ev1] 15 14 [face0] [ev0] 0` |
+| 2 | melee swing | four entries, each `[face7] a a a+1 a+2 a+3 [ev1] a+3 a+2 [face d] [ev0] 0`: north a = 12 (d = 0), east 16 (2), south 20 (4), west 24 (6) |
 | 3 | death | `[face5] 0 0 [face0] 28 28 29 30 31 32 [ev2] 32` |
 | 5 | revival | `32 32 31 30 29 28 28 [face5] [ev1] 0 0 0` |
-| 7–10 | item handling | — |
+| 7 | item at a north wall | `[face0] 0 0 [face7] 8 8 9 9 [ev1] 9 8 8 [ev0] [face0] 0` |
+| 8 | item at the other wall | `[face2] 0 0 [face7] 10 10 11 11 [ev1] 11 10 10 [ev0] [face2] 0` |
+| 9, 10 | take / put on the floor (same bytes) | `[face4] 1 1 [face7] 5 5 5 5 6 6 7 [ev1] 7 6 6 5 5 [face4] [ev0] 0` |
 | `$0B` | stairs | — |
 | `$0C`–`$0F` | casting (magic.md) | — |
 | `$10` | pit fall | `[face0] 71 72 72 72 72 [ev0] 71` |
@@ -445,9 +447,16 @@ HP = max(0, HP − d); wake if asleep
 | `$12` | punch | `[face7] [face0] 86 [ev1] 87 87 86 88 88 [face0] [ev0] 0` |
 | `$13` | sleep / wake | — |
 
-Scripts with four directional entries start with four `83 f 84 d` jumps, and the tick picks one with `+0x1D` = 0/4/8/12. Facing 7 is shown only during the weapon swing; the bow and punch show facing 0.
+Scripts with four directional entries start with four `83 f 84 d` jumps, and the tick picks one with `+0x1D` = 0/4/8/12. Facing 7 is shown during the weapon swing and the item scripts; the bow and punch show facing 0. Confirmed in the emulator (`tools/retail_cases/SWING.py`): see below.
 
-The death (3) and revival (5) scripts show facing 0 for their frames `$1C`–`$20`, like the cast scripts: death writes it before frame 28, and the revival gets it from `tbones+$8E`. These non-directional frames lie past the eight `$500`-byte direction banks of `tplayer` (module `+0x0E`) and draw correctly only at facing 0 (draw `$D762`–`$D76E`).
+The death (3) and revival (5) scripts show facing 0 for their frames `$1C`–`$20`, like the cast scripts: death writes it before frame 28, and the revival gets it from `tbones+$8E`.
+
+**How a frame is found** (`project_screen`/`draw_object`, `$D74E`–`$D7A4`): `a1` = module + pixel start (`+0x0A`, `$D75C`); unless the record's frame (`+0x0A`) is negative (`$D766`), `a1` += the bank word at `+0x0E` + 2·facing (`+0x08`, `$D762`–`$D76E`); with module `+0x36` bit 6 the frame index is moved into the facing pair's table (`$D776`–`$D786`, monsters); then the frame table entry at `+0x44` + 8·frame gives the offset added to `a1` (`$D78A`–`$D796`), the x and y offsets (`$D798`, `$D79C`) and the height (`$D7A0`). The bank is added to every frame, so a frame's picture depends on the facing it is drawn at.
+- **`tplayer`'s layout:** eight `$500`-byte banks at `$0`–`$2300`, each holding frames 0–4 (stand, walk) for one direction at offsets `$0`–`$400`. Frames 5–27 have offsets `$500`–`$1B40`: drawn at facing 7 they land at `$2800`–`$3F3F`, just past bank 7, where the action poses are (5–7 floor take, 8–9 north wall, 10–11 other wall, 12–27 the swing's four directions). Frames from 28 on start at `$3F40`, right after them, and are drawn at facing 0 (death, cast, fall, bow, punch, sleep). So the swing and item poses are right only at facing 7, the others only at facing 0; at any other facing the same frame number reads another bank's walk frames or the middle of a pose (wrapped rows). The scripts always set the right facing. The Amiga program's copy (`$18906`) and DOS `TPLAYER.OVR` have the same banks and frame table.
+- **Confirmed in the emulator** (`tools/retail_cases/SWING.py`, member tick held by poke, screen buffers dumped): swings at a monster due north, east, south and west showed facing 7 with frames 13, 17, 21, 25 (entries `+0x1D` 19, 35, 51, 67 after the step); a floor take showed facing 7 frame 6 (script 9) and a north-wall take facing 7 frame 9 (script 7). On screen each frame is the bytes at pixel start + `$2300` + its offset, pixel for pixel (colour 15 shows as 11, a draw-mode detail), while bank 0 + offset matches only 30–55% of its pixels.
+- **The frame table carries each frame's own height** (entry `+6`) and the action poses are packed tightly (frame 14 is 38 rows, so frame 15 starts `$130` after it, not `$100`). Read from bank 0, as the bake did before format 32, the poses landed on the `$100`-byte grid of the walk frames, increasingly out of step from frame to frame: a pose cut through the middle, its head wrapped to the bottom.
+- **The swing's direction is in the frame numbers,** not the facing: the entry (`+0x1D` = (facing & 6)·2, `$10560`) picks frames 12–15, 16–19, 20–23 or 24–27, all drawn in bank 7's space. The floor take/put has one pose whatever the direction; the wall scripts have one per wall side.
+- Monsters use the same scheme: `monster5`, `trat`, `tmummy`, `tfireman`, `tvalk`, `tanubis`, `tlyncher`, `monster4`, `monster6` show their death frames at facing 7 (`83 7`), `monster1` and `monster7` at facing 0; a fireball's burst is drawn at facing 0.
 
 ## Needs an emulator (and how to see it by playing)
 
