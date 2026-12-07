@@ -8,6 +8,8 @@ description = "Lighterlands renderer (wgpu), shared by the game and the editor"
 [dependencies]
 ll-sim = { path = "../ll-sim" }
 anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 wgpu = "30.0.2"
 pollster = "1.0.3"
 bytemuck = { version = "1.25.2", features = ["derive"] }

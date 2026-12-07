@@ -39,7 +39,7 @@ Module files: Amiga `<name>.obj` on the data disk; DOS `TYPES/<first 8 chars>.OV
 | +0x1C | runtime: offset of the object being used on this one (key → lock, coin → slot) | confirmed (O8) |
 | +0x22, +0x24, +0x1E, +0x12 | **input types: output gates** (byte offsets into the level's gate list, −1 none) | confirmed, see [logic.md](logic.md) |
 | +0x12, 18, 1C, 20, 22, 24 | **chests (2) and books (15)**: contained objects, as byte offsets (index × 48) into the level's list, −1 = empty. Rebased by `$1402` when a level is spliced into the global table at `$44E20`. Retail chest 10060 holds `$0030` and `$0060`. A chest copied to another level without clearing these "contains" unrelated records, and opening the inventory with it in hand crashed the game (Guru `#0000000B`). | confirmed |
-| +0x26 | u16 global object id (10000+). It is also the key of the object's message in `text.dat`: sign id 10014 → "BEYOND THIS POINT LIES GREAT EVIL". A freed record keeps its id; `object_alloc` (`$11120`) sets it to `$FFFF` when it reuses the slot. | confirmed |
+| +0x26 | u16 global object id (10000+). It is also the key of the object's message in `text.dat`: sign id 10014 → "BEYOND THIS POINT LIES GREAT EVIL"; how the message is shown: [ui.md](ui.md), Messages. A freed record keeps its id; `object_alloc` (`$11120`) sets it to `$FFFF` when it reuses the slot. | confirmed |
 | everything else | type-specific parameters, read by the type's code | open |
 
 ### Door frames
@@ -207,4 +207,5 @@ It is a copy of an Amiga engine data block (`$33954`–`$39154`; the bytes match
 
 ## Data quirks (checked against retail)
 - **Level 1's out-of-map signs:** level 1 (64×34) has the only two out-of-map objects in the game, the "<--" signs 11714 and 11716 at (62.875, 34.5) and (62.875, 51.5). They are stored that way in the raw records, and a longplay of retail doesn't show them: an unnoticed data bug. Wrapped by 32 rows they hang on the east boundary wall at 2.5 and 19.5, pointing towards the stairs; the simulation does that (`World::build_level`). How the coordinates overflowed is unknown; wrapping by the map height (34) would give 0.5 and 17.5.
+- **Level 1's stacked signs:** 10014 "BEYOND THIS POINT LIES GREAT EVIL TURN BACK" and 12068 "THE SHADOWLANDS" are identical records but for the id (`tsign` frame 4, on the west wall of the grave at (25.875, 17.5), both drawn, neither hidden nor referenced by a gate). The examine picker always takes 12068, so 10014 can never be read ([interaction.md](interaction.md), Stacked signs).
 - **Off-centre pillars on level 13:** the pillars on the brick tiles around (15, 30) sit in the right quarter of their cell, not centred. Retail does the same.

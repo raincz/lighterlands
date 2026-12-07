@@ -13,7 +13,7 @@
 use anyhow::Result;
 use ll_render::Gpu;
 use ll_render::ui::{
-    self, Anchor, Canvas, Font, GLYPH_W, Overlay, PLAQUE_DARK, PLAQUE_INK, PLAQUE_LIGHT, Sprites,
+    self, Anchor, Canvas, Font, Overlay, PLAQUE_DARK, PLAQUE_INK, PLAQUE_LIGHT, Signs, Sprites,
 };
 use ll_sim::World;
 use ll_sim::behaviour::ItemKind;
@@ -52,8 +52,9 @@ pub struct View<'a> {
     pub held: Option<usize>,
     /// The WIZARD panel's lines and look.
     pub menu: Option<(&'a [String], ui::Style)>,
-    /// A message (sign, inspection) in the middle of the view.
-    pub message: Option<&'a [String]>,
+    /// A message (sign, inspection) in the middle of the view, and how it is shown (a sign:
+    /// retail's box in the level's colours, `Hud::sign_style`).
+    pub message: Option<(&'a [String], ui::Style)>,
     pub cursor: Option<(f32, f32)>,
     /// The window x of the character and inventory panels' left edge.
     pub left: i32,
@@ -61,14 +62,57 @@ pub struct View<'a> {
 
 type Rect = (i32, i32, i32, i32);
 
-/// An item box: 2 px bevels around 32×32 (a 16×16 sprite at 2×).
-const BOX: i32 = 36;
-const GAP: i32 = 2;
-/// The panels' width, in panel pixels.
-const W: i32 = 322;
-const MARGIN: i32 = 9;
-/// Stat lines' pitch.
-const ROW: i32 = 18;
+// Panel pixels are retail pixels (`ui`): a glyph of the small font 5×5 in a 6×6 cell (the
+// 8×8 font's where the bake has no small font), an icon pixel one. The layouts follow the
+// font's metrics (`Metrics`).
+
+/// An item box: 1 px bevels around 16×16 (a 16×16 icon at 1:1).
+const BOX: i32 = 18;
+const GAP: i32 = 1;
+const MARGIN: i32 = 5;
+
+/// The panels' measures from the font: its advance and cell height.
+#[derive(Clone, Copy)]
+struct Metrics {
+    adv: i32,
+    th: i32,
+}
+
+impl Metrics {
+    fn of(font: Option<&Font>) -> Metrics {
+        font.map_or(Metrics { adv: 6, th: 6 }, |f| Metrics {
+            adv: f.advance(),
+            th: f.height(),
+        })
+    }
+
+    /// The panels' width: room for 30 characters a line.
+    fn w(self) -> i32 {
+        30 * self.adv + 2 * MARGIN
+    }
+
+    /// A text line's pitch in the panels: the cell and a row (the small font: 5 rows of
+    /// letters, 2 between).
+    fn row(self) -> i32 {
+        self.th + 1
+    }
+
+    /// The character panel's hand and worn boxes' pitch: room for a 4-letter label under
+    /// each.
+    fn labelled(self) -> i32 {
+        4 * self.adv + 6
+    }
+
+    /// A raised button's height: a face row above the glyph's cell (whose last row is
+    /// blank) and the bevels.
+    fn button(self) -> i32 {
+        self.th + 3
+    }
+
+    fn width(self, text: &str) -> i32 {
+        text.chars().count() as i32 * self.adv
+    }
+}
 
 const BOX_FILL: [u8; 3] = [92, 44, 12];
 const HP: [u8; 3] = [200, 40, 30];
@@ -78,6 +122,8 @@ const WATER: [u8; 3] = [70, 180, 220];
 
 pub struct Hud {
     font: Option<Font>,
+    /// The bake's sign message colours (None: our orange plaque).
+    signs: Option<Signs>,
     sprites: Sprites,
     sheet: Overlay,
     inv: Overlay,
@@ -99,6 +145,7 @@ impl Hud {
         };
         Ok(Hud {
             font: Font::load(dir),
+            signs: Signs::load(dir),
             sprites: Sprites::new(dir),
             sheet: overlay(Anchor::TopLeft)?,
             inv: overlay(Anchor::TopLeft)?,
@@ -166,8 +213,13 @@ impl Hud {
             }
             None => self.held.set_canvas(gpu, None),
         }
-        self.message
-            .set_message(gpu, v.message.map(|m| (m, ui::Style::Plaque)));
+        self.message.set_message(gpu, v.message);
+    }
+
+    /// How a sign's message is shown on a level in `palette`: retail's box in that palette's
+    /// colours, all dark when the sign's cell is (docs/ui.md, Messages).
+    pub fn sign_style(&self, palette: u16, dark: bool) -> ui::Style {
+        Signs::style(self.signs.as_ref(), palette, dark)
     }
 
     /// Draw the panels over the finished frame.
@@ -214,9 +266,8 @@ impl Hud {
         None
     }
 
-    /// The item's inventory icon (16×16, each pixel 2×2 panel pixels: 32×32, two text lines
-    /// tall, as retail's icon is two lines of its 8×8 font), or its world sprite (the frame
-    /// the world draws, in the level's palette) if its type has no icon.
+    /// The item's inventory icon (16×16 at 1:1, as retail draws it), or its world sprite (the
+    /// frame the world draws, in the level's palette) if its type has no icon.
     fn draw_item(&mut self, c: &mut Canvas, world: &World, i: usize, r: Rect) {
         let Some(o) = world.level.objects.get(i) else {
             return;
@@ -224,7 +275,7 @@ impl Hud {
         if let Some(k) = world.item_icon(i, self.shown)
             && let Some(img) = self.sprites.icon(&o.type_name, k)
         {
-            c.image_in(img, r.0 + 2, r.1 + 2, r.2 - 4, r.3 - 4);
+            c.image_in(img, r.0 + 1, r.1 + 1, r.2 - 2, r.3 - 2);
             return;
         }
         let Some(Some(st)) = world.data.sprites.get(&o.type_name) else {
@@ -237,7 +288,7 @@ impl Hud {
             frame = 0;
         }
         if let Some(img) = self.sprites.get(&o.type_name, f, frame, pal) {
-            c.image_in(img, r.0 + 2, r.1 + 2, r.2 - 4, r.3 - 4);
+            c.image_in(img, r.0 + 1, r.1 + 1, r.2 - 2, r.3 - 2);
         }
     }
 
@@ -277,11 +328,18 @@ impl Hud {
     ) -> (Canvas, Vec<(Rect, Zone)>) {
         let (mb, r) = (&world.party[m], &world.rules.rules().party);
         let sh = &mb.sheet;
-        let mut c = Canvas::plaque(W as u32, 104);
-        let mut zones = Vec::new();
         let font = self.font.take();
         let f = font.as_ref();
-        c.text(f, MARGIN + 1, 6, &sh.name, PLAQUE_INK);
+        let mt = Metrics::of(f);
+        let w = mt.w();
+        // the boxes under the name, their labels under them; the stats beside, a row each
+        let top = 3 + mt.th + 2;
+        let label_y = top + BOX + 2;
+        let stat = mt.row();
+        let h = (label_y + mt.th).max(top + 4 * stat) + 3;
+        let mut c = Canvas::plaque(w as u32, h as u32);
+        let mut zones = Vec::new();
+        c.text(f, MARGIN, 3, &sh.name, PLAQUE_INK);
         let state = match mb.life {
             Life::Dying(_) => "DYING",
             Life::Dead => "DEAD",
@@ -291,15 +349,14 @@ impl Hud {
             Life::Alive if mb.attack.is_some() => "ATTACKING",
             Life::Alive => "",
         };
-        let sw = state.len() as i32 * GLYPH_W;
-        c.text(f, W - MARGIN - 1 - sw, 6, state, PLAQUE_DARK);
+        c.text(f, w - MARGIN - mt.width(state), 3, state, PLAQUE_DARK);
         for (k, (s, label)) in [(HAND, "HAND"), (ARMOUR_SLOT, "WORN")]
             .into_iter()
             .enumerate()
         {
-            let x = MARGIN + k as i32 * (BOX + 4);
-            self.slot_box(&mut c, world, m, s, (x, 26), held, &mut zones);
-            c.text(f, x + 2, 66, label, PLAQUE_INK);
+            let x = MARGIN + k as i32 * mt.labelled();
+            self.slot_box(&mut c, world, m, s, (x, top), held, &mut zones);
+            c.text(f, x + 1, label_y, label, PLAQUE_INK);
         }
         let frac = |v: i32, max: i32| v as f32 / max.max(1) as f32;
         let rows = [
@@ -323,17 +380,17 @@ impl Hud {
                 WATER,
             ),
         ];
-        let x0 = MARGIN + 2 * BOX + 4 + 10;
+        let x0 = MARGIN + 2 * mt.labelled() + 4;
         for (k, (label, value, frac, col)) in rows.into_iter().enumerate() {
-            let y = 26 + k as i32 * ROW;
+            let y = top + k as i32 * stat;
             c.text(f, x0, y, label, PLAQUE_INK);
-            c.text(f, x0 + 6 * GLYPH_W, y, &value, PLAQUE_INK);
-            let bx = x0 + 16 * GLYPH_W;
-            c.bar(bx, y + 2, W - MARGIN - bx, 12, frac, col);
+            c.text(f, x0 + 6 * mt.adv, y, &value, PLAQUE_INK);
+            let bx = x0 + 15 * mt.adv;
+            c.bar(bx, y, w - MARGIN - bx, mt.th - 1, frac, col);
         }
         self.font = font;
         // everything but the boxes is the character
-        zones.push(((0, 0, W, 104), Zone::Body));
+        zones.push(((0, 0, w, h), Zone::Body));
         (c, zones)
     }
 
@@ -349,26 +406,35 @@ impl Hud {
     ) -> (Canvas, Vec<(Rect, Zone)>) {
         let mb = &world.party[m];
         let (sh, rules) = (&mb.sheet, world.rules.rules());
-        const H: i32 = 298;
-        let mut c = Canvas::plaque(W as u32, H as u32);
-        let mut zones = Vec::new();
         let font = self.font.take();
         let f = font.as_ref();
-        c.text(f, MARGIN + 1, 6, "INVENTORY", PLAQUE_INK);
+        let mt = Metrics::of(f);
+        let (w, bh) = (mt.w(), mt.button());
+        // the heights: title, ring, worn and container boxes, sheet lines, buttons, item line
+        // (kept tight: at 1280×720, 3X, the two panels end above a bottom-row member panel)
+        let ring = 3 + mt.th + 3;
+        let worn = ring + 2 * (BOX + GAP) + 2;
+        let sheet = worn + BOX + mt.th + 3;
+        let buttons = sheet + 4 * mt.row();
+        let rule = buttons + bh + 2;
+        let h = rule + 2 + mt.th + 2;
+        let mut c = Canvas::plaque(w as u32, h as u32);
+        let mut zones = Vec::new();
+        c.text(f, MARGIN, 3, "INVENTORY", PLAQUE_INK);
         for (k, (label, n)) in [("<", -1), (">", 1)].into_iter().enumerate() {
-            let x = W - MARGIN - 2 * 22 + k as i32 * 22;
-            c.raised(x, 4, 20, 20);
-            c.text(f, x + 6, 6, label, PLAQUE_INK);
-            zones.push(((x, 4, 20, 20), Zone::Rotate(n)));
+            let x = w - MARGIN - 2 * (bh + 1) + k as i32 * (bh + 1);
+            c.raised(x, 2, bh, bh);
+            c.text(f, x + (bh - mt.adv + 2) / 2, 4, label, PLAQUE_INK);
+            zones.push(((x, 2, bh, bh), Zone::Rotate(n)));
         }
         for s in 0..16 {
             let (col, row) = (s as i32 % 8, s as i32 / 8);
-            let p = (MARGIN + col * (BOX + GAP), 28 + row * (BOX + GAP));
+            let p = (MARGIN + col * (BOX + GAP), ring + row * (BOX + GAP));
             self.slot_box(&mut c, world, m, s, p, held, &mut zones);
         }
-        let y = 28 + 2 * (BOX + GAP) + 6;
+        let y = worn;
         self.slot_box(&mut c, world, m, ARMOUR_SLOT, (MARGIN, y), held, &mut zones);
-        c.text(f, MARGIN + 2, y + BOX + 2, "WORN", PLAQUE_INK);
+        c.text(f, MARGIN + 1, y + BOX + 1, "WORN", PLAQUE_INK);
         // the hand container's boxes (only a chest or a book opens: interaction.md)
         let container = world
             .slot_object(m, HAND)
@@ -393,8 +459,8 @@ impl Hud {
             };
             c.text(
                 f,
-                MARGIN + 2 * (BOX + GAP) + 2,
-                y + BOX + 2,
+                MARGIN + 2 * (BOX + GAP) + 1,
+                y + BOX + 1,
                 label,
                 PLAQUE_INK,
             );
@@ -423,22 +489,21 @@ impl Hud {
             ),
             format!("WEIGHT {weight:.2}/{cap:.2} KG"),
         ];
-        let y = y + BOX + 22;
         for (k, l) in lines.iter().enumerate() {
-            c.text(f, MARGIN + 1, y + k as i32 * ROW, l, PLAQUE_INK);
+            c.text(f, MARGIN, sheet + k as i32 * mt.row(), l, PLAQUE_INK);
         }
-        let y = y + 4 * ROW + 4;
+        let y = buttons;
         let mut x = MARGIN;
         for (label, z) in [
             ("EAT", Zone::Eat),
             ("LIGHT", Zone::Torch),
             (if mb.asleep { "WAKE" } else { "SLEEP" }, Zone::Sleep),
         ] {
-            let bw = label.len() as i32 * GLYPH_W + 12;
-            c.raised(x, y, bw, 20);
-            c.text(f, x + 6, y + 2, label, PLAQUE_INK);
-            zones.push(((x, y, bw, 20), z));
-            x += bw + 6;
+            let bw = mt.width(label) + 5;
+            c.raised(x, y, bw, bh);
+            c.text(f, x + 3, y + 2, label, PLAQUE_INK);
+            zones.push(((x, y, bw, bh), z));
+            x += bw + 3;
         }
         // what the item under the pointer is (else the one on the cursor, else the hand's)
         let shown = match hovered {
@@ -449,9 +514,9 @@ impl Hud {
             _ => held.or(Some(HAND)).and_then(|s| world.slot(m, s)),
         };
         if let Some(text) = shown.map(|i| describe_item(world, i)) {
-            c.text(f, MARGIN + 1, y + 30, &text, PLAQUE_INK);
+            c.text(f, MARGIN, rule + 2, &text, PLAQUE_INK);
         }
-        c.fill(BX_RULE, y + 26, W - 2 * BX_RULE, 1, PLAQUE_DARK);
+        c.fill(BX_RULE, rule, w - 2 * BX_RULE, 1, PLAQUE_DARK);
         self.font = font;
         (c, zones)
     }
@@ -467,7 +532,7 @@ impl Hud {
 }
 
 /// The rule above the item line: inset from the panel's edges.
-const BX_RULE: i32 = 4;
+const BX_RULE: i32 = 2;
 
 /// One line about an item: its type and what its numbers mean for its kind.
 pub fn describe_item(world: &World, i: usize) -> String {

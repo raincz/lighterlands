@@ -11,8 +11,11 @@ use std::collections::HashSet;
 
 /// The usable object at window pixel `cursor`: levers, switches, locks, slots, bricks, doors,
 /// transports and anything with a message. Each is projected at the middle of its sprite;
-/// the nearest within about a cell's width on screen wins. Objects the original doesn't draw
-/// are pickable only while the camera shows hidden things.
+/// the nearest within about a cell's width on screen wins, and of objects at the same point
+/// the last in the level's list, as retail's pickers scan the object table from its end
+/// (`pick_examine_target` `$B396`: level 1's stacked signs read 12068, never 10014; docs/
+/// interaction.md, Stacked signs). Objects the original doesn't draw are pickable only while
+/// the camera shows hidden things.
 pub fn pick(world: &World, cam: &Camera, size: (u32, u32), cursor: (f32, f32)) -> Option<usize> {
     pick_where(world, cam, size, cursor, |i, o| {
         o.beh.operable() || o.beh.transport || world.message(i).is_some()
@@ -65,7 +68,8 @@ pub fn pick_where(
         ));
         let (sx, sy) = ((p.x + 1.0) * 0.5 * w as f32, (1.0 - p.y) * 0.5 * h as f32);
         let d = (sx - cursor.0).hypot(sy - cursor.1);
-        if d < 18.0 * cam.zoom && best.is_none_or(|(_, bd)| d < bd) {
+        // `<=`: a tie goes to the later object (retail's scan from the end)
+        if d < 18.0 * cam.zoom && best.is_none_or(|(_, bd)| d <= bd) {
             best = Some((i, d));
         }
     }

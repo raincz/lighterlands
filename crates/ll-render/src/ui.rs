@@ -1,7 +1,12 @@
-//! Screen-space UI overlay: message panels in the original 8×8 font (`ui/font.png`, glyphs
-//! '!'..'z'). Wall signs show as a plaque, like the original: an orange rectangle with faux
-//! bevels, fitted tightly around the monospace text. A parchment scroll style is kept for
-//! readable scroll items.
+//! Screen-space UI overlay: panels composed in retail pixels ("panel pixels" below), shown at
+//! a whole number of screen pixels each, with text in the bake's UI font (`Font`): retail's
+//! small font (`ui/font_small.png`, 5×5 glyphs advancing 6, ' '..'^', all caps, as every
+//! writing in the game) when the bake has it, else the 8×8 menu font (`ui/font.png`).
+//!
+//! A sign's message shows as retail draws it (`Style::Sign`, docs/ui.md, Messages): a box in
+//! the level palette's colours (`Signs`, `ui/message.json`), fitted to the text by retail's
+//! rules. Our own plaques (menus, the stand-in panels) use the orange or stone looks; a
+//! parchment scroll style is kept for readable scroll items.
 //!
 //! Besides text panels, an overlay can show a `Canvas`: a panel the caller composes itself
 //! on the plaque (boxes, bars, text, item sprites from the bake via `Sprites`), as the game's
@@ -25,8 +30,8 @@ pub struct Overlay {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     rect: wgpu::Buffer,
-    font: Option<Image>,
-    /// The current panel: its lines (to notice changes), size in original pixels, bind group.
+    font: Option<Font>,
+    /// The current panel: its lines (to notice changes), size in panel pixels, bind group.
     panel: Option<Panel>,
 }
 
@@ -43,7 +48,11 @@ struct Panel {
 /// How a message is presented.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Style {
-    /// A wall sign: orange plaque with bevels, fitted to the text.
+    /// A sign's message as retail shows it (`show_message_id` `$1C20`, docs/ui.md, Messages):
+    /// a box in the level palette's colours, the lines centred.
+    Sign(SignLook),
+    /// Our orange plaque with bevels, fitted to the text: messages where the bake has no
+    /// retail message colours (Shadoworlds).
     Plaque,
     /// A readable scroll: parchment between two rolls. Kept for scroll items (with the party).
     #[allow(dead_code)]
@@ -54,13 +63,101 @@ pub enum Style {
     /// dark colour: inert entries, notes; a greyed line selected is drawn in the face colour on
     /// the dark band). Lines past 63 take no rule or dimming. With `title`, the first line is
     /// a heading: drawn on a slightly darker band (`PLAQUE_TITLE`) so it doesn't read as an
-    /// entry.
+    /// entry. `look` picks the plaque's colours and frame.
     Menu {
         selected: Option<usize>,
         rules: u64,
         dim: u64,
         title: bool,
+        look: Look,
     },
+}
+
+/// A menu plaque's look.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Look {
+    /// The wall sign's orange plaque, one-pixel bevels.
+    #[default]
+    Orange,
+    /// Retail's beige stone plaque of its title and pause menus (Amiga captures
+    /// `assets/analysis/skr/checks/P12_P13/boot-menu.png`, `paused.png`): two-pixel bevels
+    /// (light top and left; two darks bottom and right, the darker outside), a one-pixel
+    /// sunken groove inside one pixel of face, black text, a near-black drop shadow down and
+    /// right.
+    Stone,
+}
+
+/// A look's colours and frame (see `Look`).
+struct Palette {
+    face: [u8; 3],
+    light: [u8; 3],
+    /// The bevel's dark: inner and outer pixel (the same in the one-pixel orange bevel).
+    dark: [u8; 3],
+    darker: [u8; 3],
+    /// Bevel width; with `groove`, a face pixel and a sunken one-pixel line follow inside.
+    bevel: i32,
+    groove: bool,
+    /// The drop shadow's offset (0: none) and colour.
+    shadow: i32,
+    shadow_c: [u8; 3],
+    title: [u8; 3],
+    ink: [u8; 3],
+    /// A greyed line's ink; on the selection band: `band` behind, `band_ink` (live) or
+    /// `band_dim` (greyed).
+    dim: [u8; 3],
+    band: [u8; 3],
+    band_ink: [u8; 3],
+    band_dim: [u8; 3],
+    rule: [u8; 3],
+}
+
+impl Look {
+    fn palette(self) -> Palette {
+        match self {
+            Look::Orange => Palette {
+                face: PLAQUE,
+                light: PLAQUE_LIGHT,
+                dark: PLAQUE_DARK,
+                darker: PLAQUE_DARK,
+                bevel: BX,
+                groove: false,
+                shadow: 0,
+                shadow_c: [0; 3],
+                title: PLAQUE_TITLE,
+                ink: PLAQUE_INK,
+                dim: PLAQUE_DARK,
+                band: PLAQUE_DARK,
+                band_ink: PLAQUE_LIGHT,
+                band_dim: PLAQUE,
+                rule: PLAQUE_DARK,
+            },
+            // retail's colours, sampled from the captures; title, dim and the band's inks
+            // are ours (retail's menus select nothing)
+            Look::Stone => Palette {
+                face: [170, 170, 136],
+                light: [204, 238, 238],
+                dark: [102, 68, 0],
+                darker: [68, 34, 0],
+                bevel: 2,
+                groove: true,
+                shadow: 3,
+                shadow_c: [10, 8, 4],
+                title: [150, 150, 116],
+                ink: [0, 0, 0],
+                dim: [118, 108, 70],
+                band: [102, 68, 0],
+                band_ink: [204, 238, 238],
+                band_dim: [170, 170, 136],
+                rule: [102, 68, 0],
+            },
+        }
+    }
+
+    /// Pixels from the plaque's edge to its inside: bevel, and groove with its face pixel.
+    fn border(self) -> i32 {
+        let p = self.palette();
+        p.bevel + if p.groove { 2 } else { 0 }
+    }
 }
 
 /// Where a panel is drawn.
@@ -76,13 +173,15 @@ pub enum Anchor {
     At(i32, i32),
 }
 
-/// Panel margins in panel pixels: bevel and text margin, x and y (plaques and menus).
-const BX: i32 = 2;
-const BY: i32 = 2;
-const MX: i32 = 6;
-const MY: i32 = 4;
-/// Text line pitch in panel pixels.
-const LINE: i32 = 20;
+/// Panel margins in panel (retail) pixels: bevel and text margin, x and y (plaques and
+/// menus).
+const BX: i32 = 1;
+const BY: i32 = 1;
+const MX: i32 = 3;
+const MY: i32 = 2;
+/// Leading between text lines in panel pixels: a line's pitch is the font's cell height plus
+/// this (the small font: 6 + 2; the 8×8 font: 8 + 2).
+const LEADING: i32 = 2;
 
 // plaque colours (picked from memory of the original; to be matched against a capture)
 pub const PLAQUE: [u8; 3] = [214, 112, 34];
@@ -99,11 +198,247 @@ const ROLL_LIGHT: [u8; 3] = [214, 176, 120];
 const EDGE: [u8; 3] = [64, 40, 20];
 const INK: [u8; 3] = [48, 28, 14];
 
-/// Compose a scroll with the message, centred line by line. The panel is composed in
-/// "hires" pixels, half as wide as tall: the font's strokes are two columns wide, made for the
-/// Amiga's 640-pixel modes, so each font row is drawn two image rows tall and glyphs advance
-/// a fixed 8 columns (the font carries its own spacing). Square pixels make it look stretched.
-fn compose_scroll(font: Option<&Image>, lines: &[String]) -> (u32, u32, Vec<u8>) {
+/// A bitmap font from the bake: glyph cells side by side in one image, one font bit per
+/// panel pixel (alpha), a fixed advance.
+pub struct Font {
+    img: Image,
+    first: u32,
+    count: u32,
+    cell: (i32, i32),
+    advance: i32,
+}
+
+/// The `font` entry of `ui/message.json`: the small font's sheet and metrics.
+#[derive(serde::Deserialize)]
+struct FontSpec {
+    file: String,
+    first: u32,
+    count: u32,
+    cell: (i32, i32),
+    advance: i32,
+}
+
+impl Font {
+    /// The UI font: retail's small font when the bake has it (`ui/message.json` names it),
+    /// else the 8×8 menu font (`Font::load_large`).
+    pub fn load(data_dir: &Path) -> Option<Font> {
+        Font::load_small(data_dir).or_else(|| Font::load_large(data_dir))
+    }
+
+    /// Retail's small font (`font_small` `$1F08`: ' '..'^', 5×5 glyphs in 8×6 cells,
+    /// advance 6), as `ui/message.json` describes it.
+    pub fn load_small(data_dir: &Path) -> Option<Font> {
+        let j = std::fs::read(data_dir.join("ui/message.json")).ok()?;
+        #[derive(serde::Deserialize)]
+        struct M {
+            font: Option<FontSpec>,
+        }
+        let f = serde_json::from_slice::<M>(&j).ok()?.font?;
+        let img = load_png(&data_dir.join(&f.file)).ok()?;
+        Some(Font {
+            img,
+            first: f.first,
+            count: f.count,
+            cell: f.cell,
+            advance: f.advance,
+        })
+    }
+
+    /// The 8×8 font of retail's title menu and pause box (`ui/font.png`, '!'..'z').
+    pub fn load_large(data_dir: &Path) -> Option<Font> {
+        let img = load_png(&data_dir.join("ui/font.png")).ok()?;
+        Some(Font {
+            count: img.w / 8,
+            img,
+            first: 0x21,
+            cell: (8, 8),
+            advance: 8,
+        })
+    }
+
+    /// Panel pixels from one glyph to the next.
+    pub fn advance(&self) -> i32 {
+        self.advance
+    }
+
+    /// A glyph cell's height (the small font: 6, its last row the gap under the letters).
+    pub fn height(&self) -> i32 {
+        self.cell.1
+    }
+
+    /// Line pitch: the cell and `LEADING`.
+    pub fn line(&self) -> i32 {
+        self.cell.1 + LEADING
+    }
+
+    /// The width of `text` in panel pixels.
+    pub fn width(&self, text: &str) -> i32 {
+        text.chars().count() as i32 * self.advance
+    }
+
+    /// The glyph index of `c`: a letter the font lacks in lower case is drawn in upper case
+    /// (the small font has no '`'..'z'); None for a character it has no glyph for.
+    fn glyph(&self, c: char) -> Option<u32> {
+        let mut c = c as u32;
+        if (0x61..=0x7A).contains(&c) && self.first + self.count <= 0x61 {
+            c -= 0x20;
+        }
+        c.checked_sub(self.first).filter(|&g| g < self.count)
+    }
+
+    /// Draw one line of `text` with its top-left at (x, y) into `put`.
+    fn draw(&self, text: &str, (x, y): (i32, i32), put: &mut dyn FnMut(i32, i32)) {
+        let (cw, ch) = self.cell;
+        for (k, c) in text.chars().enumerate() {
+            let Some(g) = self.glyph(c) else { continue };
+            for gy in 0..ch {
+                for gx in 0..cw {
+                    let i = ((gy * self.img.w as i32 + g as i32 * cw + gx) * 4 + 3) as usize;
+                    if self.img.rgba.get(i).is_some_and(|&a| a > 127) {
+                        put(x + k as i32 * self.advance + gx, y + gy);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A sign message box's colours (retail's palette indices 10, 7, 6, 5, 4 of the level's
+/// palette, docs/ui.md, Messages), from the bake's `ui/message.json`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct SignLook {
+    pub face: [u8; 3],
+    pub ink: [u8; 3],
+    /// The top and left lines.
+    pub light: [u8; 3],
+    pub bottom: [u8; 3],
+    pub right: [u8; 3],
+}
+
+impl SignLook {
+    /// Retail's box for a sign in a dark cell (`msg_dark` `$1C1E`): everything in one colour
+    /// (index 7, black), so nothing can be read.
+    pub fn dark(c: [u8; 3]) -> SignLook {
+        SignLook {
+            face: c,
+            ink: c,
+            light: c,
+            bottom: c,
+            right: c,
+        }
+    }
+}
+
+/// The sign message colours of every level palette the bake uses (`ui/message.json`).
+pub struct Signs {
+    looks: HashMap<u16, (SignLook, [u8; 3])>,
+}
+
+impl Signs {
+    /// The bake's message colours; None if it has none (Shadoworlds: our orange plaque).
+    pub fn load(data_dir: &Path) -> Option<Signs> {
+        #[derive(serde::Deserialize)]
+        struct C {
+            face: [u8; 3],
+            ink: [u8; 3],
+            light: [u8; 3],
+            bottom: [u8; 3],
+            right: [u8; 3],
+            dark: [u8; 3],
+        }
+        #[derive(serde::Deserialize)]
+        struct M {
+            colours: HashMap<u16, C>,
+        }
+        let j = std::fs::read(data_dir.join("ui/message.json")).ok()?;
+        let m: M = serde_json::from_slice(&j).ok()?;
+        let looks = m
+            .colours
+            .into_iter()
+            .map(|(p, c)| {
+                let l = SignLook {
+                    face: c.face,
+                    ink: c.ink,
+                    light: c.light,
+                    bottom: c.bottom,
+                    right: c.right,
+                };
+                (p, (l, c.dark))
+            })
+            .collect();
+        Some(Signs { looks })
+    }
+
+    /// The message style for a sign on a level in `palette`; `dark`: the sign's cell is dark
+    /// (retail's unreadable box). Our orange plaque if the bake has no colours for it.
+    pub fn style(signs: Option<&Signs>, palette: u16, dark: bool) -> Style {
+        match signs.and_then(|s| s.looks.get(&palette)) {
+            Some(&(l, d)) => Style::Sign(if dark { SignLook::dark(d) } else { l }),
+            None => Style::Plaque,
+        }
+    }
+}
+
+/// Compose a sign's message as retail does (`message_box_draw` `$1CD0`, docs/ui.md, Messages).
+/// Retail measures a line at 6 pixels a character (the font's advance); the box is the
+/// widest line + 3 wide and 6 per line + 3 tall, filled with the face colour; the first line
+/// starts at (W − its width) / 2, every other line at 2 + max(0, (W − its width) / 2 − 1)
+/// (`$25CE`: one pixel further right than the first line's rule), all at row 2 + 6 per line;
+/// then a one-pixel frame around it: top and left in the light colour, bottom and right in
+/// their own (drawn top, bottom, left, right, so the top-right corner is the right line's and
+/// the bottom-left the bottom's).
+fn compose_sign(font: Option<&Font>, lines: &[String], look: &SignLook) -> (u32, u32, Vec<u8>) {
+    let adv = font.map_or(6, Font::advance);
+    let pitch = font.map_or(6, Font::height);
+    let lw = |l: &String| l.chars().count() as i32 * adv;
+    let maxw = lines.iter().map(lw).max().unwrap_or(0);
+    let n = lines.len().max(1) as i32;
+    // the face: bw × (bh + 1), at (1, 1) inside the frame
+    let (bw, bh) = (maxw + 3, pitch * n + 2);
+    let (w, h) = (bw + 2, bh + 3);
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    let mut put = |x: i32, y: i32, c: [u8; 3]| {
+        if x >= 0 && y >= 0 && x < w && y < h {
+            let i = ((y * w + x) * 4) as usize;
+            px[i..i + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+        }
+    };
+    for y in 1..=bh + 1 {
+        for x in 1..=bw {
+            put(x, y, look.face);
+        }
+    }
+    if let Some(f) = font {
+        for (k, l) in lines.iter().enumerate() {
+            let x = if k == 0 {
+                (bw - lw(l)) / 2
+            } else {
+                2 + ((bw - lw(l)) / 2 - 1).max(0)
+            };
+            f.draw(l, (1 + x, 1 + 2 + pitch * k as i32), &mut |x, y| {
+                put(x, y, look.ink)
+            });
+        }
+    }
+    for x in 0..w {
+        put(x, 0, look.light);
+        put(x, h - 1, look.bottom);
+    }
+    for y in 0..h - 1 {
+        put(0, y, look.light);
+        put(w - 1, y, look.right);
+    }
+    (w as u32, h as u32, px)
+}
+
+/// A font's advance, cell height and line pitch (the small font's when there is none).
+fn metrics(font: Option<&Font>) -> (i32, i32, i32) {
+    font.map_or((6, 6, 6 + LEADING), |f| (f.advance(), f.height(), f.line()))
+}
+
+/// Compose a scroll with the message, centred line by line.
+fn compose_scroll(font: Option<&Font>, lines: &[String]) -> (u32, u32, Vec<u8>) {
+    let (adv, gh, line) = metrics(font);
     let cols = lines
         .iter()
         .map(|l| l.chars().count())
@@ -111,10 +446,9 @@ fn compose_scroll(font: Option<&Image>, lines: &[String]) -> (u32, u32, Vec<u8>)
         .unwrap_or(0)
         .max(8) as i32;
     let rows = lines.len().max(1) as i32;
-    // one text line: 8 font rows × 2, plus 4 rows of leading
-    let (tw, th) = (cols * 8, rows * 20 - 4);
+    let (tw, th) = (cols * adv, rows * line - (line - gh));
     // parchment sheet inside two rolled ends
-    let (mx, my, roll) = (16, 14, 10);
+    let (mx, my, roll) = (8, 7, 5);
     let w = tw + 2 * mx;
     let h = th + 2 * my + 2 * roll;
     let mut px = vec![0u8; (w * h * 4) as usize];
@@ -124,11 +458,11 @@ fn compose_scroll(font: Option<&Image>, lines: &[String]) -> (u32, u32, Vec<u8>)
             px[i..i + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
         }
     };
-    // sheet, inset 3 px from the rolls' ends, darkening towards its sides
+    // sheet, inset 1 px from the rolls' ends, darkening towards its sides
     for y in roll..h - roll {
-        for x in 3..w - 3 {
-            let edge = x == 3 || x == w - 4;
-            let shade = x < 6 || x >= w - 6;
+        for x in 1..w - 1 {
+            let edge = x == 1 || x == w - 2;
+            let shade = x < 3 || x >= w - 3;
             put(
                 x,
                 y,
@@ -154,7 +488,7 @@ fn compose_scroll(font: Option<&Image>, lines: &[String]) -> (u32, u32, Vec<u8>)
                 }
                 let c = if dy == 0 || dy == roll - 1 || x == 0 || x == w - 1 {
                     EDGE
-                } else if ry == 2 || ry == 3 {
+                } else if ry == 1 {
                     ROLL_LIGHT
                 } else {
                     ROLL
@@ -170,42 +504,25 @@ fn compose_scroll(font: Option<&Image>, lines: &[String]) -> (u32, u32, Vec<u8>)
     (w as u32, h as u32, px)
 }
 
-/// Draw `lines` in the font into `put`, each line centred in `tw`, starting at (x, y), in
-/// half-width pixels (font rows doubled), lines 20 rows apart.
+/// Draw `lines` in the font into `put`, each line centred in `tw`, starting at (x, y), one
+/// font bit per panel pixel, lines the font's pitch apart.
 fn draw_text(
-    font: &Image,
+    font: &Font,
     lines: &[String],
     (x, y): (i32, i32),
     tw: i32,
     put: &mut dyn FnMut(i32, i32),
 ) {
-    let glyphs = (font.w / 8) as i32;
     for (r, line) in lines.iter().enumerate() {
-        let len = line.chars().count() as i32;
-        let x0 = x + (tw - len * 8) / 2;
-        let y0 = y + r as i32 * 20;
-        for (k, ch) in line.chars().enumerate() {
-            let g = ch as i32 - 0x21;
-            if !(0..glyphs).contains(&g) {
-                continue;
-            }
-            for gy in 0..8 {
-                for gx in 0..8 {
-                    let i = ((gy * font.w as i32 + g * 8 + gx) * 4 + 3) as usize;
-                    if font.rgba[i] > 127 {
-                        put(x0 + k as i32 * 8 + gx, y0 + 2 * gy);
-                        put(x0 + k as i32 * 8 + gx, y0 + 2 * gy + 1);
-                    }
-                }
-            }
-        }
+        let x0 = x + (tw - font.width(line)) / 2;
+        font.draw(line, (x0, y + r as i32 * font.line()), put);
     }
 }
 
 /// A wall plaque: an orange rectangle, light bevel along the top and left, dark along the
-/// bottom and right, fitted around the monospace text with a small margin. Half-width pixels
-/// like the text (bevels 2 columns × 2 rows, i.e. one original pixel).
-fn compose_plaque(font: Option<&Image>, lines: &[String]) -> (u32, u32, Vec<u8>) {
+/// bottom and right, fitted around the monospace text with a small margin (bevels one pixel).
+fn compose_plaque(font: Option<&Font>, lines: &[String]) -> (u32, u32, Vec<u8>) {
+    let (adv, gh, line) = metrics(font);
     let cols = lines
         .iter()
         .map(|l| l.chars().count())
@@ -213,11 +530,11 @@ fn compose_plaque(font: Option<&Image>, lines: &[String]) -> (u32, u32, Vec<u8>)
         .unwrap_or(1)
         .max(1) as i32;
     let rows = lines.len().max(1) as i32;
-    let (tw, th) = (cols * 8, rows * 20 - 4);
+    let (tw, th) = (cols * adv, rows * line - (line - gh));
     let (bx, by, mx, my) = (BX, BY, MX, MY);
     let (w, h) = (tw + 2 * (bx + mx), th + 2 * (by + my));
     let mut px = vec![0u8; (w * h * 4) as usize];
-    fill_plaque(&mut px, w, h);
+    fill_plaque(&mut px, w, &Look::Orange.palette(), (0, 0, w, h));
     let mut put = |x: i32, y: i32, c: [u8; 3]| {
         if x >= 0 && y >= 0 && x < w && y < h {
             let i = ((y * w + x) * 4) as usize;
@@ -232,18 +549,29 @@ fn compose_plaque(font: Option<&Image>, lines: &[String]) -> (u32, u32, Vec<u8>)
     (w as u32, h as u32, px)
 }
 
-/// Fill a `w`×`h` RGBA image with a plaque: light bevel along the top and left, dark along
-/// the bottom and right, the corners split diagonally like a raised panel.
-fn fill_plaque(px: &mut [u8], w: i32, h: i32) {
-    for y in 0..h {
-        for x in 0..w {
-            let (l, t, r, b) = (x / BX, y / BY, (w - 1 - x) / BX, (h - 1 - y) / BY);
-            let c = if l.min(t) == 0 && !(r == 0 && t != 0) && !(b == 0 && l != 0) {
-                PLAQUE_LIGHT
-            } else if r.min(b) == 0 {
-                PLAQUE_DARK
+/// Fill the rectangle `rect` (x, y, w, h) of a `w`-wide RGBA image with a plaque in palette
+/// `p`: light bevel along the top and left, dark along the bottom and right, the corners
+/// split diagonally like a raised panel (a corner pixel between the two is light); with a
+/// groove, one face pixel inside the bevel and a sunken line (dark top and left, light
+/// bottom and right).
+fn fill_plaque(px: &mut [u8], w: i32, p: &Palette, (x0, y0, rw, rh): (i32, i32, i32, i32)) {
+    let n = p.bevel;
+    for y in y0..y0 + rh {
+        for x in x0..x0 + rw {
+            let (l, t, r, b) = (x - x0, y - y0, x0 + rw - 1 - x, y0 + rh - 1 - y);
+            let (lt, rb) = (l.min(t), r.min(b));
+            let c = if lt.min(rb) < n {
+                if lt <= rb {
+                    p.light
+                } else if rb == 0 {
+                    p.darker
+                } else {
+                    p.dark
+                }
+            } else if p.groove && lt.min(rb) == n + 1 {
+                if lt <= rb { p.dark } else { p.light }
             } else {
-                PLAQUE
+                p.face
             };
             let i = ((y * w + x) * 4) as usize;
             px[i..i + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
@@ -251,29 +579,13 @@ fn fill_plaque(px: &mut [u8], w: i32, h: i32) {
     }
 }
 
-/// The original 8×8 font (`ui/font.png`), for composing a `Canvas`.
-pub struct Font(Image);
-
-impl Font {
-    /// The bake's font, if it has one.
-    pub fn load(data_dir: &Path) -> Option<Font> {
-        load_png(&data_dir.join("ui/font.png")).ok().map(Font)
-    }
-}
-
-/// A panel composed by the caller, in panel pixels: half-width "hires" pixels like the text
-/// panels (see `compose_scroll`), so a glyph is 8 wide and 16 tall, and an original (lores)
-/// pixel, such as a sprite's, is 2×2. Transparent where nothing is drawn.
+/// A panel composed by the caller, in panel pixels: retail pixels like the text panels, so a
+/// font bit and a sprite's pixel are one each. Transparent where nothing is drawn.
 pub struct Canvas {
     pub w: i32,
     pub h: i32,
     px: Vec<u8>,
 }
-
-/// Text line pitch for `Canvas::text`, in panel pixels (a glyph is 16 tall).
-pub const TEXT_H: i32 = 16;
-/// A glyph's advance in panel pixels.
-pub const GLYPH_W: i32 = 8;
 
 impl Canvas {
     /// A transparent canvas.
@@ -288,7 +600,7 @@ impl Canvas {
     /// A canvas filled with a plaque (the wall sign's look).
     pub fn plaque(w: u32, h: u32) -> Canvas {
         let mut c = Canvas::new(w, h);
-        fill_plaque(&mut c.px, c.w, c.h);
+        fill_plaque(&mut c.px, c.w, &Look::Orange.palette(), (0, 0, c.w, c.h));
         c
     }
 
@@ -343,22 +655,15 @@ impl Canvas {
     /// `text` in the font with its top-left at (x, y), left-aligned, one line.
     pub fn text(&mut self, font: Option<&Font>, x: i32, y: i32, text: &str, ink: [u8; 3]) {
         if let Some(f) = font {
-            let line = [text.to_string()];
-            let tw = text.chars().count() as i32 * GLYPH_W;
-            draw_text(&f.0, &line, (x, y), tw, &mut |px, py| self.put(px, py, ink));
+            f.draw(text, (x, y), &mut |px, py| self.put(px, py, ink));
         }
     }
 
-    /// An image (an original-resolution sprite) with its top-left at (x, y), each of its
-    /// pixels 2·`scale` panel pixels square when `scale` > 0 (an original pixel is 2×2 panel
-    /// pixels), or shrunk by keeping every `−scale`-th pixel when < 0. Alpha below half is
-    /// left out.
+    /// An image (a retail-resolution sprite) with its top-left at (x, y), each of its pixels
+    /// `scale` panel pixels square when `scale` > 0, or shrunk by keeping every `−scale`-th
+    /// pixel when < 0. Alpha below half is left out.
     fn blit(&mut self, img: &Image, x: i32, y: i32, scale: i32) {
-        let (s, step) = if scale > 0 {
-            (2 * scale, 1)
-        } else {
-            (2, -scale)
-        };
+        let (s, step) = if scale > 0 { (scale, 1) } else { (1, -scale) };
         let (iw, ih) = (img.w as i32, img.h as i32);
         for py in 0..ih / step {
             for px in 0..iw / step {
@@ -372,16 +677,16 @@ impl Canvas {
         }
     }
 
-    /// An original-resolution image with its top-left at (x, y), each of its pixels 2×2
-    /// panel pixels (an original pixel); alpha below half is left out.
+    /// A retail-resolution image with its top-left at (x, y), one panel pixel per image
+    /// pixel; alpha below half is left out.
     pub fn image(&mut self, img: &Image, x: i32, y: i32) {
         self.blit(img, x, y, 1);
     }
 
-    /// An original-resolution image centred in the box (x, y, w, h): as large as the world
-    /// draws it at zoom 2 if it fits, else shrunk to fit.
+    /// A retail-resolution image centred in the box (x, y, w, h): one panel pixel per image
+    /// pixel if it fits, else shrunk to fit.
     pub fn image_in(&mut self, img: &Image, x: i32, y: i32, w: i32, h: i32) {
-        let (iw, ih) = (img.w as i32 * 2, img.h as i32 * 2);
+        let (iw, ih) = (img.w as i32, img.h as i32);
         let scale = if iw <= w && ih <= h {
             1
         } else {
@@ -441,78 +746,93 @@ impl Sprites {
     }
 }
 
-/// A menu: a plaque with its lines left-aligned and the `selected` one inverted.
+/// A menu: a plaque in `look` with its lines left-aligned and the `selected` one inverted.
+#[allow(clippy::too_many_arguments)]
 fn compose_menu(
-    font: Option<&Image>,
+    font: Option<&Font>,
     lines: &[String],
     selected: Option<usize>,
     rules: u64,
     dim: u64,
     title: bool,
+    look: Look,
 ) -> (u32, u32, Vec<u8>) {
     let bit = |mask: u64, r: usize| r < 64 && mask & (1 << r) != 0;
+    let p = look.palette();
+    let e = look.border();
     let cols = lines
         .iter()
         .map(|l| l.chars().count())
         .max()
         .unwrap_or(1)
-        .max(1);
+        .max(1) as i32;
+    let rows = lines.len().max(1) as i32;
+    let (adv, gh, pitch) = metrics(font);
+    let tw = cols * adv;
     // pad to equal length: draw_text centres each line, so equal lines align left
-    let padded: Vec<String> = lines.iter().map(|l| format!("{l:<cols$}")).collect();
-    let (w, h, mut px) = compose_plaque(None, &padded);
-    let w = w as i32;
+    let padded: Vec<String> = lines
+        .iter()
+        .map(|l| format!("{l:<w$}", w = cols as usize))
+        .collect();
+    // the plaque, and its shadow down and right
+    let (pw, ph) = (
+        tw + 2 * (e + MX),
+        rows * pitch - (pitch - gh) + 2 * (e + MY),
+    );
+    let (w, h) = (pw + p.shadow, ph + p.shadow);
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    for y in p.shadow..h {
+        for x in p.shadow..w {
+            let i = ((y * w + x) * 4) as usize;
+            let c = p.shadow_c;
+            px[i..i + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+        }
+    }
+    fill_plaque(&mut px, w, &p, (0, 0, pw, ph));
     let mut put = |x: i32, y: i32, c: [u8; 3]| {
-        if x >= 0 && y >= 0 && x < w && y < h as i32 {
+        if x >= 0 && y >= 0 && x < w && y < h {
             let i = ((y * w + x) * 4) as usize;
             px[i..i + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
         }
     };
-    let tw = cols as i32 * 8;
+    // a line's rows: its band from 1 above the glyph to 1 below, the rule under the band
+    let rule = gh + (pitch - gh) / 2;
     for (r, line) in padded.iter().enumerate() {
-        let y0 = BY + MY + r as i32 * LINE;
+        let y0 = e + MY + r as i32 * pitch;
         let sel = selected == Some(r);
         if title && r == 0 {
-            // from the top bevel down to the rule under the heading
-            for y in BY..y0 + 17 {
-                for x in BX..w - BX {
-                    put(x, y, PLAQUE_TITLE);
+            // from the frame down to the rule under the heading
+            for y in e..y0 + rule {
+                for x in e..pw - e {
+                    put(x, y, p.title);
                 }
             }
         }
         if sel {
-            for y in y0 - 3..y0 + LINE - 3 {
-                for x in BX..w - BX {
-                    put(x, y, PLAQUE_DARK);
+            for y in y0 - (pitch - rule)..y0 + rule {
+                for x in e..pw - e {
+                    put(x, y, p.band);
                 }
             }
         }
         if bit(rules, r) {
-            for x in BX + 2..w - BX - 2 {
-                put(x, y0 + 17, PLAQUE_DARK);
+            for x in e + 1..pw - e - 1 {
+                put(x, y0 + rule, p.rule);
             }
         }
         if let Some(f) = font {
-            // a greyed line selected (an inert setting) keeps looking greyed: the face
-            // colour on the dark band, not the light
-            let ink = if sel && bit(dim, r) {
-                PLAQUE
-            } else if sel {
-                PLAQUE_LIGHT
-            } else if bit(dim, r) {
-                PLAQUE_DARK
-            } else {
-                PLAQUE_INK
+            // a greyed line selected (an inert setting) keeps looking greyed
+            let ink = match (sel, bit(dim, r)) {
+                (true, true) => p.band_dim,
+                (true, false) => p.band_ink,
+                (false, true) => p.dim,
+                (false, false) => p.ink,
             };
-            draw_text(
-                f,
-                std::slice::from_ref(line),
-                (BX + MX, y0),
-                tw,
-                &mut |x, y| put(x, y, ink),
-            );
+            let one = std::slice::from_ref(line);
+            draw_text(f, one, (e + MX, y0), tw, &mut |x, y| put(x, y, ink));
         }
     }
-    (w as u32, h, px)
+    (w as u32, h as u32, px)
 }
 
 impl Overlay {
@@ -579,9 +899,9 @@ impl Overlay {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let font = load_png(&data_dir.join("ui/font.png")).ok();
+        let font = Font::load(data_dir);
         if font.is_none() {
-            eprintln!("no ui/font.png in the bake: messages show without text");
+            eprintln!("no UI font in the bake: messages show without text");
         }
         Ok(Overlay {
             anchor: Anchor::Center,
@@ -608,6 +928,7 @@ impl Overlay {
             return;
         }
         let (w, h, px) = match style {
+            Style::Sign(look) => compose_sign(self.font.as_ref(), lines, &look),
             Style::Plaque => compose_plaque(self.font.as_ref(), lines),
             Style::Scroll => compose_scroll(self.font.as_ref(), lines),
             Style::Menu {
@@ -615,7 +936,8 @@ impl Overlay {
                 rules,
                 dim,
                 title,
-            } => compose_menu(self.font.as_ref(), lines, selected, rules, dim, title),
+                look,
+            } => compose_menu(self.font.as_ref(), lines, selected, rules, dim, title, look),
         };
         self.upload(gpu, w, h, &px, lines.to_vec(), Some(style));
     }
@@ -695,9 +1017,7 @@ impl Overlay {
 
     /// Draw over the finished frame, at its anchor. One panel pixel is `scale` (else
     /// `ui_scale`) screen pixels, whatever the camera zoom (`zoom` is ignored): a whole number
-    /// for text panels so the font stays crisp (a canvas of 2×2 retail pixels may take a half
-    /// step: each retail pixel stays a whole number of screen pixels), shrunk only if the
-    /// window can't fit the panel.
+    /// so the font stays crisp, shrunk only if the window can't fit the panel.
     pub fn draw(&self, gpu: &Gpu, target: &wgpu::TextureView, w: u32, h: u32, zoom: f32) {
         let (Some(Panel { group, .. }), Some((x, y, s))) = (&self.panel, self.layout(w, h, zoom))
         else {
@@ -779,6 +1099,14 @@ impl Overlay {
         p.0 >= x && p.1 >= y && p.0 < x + pw as f32 * s && p.1 < y + ph as f32 * s
     }
 
+    /// Pixels from the shown panel's edge to its text margin's start: its frame.
+    fn border(&self) -> i32 {
+        match self.panel.as_ref().and_then(|p| p.style) {
+            Some(Style::Menu { look, .. }) => look.border(),
+            _ => BX,
+        }
+    }
+
     /// The text column (character) under window pixel `p`, counted from the panel's left text
     /// margin (menus, whose lines are left-aligned).
     pub fn column_at(&self, p: (f32, f32), w: u32, h: u32, zoom: f32) -> Option<usize> {
@@ -786,8 +1114,9 @@ impl Overlay {
             return None;
         }
         let (x, _, s) = self.layout(w, h, zoom)?;
-        let px = ((p.0 - x) / s) as i32 - (BX + MX);
-        (px >= 0).then_some((px / 8) as usize)
+        let px = ((p.0 - x) / s) as i32 - (self.border() + MX);
+        let adv = metrics(self.font.as_ref()).0;
+        (px >= 0).then_some((px / adv) as usize)
     }
 
     /// The text line of the shown panel under window pixel `p` (menus: which entry).
@@ -796,15 +1125,52 @@ impl Overlay {
             return None;
         }
         let (_, y, s) = self.layout(w, h, zoom)?;
-        let py = ((p.1 - y) / s) as i32 - (BY + MY - 3);
+        let py = ((p.1 - y) / s) as i32 - (self.border() + MY - 1);
         let n = self.panel.as_ref()?.lines.len();
-        (py >= 0).then_some((py / LINE) as usize).filter(|&r| r < n)
+        let line = metrics(self.font.as_ref()).2;
+        (py >= 0).then_some((py / line) as usize).filter(|&r| r < n)
     }
 }
 
-/// Screen pixels per panel pixel: the same at every camera zoom (the user's decision,
-/// 2026-12-06), growing only with the window: 1 up to 1439 pixels tall, 2 up to 2159, and so
-/// on. The `zoom` the panel methods still take is ignored.
+/// Screen pixels per panel (retail) pixel when the caller sets none: the same at every
+/// camera zoom (the user's decision, 2026-12-06), growing only with the window: 2 up to 1439
+/// pixels tall, 4 up to 2159, and so on. The `zoom` the panel methods still take is ignored.
 pub fn ui_scale(window_h: u32) -> f32 {
-    (window_h as f32 / 720.0).floor().max(1.0)
+    2.0 * (window_h as f32 / 720.0).floor().max(1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Retail's message box (`$1CD0`): widest line + 3 by 6 per line + 3, framed; the frame's
+    /// top-right corner is the right line's, the bottom-left the bottom's (docs/ui.md,
+    /// Messages; the sizes SIGN.py logged: 69×26 for four lines of 11, 69×14 for two).
+    #[test]
+    fn sign_box_layout() {
+        let look = SignLook {
+            face: [10; 3],
+            ink: [7; 3],
+            light: [6; 3],
+            bottom: [5; 3],
+            right: [4; 3],
+        };
+        let lines: Vec<String> = ["BEYOND THIS", "POINT LIES", "GREAT EVIL", "TURN BACK"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let (w, h, px) = compose_sign(None, &lines, &look);
+        assert_eq!((w, h), (69 + 2, 26 + 3));
+        let at = |x: u32, y: u32| px[((y * w + x) * 4) as usize];
+        assert_eq!(at(0, 0), 6);
+        assert_eq!(at(w - 1, 0), 4, "top right: the right line");
+        assert_eq!(at(0, h - 1), 5, "bottom left: the bottom line");
+        assert_eq!(at(w - 1, h - 1), 5);
+        assert_eq!(at(0, h - 2), 6);
+        assert_eq!(at(w - 1, h - 2), 4);
+        assert_eq!(at(1, 1), 10);
+        assert_eq!(at(w - 2, h - 2), 10);
+        let (_, h2, _) = compose_sign(None, &lines[..2], &look);
+        assert_eq!(h2, 14 + 3);
+    }
 }

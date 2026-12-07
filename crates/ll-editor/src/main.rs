@@ -22,12 +22,14 @@
 //! usage: ll-editor [--game shadowlands|shadoworlds] [--data <BAKE_DIR>] [--level N] [--focus X,Y] [--yaw DEG] [--zoom Z]
 //!                  [--lit] [--nocut] [--show-hidden] [--ssaa 1-4] [--variant 0-3] [--floor-edges 0-2] [--ticks N]
 //!                  [--size WxH] [--shot out.png] [--hover X,Y] [--use X,Y] [--door-open T] [--no-debug]
-//!                  [--sky-drift N]
+//!                  [--sky-drift N] [--read ID]
 //!   --game G: play game G (sl/sw for short; default shadowlands) from assets/baked/G/,
 //!             baked or updated first from gamedata/G/ when needed (gamedata/README.md).
 //!             --data opens a bake directly, as it is; its bake.json names the game.
 //!   --hover X,Y (with --shot): highlight the object a cursor at that pixel would pick
 //!   --use X,Y: operate the object a cursor at that pixel would pick, before --ticks
+//!   --read ID (with --shot): show the message of the object with global id ID on the level
+//!             (a sign a click can't reach, e.g. level 1's 10014 under 12068)
 //!   --door-open T: show every door at open amount T (0–1), to inspect the door animation
 //!   --sky-drift N: sky tiles the background drifts while the view crosses the level (default 3)
 
@@ -57,6 +59,7 @@ struct Args {
     debug: bool,
     hover: Option<(f32, f32)>,
     use_at: Option<(f32, f32)>,
+    read: Option<u16>,
     door_open: Option<f32>,
     ticks: u64,
     size: (u32, u32),
@@ -85,6 +88,7 @@ fn parse_args() -> Result<Args> {
         debug: true,
         hover: None,
         use_at: None,
+        read: None,
         door_open: None,
         ticks: 0,
         size: (1280, 800),
@@ -116,6 +120,7 @@ fn parse_args() -> Result<Args> {
             "--no-debug" => a.debug = false,
             "--door-open" => a.door_open = Some(v()?.parse()?),
             "--use" => a.use_at = Some(pair(&v()?, ',', "--use X,Y")?),
+            "--read" => a.read = Some(v()?.parse()?),
             "--hover" => a.hover = Some(pair(&v()?, ',', "--hover X,Y")?),
             "--debug" => a.debug = true,
             "--ticks" => a.ticks = v()?.parse()?,
@@ -211,12 +216,19 @@ fn headless(args: &Args, world: &World, out: &std::path::Path) -> Result<()> {
     let (w, h) = args.size;
     let px = ll_render::capture(&gpu, args.size, |view| {
         r.render(&gpu, world, &cam, view, w, h, 0.0)?;
-        // --use on a sign: show its message scroll, as a click would
-        if let Some(c) = args.use_at
-            && let Some(lines) = pick(world, &cam, args.size, c).and_then(|i| world.message(i))
+        // --use on a sign: show its message, as a click would; --read: a sign by id
+        let read = args
+            .read
+            .and_then(|id| world.level.objects.iter().position(|o| o.id == id));
+        if let Some(lines) = read
+            .or_else(|| args.use_at.and_then(|c| pick(world, &cam, args.size, c)))
+            .and_then(|i| world.message(i))
         {
             let mut ov = ui::Overlay::new(&gpu, &args.data, ll_render::COLOR_FORMAT)?;
-            ov.set_message(&gpu, Some((lines, ui::Style::Plaque)));
+            let signs = ui::Signs::load(&args.data);
+            let pal = world.data.levels[world.level.index].palette;
+            let style = ui::Signs::style(signs.as_ref(), pal, false);
+            ov.set_message(&gpu, Some((lines, style)));
             ov.draw(&gpu, view, w, h, cam.zoom);
         }
         Ok(())
@@ -263,6 +275,8 @@ struct WindowState {
     win: WindowSurface,
     renderer: Renderer,
     overlay: ui::Overlay,
+    /// The bake's sign message colours (`ui/message.json`).
+    signs: Option<ui::Signs>,
 }
 
 fn run_window(args: Args, world: World) -> Result<()> {
@@ -299,6 +313,7 @@ impl App {
             win,
             renderer,
             overlay,
+            signs: ui::Signs::load(&self.args.data),
         });
         Ok(())
     }
@@ -529,17 +544,20 @@ impl ApplicationHandler for App {
                 let Some(frame) = s.win.frame() else { return };
                 let view = frame.texture.create_view(&Default::default());
                 let (w, h) = s.win.size();
-                if let Err(e) = s
-                    .renderer
-                    .render(&s.win.gpu, &self.world, &self.cam, &view, w, h, time)
+                if let Err(e) =
+                    s.renderer
+                        .render(&s.win.gpu, &self.world, &self.cam, &view, w, h, time)
                 {
                     eprintln!("render: {e:#}");
                 }
-                // signs show as plaques (scroll items will use ui::Style::Scroll)
+                // signs show in retail's box, always readable here (the debug view ignores
+                // the dark cell's black box); scroll items will use ui::Style::Scroll
+                let pal = self.world.data.levels[self.world.level.index].palette;
+                let style = ui::Signs::style(s.signs.as_ref(), pal, false);
                 let msg = self
                     .reading
                     .and_then(|i| self.world.message(i))
-                    .map(|m| (m, ui::Style::Plaque));
+                    .map(|m| (m, style));
                 s.overlay.set_message(&s.win.gpu, msg);
                 s.overlay.draw(&s.win.gpu, &view, w, h, self.cam.zoom);
                 s.win.present(frame);

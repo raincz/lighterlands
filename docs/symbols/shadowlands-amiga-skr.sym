@@ -26,12 +26,18 @@ $1402   objects_rebase              rebase level object list into the global tab
 $144A   objtab_free_n               free $1388 records from a0
 $1466   level_bank_replace          replace level d1's packed list in the bank $37020 (index $36FD8), shifting the others
 $14F0   objlist_crunch              cruncher for packed object lists (pairs with $43DC)
+$16A0   fill_rect                   fill (d0, d1) d2 wide, d3+1 rows in colour d4 into screen a1 (solid; $180E set = dithered)
 $1932   scroll_name_check           scroll is named by spell only if member $358D0 has the magic level
 $1B4E   item_name_spells            [data] item-name entries ($FF,spell,name): FIREBALL..UNDEAD (15 spells)
 $1C1E   msg_dark                    [data] byte: message cell is dark -> box drawn in colour 7
 $1C20   show_message_id             show the text.dat message with id d0 (if found)
+$1C9A   show_message_text           show the message text at a0 (game over) like show_message_id
+$1CD0   message_box_draw            message box: measure lines (6 px a char, 6 a line), face colour 10, text 7, frame 6/5/6/4 ($1C1E: all 7), centred at (160,100)
+$1E28   msg_box_rect                [data] words: message box x, y, w, h (then $1E30 the first line's width)
 $1E32   text_find                   find text id d0 in the text buffer $44020; d0 = -1 if absent
+$1E5C   screen_line                 one-pixel line (d0,d1)-(d2,d3) in colour d4 into the screen buffer *$186E8
 $1F08   font_small                  [data] the panel's small font: 16 bytes per character code (6 row words, bit 15 leftmost; byte 12 = advance, 0 -> 6), ' '..'^' used
+$251E   text_centre_flag            [data] byte: text_small centres each line after a newline in the message box ($25CE)
 $2520   text_small                  draw a NUL-terminated string in the small font at (d0, d1), colour d2, into screen buffer a1 (OR, transparent background)
 $2A22   wall_remove_process         drain $2A92: sfx 9, clear edge bits 3/7/5 (north) or 2/6/4 (west)
 $2A7C   wall_remove_queue           api_7e: queue cell*2|edge for removal (destroy)
@@ -360,6 +366,7 @@ $12E4C  inv_portrait_zones          [data] 4 x (x,y) 54x47 portrait zones
 $12E5E  inv_ring_zones              [data] 8 x (x,y) 8x8 ring-rotation buttons (2 per member)
 $12E80  inv_buttons                 [data] 3 zones: force button, sleep, exit
 $12E8E  inv_mouth_zone_pos          [data] (148,165) 16x16 zone
+$13360  modal_wait                  cursor mode 8 with the sword; wait until the dialog is answered ($34B4A); the game stands still
 $133F6  ui_mode_modal               cursor mode 8: modal dialog buttons; Return confirms a single-button box
 $13492  cmd_process                 run queued commands for idle/walking members
 $134E4  cmd_jt                      [data] command handlers (0 walk ... 5 throw ...)

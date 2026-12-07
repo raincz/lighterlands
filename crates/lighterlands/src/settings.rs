@@ -14,8 +14,9 @@
 //!   step; about a fifth to a quarter of the window's height), stepped down until the
 //!   panels' bounding box over all layouts fits;
 //! - the **plaque scale** (menus, stand-in panels, WIZARD panel, messages) counts screen
-//!   pixels per plaque pixel (a glyph 8×16), whole steps so the font stays crisp; Auto:
-//!   below 1280×720 1X, from 1280×720 2X, from 3840×2160 4X (the share of 1920×1080's 2X).
+//!   pixels per retail pixel too (a glyph of retail's small font 5×5, advancing 6), whole
+//!   steps so the font stays crisp; Auto: below 1280×720 2X, from 1280×720 3X, from
+//!   1920×1080 4X, from 2560×1440 5X, from 3840×2160 8X.
 
 use std::path::{Path, PathBuf};
 
@@ -196,9 +197,13 @@ pub const SETTINGS: [Setting; 8] = [
             ("2", "2X"),
             ("3", "3X"),
             ("4", "4X"),
+            ("5", "5X"),
+            ("6", "6X"),
+            ("7", "7X"),
+            ("8", "8X"),
         ],
         default: 0,
-        help: "MENUS, MESSAGES AND THE STAND-IN PANELS",
+        help: "SCREEN PIXELS PER RETAIL PIXEL: MENUS, PLAQUES",
         inert: false,
     },
     // read every frame by main.rs (RedrawRequested -> `Panels::layout`) and at start; Tab
@@ -424,9 +429,18 @@ pub const PANEL_STEPS: [(u32, u32, u32); 4] = [
 ];
 const PANEL_BASE: u32 = 2;
 
-/// The window-size steps of the Auto plaque scale (user, 2026-12-07: 2X from 1280 wide,
-/// so 2X at 1920×1080); 4K gets 4X, the same share of the screen as 2X at 1920×1080.
-pub const PLAQUE_STEPS: [(u32, u32, u32); 2] = [(1280, 720, 2), (3840, 2160, 4)];
+/// The window-size steps of the Auto plaque scale, in screen pixels per retail pixel. With
+/// retail's small font (5×5 glyphs advancing 6; 2026-12-07) each step is a third above the
+/// 8×8 font's (2X, 3X, 4X, 6X), so a character takes the same width as before (4X at
+/// 1920×1080: 24 pixels) and its letters, 5 rows against the 8×8 font's 4–5 row lower case,
+/// are 20 pixels tall where they were 12–15.
+pub const PLAQUE_STEPS: [(u32, u32, u32); 4] = [
+    (1280, 720, 3),
+    (1920, 1080, 4),
+    (2560, 1440, 5),
+    (3840, 2160, 8),
+];
+const PLAQUE_BASE: u32 = 2;
 
 /// The largest step of `steps` whose width and height the window reaches, else `base`.
 fn step((w, h): (u32, u32), steps: &[(u32, u32, u32)], base: u32) -> u32 {
@@ -455,9 +469,9 @@ pub fn auto_panel_scale((w, h): (u32, u32), span: (u32, u32)) -> u32 {
 }
 
 /// The Auto plaque scale for a window of `w`×`h`: the largest step of `PLAQUE_STEPS` the
-/// window reaches on both sides, else 1.
+/// window reaches on both sides, else 2.
 pub fn auto_plaque_scale(size: (u32, u32)) -> u32 {
-    step(size, &PLAQUE_STEPS, 1)
+    step(size, &PLAQUE_STEPS, PLAQUE_BASE)
 }
 
 /// The scales in effect: the player panel's (per retail pixel) and the plaques'.
@@ -542,15 +556,20 @@ mod tests {
     #[test]
     fn auto_plaque_steps() {
         let a = |w, h| auto_plaque_scale((w, h));
-        assert_eq!(a(1024, 600), 1);
-        assert_eq!(a(1279, 720), 1);
-        assert_eq!(a(1280, 719), 1);
-        assert_eq!(a(1280, 720), 2);
-        assert_eq!(a(1366, 768), 2);
-        assert_eq!(a(1920, 1080), 2);
-        assert_eq!(a(2560, 1440), 2);
-        assert_eq!(a(3840, 2160), 4);
-        assert_eq!(a(2560, 1080), 2);
+        assert_eq!(a(1024, 600), 2);
+        assert_eq!(a(1279, 720), 2);
+        assert_eq!(a(1280, 719), 2);
+        assert_eq!(a(1280, 720), 3);
+        assert_eq!(a(1280, 800), 3);
+        assert_eq!(a(1366, 768), 3);
+        assert_eq!(a(1919, 1080), 3);
+        assert_eq!(a(1920, 1079), 3);
+        assert_eq!(a(1920, 1080), 4);
+        assert_eq!(a(2560, 1440), 5);
+        assert_eq!(a(3840, 2159), 5);
+        assert_eq!(a(3840, 2160), 8);
+        assert_eq!(a(7680, 4320), 8, "no step past 8X");
+        assert_eq!(a(2560, 1080), 4, "the smaller side decides");
     }
 
     /// A choice overrides Auto; the menu's Auto shows what it chose.
@@ -558,11 +577,12 @@ mod tests {
     fn scales_follow_the_settings() {
         let mut s = Settings::default();
         let sc = Scales::of(&s, (1920, 1080), SPAN);
-        assert_eq!((sc.panel, sc.plaque), (4, 2));
+        assert_eq!((sc.panel, sc.plaque), (4, 4));
         s.set(Id::PanelScale, 1);
         s.set(Id::PlaqueScale, 2);
         let sc = Scales::of(&s, (1920, 1080), SPAN);
         assert_eq!((sc.panel, sc.plaque, sc.auto_panel), (1, 2, 4));
+        assert_eq!(sc.auto_plaque, 4);
     }
 
     #[test]
@@ -634,7 +654,7 @@ mod tests {
         assert_eq!(Settings::load(&path), Settings::default());
         let mut s = Settings::default();
         s.cycle(Id::PlaqueScale, -1);
-        assert_eq!(s.plaque_scale(), Some(4), "wraps around");
+        assert_eq!(s.plaque_scale(), Some(8), "wraps around");
         s.save(&path);
         assert_eq!(Settings::load(&path), s);
         std::fs::write(&path, [0xff, 0xfe, 0x00, 0x13]).unwrap();

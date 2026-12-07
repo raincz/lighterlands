@@ -162,7 +162,7 @@ It is recomputed when the view recentres and when the leader changes cell.
 - **A lit torch inside a carried chest** lights the cell but doesn't set the flag, so the light lags. This is reachable only by a RAM edit (see above). Seen in the emulator with the torch relit by poke: at fuel ≥ 20 the lit patch stays where it was while the carrier walks, and catches up only when the view scrolls, exactly when the scroll counter `$12898` goes from 6 to 5 (R1_party_6 memwatch, R1_party_9; `tools/retail_cases/R1_party_9.py`). At fuel < 20 the torch's own tick sets `light_dirty` (`ttorch+$1BE`), so it follows within 1–2 ticks. The torch burns there normally, and the chest is not an emitter.
 - **Harness note:** P1, P2, P3 and P8 ran with `light_dirty` poked to `$FFFF`. `light_update` (`$180EA`) only decrements it, so the light was recomputed every tick until the first scroll cleared it.
 
-**Reading needs light.** Examining a sign in a cell with light 0 draws the message box in colour 7 on colour 7: solid black, with no readable text. The same sign by day shows its text on the usual beige box (confirmed in the emulator, P8; `tools/retail_cases/P8.py`).
+**Reading needs light.** Examining a sign in a cell with light 0 draws the message box in colour 7 on colour 7: solid black, with no readable text. The same sign by day shows its text on the usual beige box (confirmed in the emulator, P8; `tools/retail_cases/P8.py`; the box and the light test: [ui.md](ui.md), Messages).
 - **Shadoworlds** draws its examine box with a black interior, a blue bevelled frame (highlight `$68E`) and green text (`$262`). The game is paused while it is shown (tick 166 held for 1.5 s; shadoworlds.md).
 
 ### Day and night

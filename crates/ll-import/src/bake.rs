@@ -24,6 +24,7 @@
 //!                           file names and colours per palette (docs/ui.md, docs/importer.md)
 //!   ui/panel/NAME[.mM].pP.png  its pieces per member tint M and level palette P
 //!   ui/font_small.png       the panel's 6-row font, 8-wide cells from ' ', white on transparent
+//!   ui/message.json         the sign message box: colours per level palette, the small font
 //!   audio/                  music and effects as FLAC, with audio.json (see audio.rs)
 //!   bake.json               what was baked, from which source
 
@@ -965,6 +966,13 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
             "note: no main-screen panel art for this source (ui/panel.json); the game keeps its stand-in panel"
         ),
     }
+    if let Some(mc) = &pc.message {
+        let used: std::collections::BTreeSet<usize> =
+            levels.iter().map(|l| l.extra[0] as usize).collect();
+        let font = pc.panel.as_ref().and_then(|p| p.font.as_ref());
+        let font = font.map(|(first, glyphs)| (*first, glyphs.len()));
+        bake_message(mc, font, &palettes, &used, out)?;
+    }
     let msgs = text::messages(&pc.text)?;
     let tj: serde_json::Map<String, serde_json::Value> = msgs
         .iter()
@@ -1196,6 +1204,46 @@ fn rail_type(m: &module::Module, black: u8) -> RailType {
         profile,
         tube_px,
     }
+}
+
+/// The message box (`games::MessageColours`, docs/ui.md, Messages): `ui/message.json`, its
+/// colours as RGB per level palette the levels use, and the small font's sheet (written by
+/// `bake_panel`) if the source has it.
+fn bake_message(
+    mc: &games::MessageColours,
+    small_font: Option<(u8, usize)>,
+    palettes: &[Vec<st::Rgb>],
+    used: &std::collections::BTreeSet<usize>,
+    out: &Path,
+) -> Result<()> {
+    let mut colours = serde_json::Map::new();
+    for &p in used {
+        let pal = palettes
+            .get(p)
+            .with_context(|| format!("level palette {p} out of range"))?;
+        let c = |i: u8| serde_json::json!(pal[i as usize]);
+        colours.insert(
+            p.to_string(),
+            serde_json::json!({
+                "face": c(mc.face), "ink": c(mc.ink), "light": c(mc.light),
+                "bottom": c(mc.bottom), "right": c(mc.right), "dark": c(mc.dark),
+            }),
+        );
+    }
+    let mut j = serde_json::json!({ "colours": colours });
+    if let Some((first, count)) = small_font {
+        // the sheet `bake_panel` writes: retail's small font, every advance byte 0 (= 6)
+        j["font"] = serde_json::json!({
+            "file": "ui/font_small.png", "first": first, "count": count,
+            "cell": [8, 6], "advance": 6,
+        });
+    }
+    fs::create_dir_all(out.join("ui"))?;
+    fs::write(
+        out.join("ui/message.json"),
+        serde_json::to_string_pretty(&j)?,
+    )?;
+    Ok(())
 }
 
 /// The main screen's per-member panel (`games::PanelPieces`, docs/ui.md): every piece per level

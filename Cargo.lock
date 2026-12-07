@@ -1153,6 +1153,8 @@ dependencies = [
  "image",
  "ll-sim",
  "pollster",
+ "serde",
+ "serde_json",
  "wgpu",
  "winit",
 ]

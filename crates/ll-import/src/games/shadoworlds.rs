@@ -186,6 +186,9 @@ pub fn load(s: &Sources) -> Result<Pieces> {
         // its panel (a figure with head, arms and legs; cursor modes `$C32E`) is drawn by
         // different code and isn't traced yet (docs/ui.md, Shadoworlds)
         panel: None,
+        // its examine box (black inside, a blue bevelled frame, green text: party.md,
+        // Light) isn't traced to palette indices
+        message: None,
         provenance,
     })
 }

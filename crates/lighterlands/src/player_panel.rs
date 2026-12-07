@@ -17,10 +17,9 @@
 //! - `Panels` holds them for the members shown: now the wizard alone; the party's four are
 //!   four entries.
 //!
-//! Panel pixels are the retail screen's, drawn 2×2 into a `Canvas` (an original pixel, as
-//! the world draws at zoom 2), shown at the player panel scale (`Panels::scale`: screen
-//! pixels per retail pixel, the settings' Auto or a choice, `settings.rs`), whatever the
-//! zoom.
+//! Panel pixels are the retail screen's, one per `Canvas` pixel, shown at the player panel
+//! scale (`Panels::scale`: screen pixels per retail pixel, the settings' Auto or a choice,
+//! `settings.rs`), whatever the zoom.
 
 use anyhow::Result;
 use ll_render::Gpu;
@@ -410,8 +409,7 @@ impl PlayerPanel {
         scale: u32,
     ) {
         self.overlay.anchor = Anchor::At(at.0, at.1);
-        // the canvas has 2×2 pixels per retail pixel
-        self.overlay.scale = Some(scale as f32 / 2.0);
+        self.overlay.scale = Some(scale as f32);
         let p = art.palette(world.data.levels[world.level.index].palette);
         if self.shown.as_ref() == Some(s) && self.palette == p {
             return;
@@ -439,7 +437,7 @@ impl PlayerPanel {
     /// The button under window pixel `p`, if it is on the panel.
     pub fn button_at(&self, art: &Art, p: (f32, f32), (w, h): (u32, u32)) -> Option<Button> {
         let (x, y) = self.overlay.point_at(p, w, h, 1.0)?;
-        art.button_at(x / 2, y / 2)
+        art.button_at(x, y)
     }
 }
 
@@ -449,7 +447,7 @@ impl PlayerPanel {
 /// matched the emulator pixel for pixel.
 fn compose(art: &mut Art, sprites: &mut Sprites, world: &World, s: &Shown, p: u16) -> Canvas {
     let (w, h) = art.size();
-    let mut c = Canvas::new(2 * w as u32, 2 * h as u32);
+    let mut c = Canvas::new(w as u32, h as u32);
     let m = s.art;
     let picture = match s.picture {
         Picture::Dead => "dead",
@@ -472,14 +470,14 @@ fn compose(art: &mut Art, sprites: &mut Sprites, world: &World, s: &Shown, p: u1
             .collect();
         for (file, x, y) in lit {
             if let Some(img) = art.image(&file, m, p) {
-                c.image(img, 2 * x, 2 * y);
+                c.image(img, x, y);
             }
         }
     }
     // the name strip: cleared, then the name in the member's colour
     let n = &art.spec.name;
     let clear = art.colour("clear", m, p);
-    c.fill(2 * n.x, 2 * n.y, 2 * n.w, 2 * n.h, clear);
+    c.fill(n.x, n.y, n.w, n.h, clear);
     let ink = art.colour(&n.colour.clone(), m, p);
     let (nx, ny) = (n.x, n.y);
     text(art, &mut c, &s.name, nx, ny, ink);
@@ -490,7 +488,7 @@ fn compose(art: &mut Art, sprites: &mut Sprites, world: &World, s: &Shown, p: u1
         if s.light {
             let at = art.spec.light_icon;
             if let Some(img) = art.named("light", m, p) {
-                c.image(img, 2 * at.x, 2 * at.y);
+                c.image(img, at.x, at.y);
             }
         }
         if let Some((i, ..)) = s.hand {
@@ -509,7 +507,7 @@ fn compose(art: &mut Art, sprites: &mut Sprites, world: &World, s: &Shown, p: u1
         let b = &art.spec.hp_bar;
         let len = (b.w * hp.min(max) / max.max(1)).max(1);
         let ink = art.colour(&b.colour.clone(), m, p);
-        c.fill(2 * b.x, 2 * b.y, 2 * len, 2 * b.h, ink);
+        c.fill(b.x, b.y, len, b.h, ink);
     }
     c
 }
@@ -538,7 +536,7 @@ fn text(art: &mut Art, c: &mut Canvas, s: &str, x: i32, y: i32, ink: [u8; 3]) {
                 let a = sheet.rgba[((sy * sheet.w as i32 + sx) * 4 + 3) as usize];
                 if a > 127 {
                     let px = x + k as i32 * adv + gx;
-                    c.fill(2 * px, 2 * (y + gy), 2, 2, ink);
+                    c.put(px, y + gy, ink);
                 }
             }
         }
@@ -558,7 +556,7 @@ fn number(art: &mut Art, c: &mut Canvas, badge: &str, taken: bool, v: u32, m: us
     let digits = format!("{:03}", v.min(spec.max));
     let colour = spec.text.colour.clone();
     if let Some(img) = art.named(badge, m, p) {
-        c.image(img, 2 * bx, 2 * by);
+        c.image(img, bx, by);
     }
     let s = digits.trim_start_matches('0');
     x += skip * (digits.len() - s.len()) as i32;
@@ -575,7 +573,7 @@ fn hand_icon(c: &mut Canvas, sprites: &mut Sprites, world: &World, i: usize, r: 
     if let Some(k) = world.item_icon(i, None)
         && let Some(img) = sprites.icon(&o.type_name, k)
     {
-        c.image(img, 2 * r.x, 2 * r.y);
+        c.image(img, r.x, r.y);
         return;
     }
     let Some(Some(st)) = world.data.sprites.get(&o.type_name) else {
@@ -592,7 +590,7 @@ fn hand_icon(c: &mut Canvas, sprites: &mut Sprites, world: &World, i: usize, r: 
         0
     };
     if let Some(img) = sprites.get(&o.type_name, f, frame, pal) {
-        c.image_in(img, 2 * r.x, 2 * r.y, 2 * r.w, 2 * r.h);
+        c.image_in(img, r.x, r.y, r.w, r.h);
     }
 }
 
@@ -890,8 +888,8 @@ mod tests {
         let num = a.colour("number", 1, p);
         let c = compose(&mut a, &mut sprites, &w, &s, p);
         let inked = |x0: i32, x1: i32, y0: i32| {
-            (2 * x0..2 * x1)
-                .flat_map(|x| (2 * y0..2 * (y0 + 6)).map(move |y| (x, y)))
+            (x0..x1)
+                .flat_map(|x| (y0..y0 + 6).map(move |y| (x, y)))
                 .filter(|&(x, y)| c.pixel(x, y)[..3] == num)
                 .count()
         };
@@ -899,9 +897,9 @@ mod tests {
         assert!(inked(3, 6, 23) == 0, "45 skips a zero: starts at x 6");
         assert!(inked(6, 18, 23) > 0, "45 at (6, 23)");
         let member = a.colour("member", 1, p);
-        assert_eq!(c.pixel(2 * 14, 2 * 56)[..3], member);
-        assert_eq!(c.pixel(2 * (14 + 15), 2 * 56)[..3], member, "16 of 32");
-        assert_ne!(c.pixel(2 * (14 + 16), 2 * 56)[..3], member);
+        assert_eq!(c.pixel(14, 56)[..3], member);
+        assert_eq!(c.pixel(14 + 15, 56)[..3], member, "16 of 32");
+        assert_ne!(c.pixel(14 + 16, 56)[..3], member);
     }
 
     /// The holds (`$A81C`, `$A88E`): a held ring button turns the ring again every 0.6 s;

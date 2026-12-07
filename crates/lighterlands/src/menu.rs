@@ -6,10 +6,11 @@
 //! - **options**: one entry per settings page (`settings::Group`), each a list of settings
 //!   (`settings::SETTINGS`) shown as `LABEL  < VALUE >`.
 //!
-//! Drawn as a plaque menu (`ui::Style::Menu`: the WIZARD panel's look, the selected line
-//! inverted, inert lines greyed). Mouse: hovering selects, a click activates (on a setting
-//! a click on `<` steps back, anywhere else forward). Keys: up / down select, left / right
-//! step a setting, Enter activates, Esc goes back a page (from the main page: resumes).
+//! Drawn as a plaque menu in retail's stone look (`ui::Style::Menu`, `ui::Look::Stone`: the
+//! beige plaque of retail's title and pause menus; the selected line inverted, inert lines
+//! greyed). Mouse: hovering selects, a click activates (on a setting a click on `<` steps
+//! back, anywhere else forward). Keys: up / down select, left / right step a setting, Enter
+//! activates, Esc goes back a page (from the main page: resumes).
 //!
 //! `Menu` is the pure state machine (pages, selection, what an input does); `MenuLayer`
 //! draws it with an `Overlay` and maps the pointer to its lines.
@@ -426,6 +427,8 @@ impl Menu {
             rules,
             dim,
             title: true,
+            // retail's stone plaque, as its title and pause menus (user, 2026-12-07)
+            look: ui::Look::Stone,
         };
         (lines, style)
     }
@@ -595,7 +598,7 @@ mod tests {
         m.open_at(Page::Group(Group::Interface));
         let (lines, style) = m.lines(&s, &sc());
         assert_eq!(lines[1].trim_end(), "PLAYER PANEL SCALE     < AUTO (4X) >");
-        assert_eq!(lines[2].trim_end(), "MENU AND PLAQUE SCALE  < AUTO (2X) >");
+        assert_eq!(lines[2].trim_end(), "MENU AND PLAQUE SCALE  < AUTO (4X) >");
         assert_eq!(lines[3].find('<'), lines[1].find('<'));
         assert_eq!(lines.last().unwrap(), "SCREEN PIXELS PER RETAIL PIXEL");
         let w = lines.iter().map(|l| l.len()).max().unwrap();
@@ -622,8 +625,9 @@ mod tests {
         assert!(matches!(st, ui::Style::Menu { dim, .. } if dim & 0b110 == 0b110));
     }
 
-    /// Every page fits a 1280×720 window at plaque scale 2, its Auto (plaque pixels: 8 a glyph across,
-    /// 20 a line, 12 + 4 of margins; the overlay's metrics).
+    /// Every page fits a 1280×720 window at its Auto plaque scale, 3X (retail pixels: 6 a
+    /// character across (the small font), 8 a line, the stone frame 4 and margins 3 across,
+    /// 2 down, the shadow 3; the overlay's metrics).
     #[test]
     fn pages_fit_720p() {
         let s = Settings::default();
@@ -640,9 +644,12 @@ mod tests {
             let mut m = Menu::default();
             m.open_at(p);
             let (lines, _) = m.lines(&s, &sc);
-            let w = lines.iter().map(|l| l.len()).max().unwrap() * 8 + 16;
-            let h = lines.len() * 20 - 4 + 12;
-            assert!(w <= 1280 / 2 && h <= 720 / 2, "{p:?}: {w}x{h}");
+            // stone frame 4, shadow 3
+            let w = lines.iter().map(|l| l.len()).max().unwrap() * 6 + 2 * (4 + 3) + 3;
+            let h = lines.len() * 8 - 2 + 2 * (4 + 2) + 3;
+            let k = sc.plaque as usize;
+            assert_eq!(k, 3);
+            assert!(w * k <= 1280 && h * k <= 720, "{p:?}: {w}x{h}");
         }
     }
 }

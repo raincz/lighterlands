@@ -166,3 +166,29 @@ fn forced_modes() {
         assert_eq!(mi(&w, mon, m), None);
     }
 }
+
+/// Level 1's two signs stacked at (25.875, 17.5): retail's examine picker scans the object
+/// table from its end, so a click there always reads the later one, 12068 "THE SHADOWLANDS",
+/// never 10014 (`pick_examine_target` `$B396`; confirmed in the emulator, SIGN.py click-2).
+#[test]
+fn stacked_signs_read_the_later_one() {
+    let Some(w) = common::bare_wizard_on(0, 23.5, 17.5) else {
+        return;
+    };
+    let (a, b) = (by_id(&w, 10014), by_id(&w, 12068));
+    assert!(a < b);
+    let mut cam = ll_render::Camera::new();
+    cam.focus = ll_render::glam::Vec2::new(25.875, 17.5);
+    let size = (1280, 800);
+    let mut hits = std::collections::HashSet::new();
+    for dy in (-20..=20).step_by(4) {
+        for dx in (-20..=20).step_by(4) {
+            let c = (640.0 + dx as f32, 400.0 + dy as f32 - 10.0);
+            if let Some(i) = ll_input::pick(&w, &cam, size, c) {
+                hits.insert(i);
+            }
+        }
+    }
+    assert!(hits.contains(&b), "{hits:?}");
+    assert!(!hits.contains(&a), "{hits:?}");
+}

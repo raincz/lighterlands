@@ -371,6 +371,7 @@ fn main() -> Result<()> {
         cursor: None,
         key_walking: false,
         shown: None,
+        shown_sign: None,
         tool: args_tool,
         inventory,
         held: None,
@@ -420,6 +421,9 @@ struct App {
     key_walking: bool,
     /// The message shown (a sign's text, an inspection); the world waits while it is up.
     shown: Option<Vec<String>>,
+    /// For a sign's message: the level's palette and whether the sign's cell is dark (it
+    /// shows in retail's box, `Hud::sign_style`); None: an inspection, on our plaque.
+    shown_sign: Option<(u16, bool)>,
     /// The wizard's cursor tool; None is the normal cursor.
     tool: Option<Tool>,
     /// The inventory panel is open.
@@ -791,6 +795,18 @@ impl App {
         }
     }
 
+    /// Show sign `i`'s message (if it has one), as retail does: in the level palette's box,
+    /// all dark when the sign's cell is dark (`msg_dark` `$1C1E`, docs/ui.md, Messages).
+    fn read(&mut self, i: usize) {
+        let Some(lines) = self.world.message(i) else {
+            return;
+        };
+        self.shown = Some(lines.to_vec());
+        let (cx, cy) = self.world.level.objects[i].cell();
+        let pal = self.world.data.levels[self.world.level.index].palette;
+        self.shown_sign = Some((pal, self.world.level.light(cx, cy) == 0));
+    }
+
     /// The object the cursor is on, as the current tool (or the normal cursor) sees it.
     fn hovered(&self) -> Option<usize> {
         let (size, c) = self.world_cursor()?;
@@ -859,6 +875,7 @@ impl App {
             Some(Tool::Inspect) => {
                 if let Some(i) = self.hovered() {
                     self.shown = Some(self.world.describe(i));
+                    self.shown_sign = None;
                 }
             }
             Some(Tool::Damage) => {
@@ -873,7 +890,7 @@ impl App {
             None if self.wizard() => self.world_click(x, y),
             None => {
                 if let Some(i) = self.hovered() {
-                    self.shown = self.world.message(i).map(<[String]>::to_vec);
+                    self.read(i);
                 }
             }
         }
@@ -898,7 +915,7 @@ impl App {
             return;
         }
         match self.intent() {
-            Some(Intent::Read(i)) => self.shown = self.world.message(i).map(<[String]>::to_vec),
+            Some(Intent::Read(i)) => self.read(i),
             Some(Intent::Attack(i)) => {
                 self.world.order_attack(ME, i);
             }
@@ -955,7 +972,7 @@ impl App {
             }
             (Mode::PutThrow, _) => self.bring_to_hand() && self.world.order_put_or_throw(me, x, y),
             (Mode::Examine, Some(Intent::Read(i))) => {
-                self.shown = w.message(i).map(<[String]>::to_vec);
+                self.read(i);
                 true
             }
             (Mode::Examine, Some(Intent::Drink(i))) => w.order_examine(me, i),
@@ -1367,7 +1384,7 @@ impl ApplicationHandler for App {
                             .and_then(|t| TOOLS.iter().position(|&(x, _)| x == t));
                         (l, menu_style(tool))
                     }),
-                    message: self.shown.as_deref(),
+                    message: None,
                     cursor: self.cursor,
                     left: 8,
                 };
@@ -1375,6 +1392,13 @@ impl ApplicationHandler for App {
                 let Some(s) = &mut self.state else { return };
                 let mut v = v;
                 s.hud.set_scale(sc.plaque);
+                v.message = self.shown.as_deref().map(|l| {
+                    let style = match self.shown_sign {
+                        Some((pal, dark)) => s.hud.sign_style(pal, dark),
+                        None => ui::Style::Plaque,
+                    };
+                    (l, style)
+                });
                 if let Some(p) = &mut s.panels {
                     p.scale = sc.panel;
                     p.layout = PartyLayout(self.settings.layout().min(p.art.layouts().max(1) - 1));
@@ -1452,6 +1476,7 @@ fn menu_style(tool: Option<usize>) -> ui::Style {
         rules: 1 << (HEADER - 1),
         dim: 0,
         title: false,
+        look: ui::Look::Orange,
     }
 }
 

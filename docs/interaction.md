@@ -33,7 +33,7 @@ Addresses refer to the Amiga SKR main program; `tlock+$C2` means offset `$C2` in
 |---|---|---|---|
 | 3 take/operate | `$B1A0` | carryable items (module `+0x24` bit 8); levers and bricks (`+0x36` bit 2) unless animating | 1 take, or 3 operate |
 | 6 attack/use/cast | `$B284` | creatures (and, with a spell item, party members); **altar, fountain, lock, slot** (`+0x24` bit 9) | 4 use on, or attack/cast |
-| `$A` examine | `$B396` | signs and fountains (`+0x25` bit 4); food and flasks (`+0x25` bit 5) | 7 |
+| `$A` examine | `$B396` | signs and fountains (`+0x25` bit 4); food and flasks (`+0x25` bit 5) | 7 (a sign's message: [ui.md](ui.md), Messages) |
 | 5 put/throw | — | — | 2 put (near: of the two distances, the larger + the smaller / 4 < `$100`, `$B4E4`–`$B506`) or 5 throw |
 
 - **Common rules:** the pickers skip hidden, carried, other-level objects and the leader.
@@ -59,6 +59,8 @@ Addresses refer to the Amiga SKR main program; `tlock+$C2` means offset `$C2` in
   - So a member wedged against monster A keeps hitting A while the held pointer is on monster B or on floor next to A. Only a floor point away from A walks it off, and it stops there without swinging.
 
   Confirmed in the emulator (R4_interaction_1): held, the pointer moved from A to B switched ctrl `+4` to B at the next gap, yet A went 222 → 214 HP and B stayed at 250. Over floor (target −1) the next step bumped A and made it the target again (punches at t51, 67, 83, ...). After a single click on A, moving the pointer onto B without clicking left the target on A.
+
+**Stacked signs.** Because the pickers scan from the highest index down and take the first object in range, of two objects at the same point only the later one in the level's list can ever be picked: the distance test depends on the position alone. Level 1 has the one such case among signs: 10014 (index 13 of the list, "BEYOND THIS POINT LIES GREAT EVIL TURN BACK") and 12068 (index 96, "THE SHADOWLANDS") at (25.875, 17.5), on the grave statue's west wall ([objects.md](objects.md), Data quirks). Both are drawn and neither is hidden or wired to a gate, so 10014 can never be read; a click anywhere near reads 12068 (as the user saw on DOS, which has the same data). Confirmed in the emulator (SIGN.py): an examine click 0.3 cells east of the signs targeted 12068 (`$B19A`) and showed "THE SHADOWLANDS"; 10014 came up only when its record was queued directly as the target of command 7. Ours: the same (`ll_input::pick` gives a tie to the later object; deviations.md D-O13 is the open question of making 10014 readable).
 
 **The approach point.**
 - **Floor objects:** the member walks to the object's position on the 1/8-cell lattice.

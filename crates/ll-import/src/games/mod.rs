@@ -93,6 +93,23 @@ pub struct Pieces {
     /// The main screen's per-member panel (docs/ui.md), if the source has its art. Without it
     /// the bake writes no `ui/panel.json` and the game keeps its stand-in panel.
     pub panel: Option<PanelPieces>,
+    /// The colours of the box a sign's message is shown in (docs/ui.md, Messages), if the
+    /// game's is traced. The bake writes them per level palette into `ui/message.json`.
+    pub message: Option<MessageColours>,
+}
+
+/// A message box's colours as palette indices of the level's palette (Shadowlands
+/// `message_box_draw` `$1CD0`: face 10, text 7, top and left 6, bottom 5, right 4; all 7 when the
+/// sign's cell is dark, `msg_dark` `$1C1E`).
+pub struct MessageColours {
+    pub face: u8,
+    pub ink: u8,
+    /// The top and left lines.
+    pub light: u8,
+    pub bottom: u8,
+    pub right: u8,
+    /// The one colour of the whole box in a dark cell.
+    pub dark: u8,
 }
 
 /// The main screen's per-member panel: its art as palette indices and the game's description

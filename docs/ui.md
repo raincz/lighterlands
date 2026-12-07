@@ -1,8 +1,8 @@
-# The main screen's player panels (retail, Amiga SKR)
+# The main screen's player panels and messages (retail, Amiga SKR)
 
-The per-member panel of the main screen: what it is made of, what it shows and when, how clicks on it map to actions, and where the two layouts put it. The inventory screen is in [party.md](party.md) (Inventory) and [interaction.md](interaction.md); the cursor modes and commands the buttons start are in [party.md](party.md) (Commands and the leader). This page describes the original only; the bake's output is in [importer.md](importer.md).
+The per-member panel of the main screen: what it is made of, what it shows and when, how clicks on it map to actions, and where the two layouts put it. Then the message box a sign shows its text in (Messages). The inventory screen is in [party.md](party.md) (Inventory) and [interaction.md](interaction.md); the cursor modes and commands the buttons start are in [party.md](party.md) (Commands and the leader). This page describes the original only; the bake's output is in [importer.md](importer.md).
 
-Addresses refer to the Amiga SKR main program (loaded at `$1000`); names come from [symbols/shadowlands-amiga-skr.sym](symbols/shadowlands-amiga-skr.sym). Statements without a tag were read from the code. **Confirmed** marks what the emulator case `tools/retail_cases/PANEL.py` showed (captures in `assets/analysis/skr/checks/PANEL/`, compared pixel by pixel with the bake by `tools/retail_cases/PANEL_compare.py`). **[inferred]** means reasoned but not fully traced.
+Addresses refer to the Amiga SKR main program (loaded at `$1000`); names come from [symbols/shadowlands-amiga-skr.sym](symbols/shadowlands-amiga-skr.sym). Statements without a tag were read from the code. **Confirmed** marks what the emulator case `tools/retail_cases/PANEL.py` showed (captures in `assets/analysis/skr/checks/PANEL/`, compared pixel by pixel with the bake by `tools/retail_cases/PANEL_compare.py`), or, for messages, `tools/retail_cases/SIGN.py` (captures in `assets/analysis/skr/checks/SIGN/`, compared by `tools/retail_cases/SIGN_compare.py`). **[inferred]** means reasoned but not fully traced.
 
 ## Summary
 - **Each member has one panel of 48×60 pixels:** a figure of a body in the member's colour, the name on top, two ring arrows on the left, ornaments and an HP bar at the bottom. Everything is inside the 48×60 box; nothing is drawn beside it.
@@ -101,6 +101,32 @@ The main screen uses the level's palette (`PALETTES.DAT`, chosen per level, [lev
 - **badges:** taken in colour 11, dealt in colour 12, the same in every palette.
 - **numbers:** colour 8, which varies (`$677`, `$664`, `$653`, `$776` in palettes 0–3).
 - the art's other colours (4–6, 8, 10, 14) vary slightly between palettes; colour 7 is the black background.
+
+## Messages (signs)
+A sign's text comes up in a box in the middle of the screen, in the small font, in the level's palette. The same routine shows the game-over text.
+
+**How a sign is read.** The examine cursor (mode `$A`) picks the sign (`pick_examine_target` `$B396`; the scan order decides between stacked signs: [interaction.md](interaction.md), Stacked signs) and queues command 7; the member walks to it and `party_examine_tick` (`$10850`) acts on the target ([interaction.md](interaction.md), From click to action):
+- the target's module must have `+$25` bit 4 (signs and fountains); a fountain (type `$26`) is drunk at instead;
+- ctrl `+$2A` bit 3 is flipped on every call, and only the call that clears it goes on, so the message comes up on the second call **[static]**;
+- `msg_dark` (`$1C1E`) is set when the light bits (0–1) of the sign's map slot are 0: the record's slot pointer `+$16`, one slot lower (`−1`) when the record's y fraction `+$05` is non-zero (`$108BC`–`$108CE`) **[static]**;
+- `show_message_id` (`$1C20`) with the record's id `+$26`: `text_find` (`$1E32`) looks the id up in the text buffer `$44020` (a word id, then the text, NUL-terminated, word-aligned; `text.dat`, [levels.md](levels.md)); no entry, no box.
+
+The other writer of `msg_dark` is the game over (`$17E36`, cleared: the box is always readable), which shows "YOU HAVE FAILED IN YOUR QUEST." through `show_message_text` (`$1C9A`), the same layout ([combat.md](combat.md), Game over).
+
+**The layout** (`message_box_draw` `$1CD0`). The text is lines ended by byte 1, then 0. Every other byte counts 6 pixels (the font's advance; the per-glyph advance bytes are all 0, which means 6), whatever its glyph.
+- W = the widest line + 3, and the box's height parameter H = 6 · lines + 2.
+- The box's top left is (160 − W/2, 100 − H/2) (arithmetic shifts): centred on the 320×200 screen.
+- **Face** (`fill_rect` `$16A0`, solid fill, `$180E` cleared): W pixels wide, H + 1 rows, colour **10**.
+- **Text** (`text_small` `$2520` with the centring flag `$251E` set): colour **7**, rows y + 2 + 6·k (6-row glyphs, so the lines touch, their last row blank). The first line starts at x + (W − its width) / 2. Each further line starts at x + 2 + max(0, (W − its width) / 2 − 1) (the newline code `$25CE` measures the next line and skips that many pixels), so a full-width line other than the first is one pixel right of where the first would be. The glyphs set their pixels to colour 7 and leave the rest (OR-style, `$2700`).
+- **Frame** (`screen_line` `$1E5C`, one-pixel lines), drawn in this order: top, (x − 1, y − 1)–(x + W, y − 1), colour **6**; bottom, one row under the face (y + H + 1), colour **5**; left, x − 1 from y − 1 to y + H, colour **6**; right, x + W over the same rows, colour **4**. So the top-right corner is 4 and the bottom-left 5.
+- The whole box is W + 2 by H + 3 pixels. Examples: "BEYOND THIS / POINT LIES / GREAT EVIL / TURN BACK" (10014): W 69, H 26, at (125, 87); "THE / SHADOWLANDS" (12068): W 69, H 14, at (125, 93) (confirmed: the game's own `$1E28`–`$1E2E`).
+- **In a dark cell** (`msg_dark`): face, text and frame are all colour 7, a solid black box with nothing to read (confirmed in the emulator, P8: [party.md](party.md), Light).
+
+**Colours** (the level's palette; level 1, palette 1, as RGB from the ST words): face 10 `$542` (182,145,72), text 7 `$000` black, top and left 6 `$653` (218,182,109), bottom 5 `$320` (109,72,0), right 4 `$431` (145,109,36). The bake writes all five, and the dark box's colour, per level palette into `ui/message.json` ([importer.md](importer.md)).
+
+**Up and away.** After drawing, `$1C2C` makes the whole screen (0, 0, 320, 200) the dialog's one button and calls `modal_wait` (`$13360`): it sets cursor mode 8 (`ui_mode_modal` `$133F6`) with the sword pointer and waits in a loop, so **the game stands still** while the box is up. A left click anywhere, or Return (the box has a single button), ends the wait; then `$32FE0` = 1 has the view redrawn without the box. Confirmed in the emulator: Return closed the box (SIGN.py).
+
+**Confirmed** (SIGN.py on retail level 1 by day; SIGN_compare.py): a box composed from the bake (`ui/message.json`, `ui/font_small.png`) by these rules matched the screen buffer **100 %** by palette index for 10014 (71×29 pixels) and 12068 (71×17), and so did our own render of them (`ll-editor --level 1 --read ID --shot`, 2X, compared by RGB).
 
 ## Shadoworlds
 Its panel is a figure too (head = examine `$A`, left arm = attack/use 6, right arm = walk 2, legs = mode 4; cursor modes `$C32E` in the Shadoworlds program, [shadoworlds-mechanics.md](shadoworlds-mechanics.md)), but its art, layout and draw code are not traced. The bake has no Shadoworlds panel. What it would need: the figure and lit images, the part masks and zones, the badge and number positions and the layouts from the Shadoworlds program, and its faces (`PFACES`, 48×54, [shadoworlds.md](shadoworlds.md)).

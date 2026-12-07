@@ -137,6 +137,15 @@ pub fn load(s: &Sources) -> Result<Pieces> {
         inventory_palette: 4,
         spell_icons: &super::SPELL_ICONS,
         panel: panel(s, data.files.find("faces.dat", false), &mut provenance),
+        // `message_box_draw` `$1CD0` and its frame lines `$1DBA`-`$1E20`; `msg_dark` `$1C1E`
+        message: Some(super::MessageColours {
+            face: 10,
+            ink: 7,
+            light: 6,
+            bottom: 5,
+            right: 4,
+            dark: 7,
+        }),
         provenance,
     })
 }
