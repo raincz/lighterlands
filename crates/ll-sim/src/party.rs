@@ -439,13 +439,19 @@ impl World {
     /// entries (`83 f 84 d` each) are entered at `+0x1D` = (facing & 6) · 2, the entry for
     /// the quarter the member faces (`$10560`, `party_bow_reaim` `$1074A`).
     pub(crate) fn start_member_script(&mut self, m: usize, script: u8, directional: bool) {
-        let mb = &mut self.party[m];
-        mb.body.anim.script = script;
-        mb.body.anim.pos = if directional {
-            (mb.body.facing & 6) as u16 * 2
+        let entry = if directional {
+            (self.party[m].body.facing & 6) as u16 * 2
         } else {
             0
         };
+        self.start_member_script_at(m, script, entry);
+    }
+
+    /// Start member `m`'s script `script` at byte `entry` (retail `+0x1D`).
+    pub(crate) fn start_member_script_at(&mut self, m: usize, script: u8, entry: u16) {
+        let mb = &mut self.party[m];
+        mb.body.anim.script = script;
+        mb.body.anim.pos = entry;
         mb.body.anim.wait = 0;
     }
 

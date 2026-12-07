@@ -520,3 +520,217 @@ fn what_can_t_be_attacked() {
     assert!(w.party[0].attack.is_none());
     let _ = CELL;
 }
+
+/// Where retail draws a `tplayer` frame (combat.md "How a frame is found", `tplayer`'s
+/// layout): the stand and walk frames 0–4 at any facing; the swing and handling poses 5–27
+/// only at facing 7 and the poses from 28 on (death, cast, fall, bow, punch, sleep) only at
+/// facing 0. At any other facing the draw adds another bank to the frame's offset and reads
+/// another pose's pixels (cut, wrapped: the figure too high or too low) or runs past the
+/// module (no image). The image must be baked, as the frame table gives it.
+fn drawable(w: &World, frame: u16, facing: u8) -> Result<(), String> {
+    let home = match frame {
+        0..=4 => facing,
+        5..=27 => 7,
+        _ => 0,
+    };
+    if facing != home {
+        return Err(format!(
+            "frame {frame} at facing {facing}, retail draws it at {home}"
+        ));
+    }
+    let Some(Some(st)) = w.data.sprites.get("tplayer") else {
+        return Err("no tplayer".into());
+    };
+    let fi = st.facings[st.facing(facing as usize)]
+        .get(frame as usize)
+        .and_then(Option::as_ref)
+        .ok_or(format!("frame {frame} at facing {facing}: no image"))?;
+    if fi.w != 16 || !(14..=42).contains(&fi.h) || frame >= 5 && !fi.fixed {
+        return Err(format!("frame {frame} at facing {facing}: {fi:?}"));
+    }
+    Ok(())
+}
+
+/// The bow script `$11` as retail plays it (combat.md "Party animation scripts", BOW,
+/// tools/retail_cases/BOW.py): run per shot, entered at the target's quarter (dir4, so a
+/// target to the north-east shoots east and one dead south-west west), stepping every 3rd
+/// tick; every bow pose at facing 0, then one step at facing 2q+1 and the end at 2q. Ticks
+/// after the order: the emulator's (facing, frame) for ticks 1–26.
+#[test]
+fn the_bow_plays_retail_s_script() {
+    // east: 76 ×3, 77 ×6 (the arrow at 7), 78 ×12, stand at 3 ×3, at 2 ×1, then 76 again
+    let run = |a: u16, b: u16, c: u16, diag: u8, card: u8| {
+        let mut v = Vec::new();
+        v.extend([(0, a); 3]);
+        v.extend([(0, b); 6]);
+        v.extend([(0, c); 12]);
+        v.extend([(diag, 0); 3]);
+        v.push((card, 0));
+        v.push((0, a));
+        v
+    };
+    for ((dx, dy), want) in [
+        ((6.0, 0.0), run(76, 77, 78, 3, 2)),
+        ((6.0, -4.0), run(76, 77, 78, 3, 2)),
+        ((-2.0, 2.0), run(82, 83, 84, 7, 6)),
+        ((0.0, -3.0), run(73, 74, 75, 1, 0)),
+        ((0.5, 3.0), run(79, 80, 81, 5, 4)),
+    ] {
+        let Some(mut w) = common::wizard_in(ROOM, 13.5, 4.5) else {
+            return;
+        };
+        give(&mut w, 0, "tbow", HAND, json!({"charges": 50, "max": 50}));
+        let i = monster(&mut w, "monster4", 13.5 + dx, 4.5 + dy, json!({"hp": 999}));
+        w.level.objects[i].frozen = true;
+        assert!(w.order_attack(0, i));
+        let mut got = Vec::new();
+        for _ in 0..26 {
+            w.step();
+            let b = &w.party[0].body;
+            got.push((b.facing, b.frame));
+        }
+        assert_eq!(got, want, "target at ({dx}, {dy})");
+        assert_eq!(w.party[0].shots, 1, "one arrow, at tick 7");
+    }
+}
+
+/// Every party pose is drawn where retail draws it, at all eight headings: a bow volley at a
+/// creature and a shot at the floor (both played to the end), a sword swing, a punch and a
+/// fireball cast (magic.md: its frames at facing 0 too).
+/// The user's report: the bow poses were shown at the 8-way facing toward the target, so
+/// they vanished (past the module) or showed cut, misplaced pixels.
+#[test]
+fn every_attack_pose_is_drawable() {
+    let dirs: [(f32, f32); 8] = [
+        (0.0, -2.0),
+        (2.0, -2.0),
+        (2.0, 0.0),
+        (2.0, 2.0),
+        (0.0, 2.0),
+        (-2.0, 2.0),
+        (-2.0, 0.0),
+        (-2.0, -2.0),
+    ];
+    for kind in ["bow", "floor", "sword", "fist", "cast"] {
+        for (dx, dy) in dirs {
+            let Some(mut w) = common::wizard_in(ROOM, 13.5, 4.5) else {
+                return;
+            };
+            match kind {
+                "bow" | "floor" => {
+                    give(&mut w, 0, "tbow", HAND, json!({"charges": 50, "max": 50}));
+                }
+                "sword" => {
+                    give(&mut w, 0, "tsword", HAND, json!({}));
+                }
+                "cast" => {
+                    // FIREBALL (spell 0), power 50
+                    let spell = json!({"spell": 0, "charges": 50, "max": 50});
+                    give(&mut w, 0, "tscroll", HAND, spell);
+                    w.party[0].sheet.magic_level = 4;
+                }
+                _ => {}
+            }
+            let (mx, my) = if kind == "sword" || kind == "fist" {
+                (13.5 + dx / 2.0, 4.5 + dy / 2.0)
+            } else {
+                (13.5 + dx, 4.5 + dy)
+            };
+            if kind == "floor" {
+                assert!(w.order_shoot(0, at(mx), at(my)));
+            } else if kind == "cast" {
+                let c = w.order_cast(0, at(mx), at(my), None);
+                assert_eq!(c, ll_sim::magic::CastClick::Ordered);
+            } else {
+                let i = monster(&mut w, "monster4", mx, my, json!({"hp": 999}));
+                w.level.objects[i].frozen = true;
+                assert!(w.order_attack(0, i));
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            for t in 0..120 {
+                w.step();
+                let b = &w.party[0].body;
+                seen.insert(b.frame);
+                if let Err(e) = drawable(&w, b.frame, b.facing) {
+                    panic!("{kind} toward ({dx}, {dy}), tick {t}: {e}");
+                }
+            }
+            let posed = seen.iter().any(|&f| f >= 5);
+            assert!(posed, "{kind} toward ({dx}, {dy}): no pose {seen:?}");
+            if kind == "floor" {
+                assert!(w.party[0].attack.is_none());
+                assert_eq!(w.party[0].body.frame, 0, "the run ends standing");
+            }
+        }
+    }
+}
+
+/// Every `tplayer` script, from each of its entries and at every facing it can start at,
+/// shows only frames drawn where retail draws them (`drawable`): its facing ops always come
+/// before its posed frames. The revival (5) starts at facing 0 (`tbones+$8E`). A walk stops
+/// at its end event (0; the death's 2), whose handler ends or restarts it, and at the
+/// script's last byte: retail runs on into the next bytes there, which the scripts that end
+/// never reach.
+#[test]
+fn every_party_script_frame_is_drawable() {
+    let Some(w) = common::wizard_in(ROOM, 13.5, 4.5) else {
+        return;
+    };
+    let s = w.scripts("tplayer").expect("tplayer scripts").clone();
+    let mut rng = ll_sim::Rng(1);
+    for (script, &off) in s.offsets.iter().enumerate() {
+        if off == 0 {
+            continue;
+        }
+        // directional scripts start with four `83 f 84 d` or `84 d` jumps: every entry
+        let entries: Vec<u16> = if s.code[off as usize] == 0x84 && s.code[off as usize + 2] == 0x84
+        {
+            vec![0, 2, 4, 6]
+        } else if s.code[off as usize] == 0x83 && s.code[off as usize + 2] == 0x84 {
+            vec![0, 4, 8, 12]
+        } else {
+            vec![0]
+        };
+        let end = s
+            .offsets
+            .iter()
+            .copied()
+            .filter(|&o| o > off)
+            .min()
+            .map_or(s.code.len(), |o| o as usize);
+        let facings: Vec<u8> = if script == 5 {
+            vec![0]
+        } else {
+            (0..8).collect()
+        };
+        for &entry in &entries {
+            for &f0 in &facings {
+                let mut a = ll_sim::anim::AnimState {
+                    script: script as u8,
+                    pos: entry,
+                    ..Default::default()
+                };
+                let mut facing = f0;
+                for step in 0..40 {
+                    let out = a.step(&s, &mut rng);
+                    if let Some(f) = out.facing {
+                        facing = f;
+                    }
+                    facing = (facing as i8 + out.turn).rem_euclid(8) as u8;
+                    let Some(frame) = out.frame else { continue };
+                    if a.script as usize != script {
+                        break; // `85`: on to another script
+                    }
+                    if let Err(e) = drawable(&w, frame as u16, facing) {
+                        panic!(
+                            "script {script:#x} entry {entry} from facing {f0}, step {step}: {e}"
+                        );
+                    }
+                    if a.events & 0b101 != 0 || off as usize + a.pos as usize >= end {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}

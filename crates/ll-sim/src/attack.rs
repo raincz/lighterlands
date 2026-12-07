@@ -38,8 +38,11 @@ use crate::world::{Level, Object, World};
 const SWING_SCRIPT: u8 = 2;
 const BOW_SCRIPT: u8 = 0x11;
 const PUNCH_SCRIPT: u8 = 0x12;
-/// Ticks the bow script plays after a shot (its frames at the volley's member tick rate).
-const BOW_SCRIPT_TICKS: u32 = 22;
+/// The bow script's pace (combat.md "Party animation scripts", BOW): the member's tick
+/// period is 2 during a volley, so the script steps every 3rd game tick; its shot step (event
+/// 1, the 3rd) comes 6 ticks after its start and its last step (event 0) 24 ticks after.
+const BOW_STEP_TICKS: u32 = 3;
+const BOW_SHOT_LEAD: u32 = 6;
 
 /// How close the member must be to the creature it attacks: the gap between their boxes, on
 /// each axis, below one retail step (`$10C94`), so it can't step any closer (D-C1).
@@ -59,9 +62,14 @@ pub struct Attack {
     pub bow: bool,
     /// The swing or punch under way.
     pub swing: Option<Swing>,
-    /// Bow: game ticks until the next shot, and since the last.
+    /// Bow: game ticks until the next shot.
     pub next_shot: u32,
-    pub since_shot: u32,
+    /// Bow: game ticks into the bow script's run (None between runs). Each run shows one
+    /// shot: it starts `BOW_SHOT_LEAD` ticks before it and ends at the script's event 0.
+    pub pose: Option<u32>,
+    /// Bow: no more shots; the attack ends with the script's run (a shot at a floor point,
+    /// a target gone mid-run).
+    pub last: bool,
     /// A walk was ordered during the swing: the attack ends with it (D-C6).
     pub stop: bool,
 }
@@ -85,7 +93,8 @@ impl Attack {
             bow,
             swing: None,
             next_shot: 0,
-            since_shot: u32::MAX,
+            pose: None,
+            last: false,
             stop: false,
         }
     }
@@ -257,6 +266,16 @@ impl World {
                 let valid = a.level == self.party[m].level
                     && a.level == self.level.index
                     && self.level.objects.get(i).is_some_and(Object::attackable);
+                let here = a.level == self.party[m].level && a.level == self.level.index;
+                if !valid && a.bow && here && a.pose.is_some() {
+                    // the bow's run plays to its end, without another shot (retail checks
+                    // the target at the script's event 0, `$106F4`)
+                    if let Some(a) = self.party[m].attack.as_mut() {
+                        a.target = None;
+                        a.last = true;
+                    }
+                    return self.bow_tick(m);
+                }
                 if !valid {
                     self.party[m].attack = None;
                     return false;
@@ -438,9 +457,18 @@ impl World {
         })
     }
 
-    /// The volley: the member stands facing its target and shoots when the count runs out;
-    /// it ends when the target dies, after a shot at a floor point, and when the bow can't
-    /// fire any more. True while it goes on.
+    /// The volley: the member stands and shoots when the count runs out; it ends when the
+    /// target dies, after a shot at a floor point, and when the bow can't fire any more.
+    /// True while it goes on.
+    ///
+    /// The picture is the bow script `$11`, one run per shot (combat.md "Party animation
+    /// scripts", BOW): entered at the target's quarter (`$1D` = dir4·2, `cmd_attack_bow`
+    /// `$13768`, `party_bow_reaim` `$1074A`) `BOW_SHOT_LEAD` ticks before the shot, stepping
+    /// every 3rd tick. Its `83 0` draws every bow pose (frames 73–84, past the direction
+    /// banks) at facing 0; the quarter is in the frame numbers. Its end turns the member to
+    /// the quarter (`[face 2q+1] 0 [face 2q] 0`). Retail never writes the member's facing
+    /// during a volley, so neither do we: any other facing draws those frames from another
+    /// bank's pixels or past the end of the module.
     fn bow_tick(&mut self, m: usize) -> bool {
         if self.wield(m) != Wield::Bow {
             self.party[m].attack = None;
@@ -449,40 +477,46 @@ impl World {
         let Some(mut a) = self.party[m].attack else {
             return false;
         };
-        let at = match a.target {
-            Some(i) => (self.level.objects[i].x, self.level.objects[i].y),
-            None => a.point,
-        };
-        a.since_shot = a.since_shot.saturating_add(1);
-        a.next_shot = a.next_shot.saturating_sub(1);
-        let mb = &mut self.party[m];
-        mb.target = None;
-        let (dx, dy) = (at.0 - mb.body.x, at.1 - mb.body.y);
-        if dx != 0 || dy != 0 {
-            // the re-aim (`party_bow_reaim` `$1074A`)
-            mb.body.facing = crate::party::direction(dx, dy).unwrap_or(mb.body.facing);
+        if let Some(i) = a.target {
+            a.point = (self.level.objects[i].x, self.level.objects[i].y);
         }
-        if a.next_shot == 0 {
+        let at = a.point;
+        a.next_shot = a.next_shot.saturating_sub(1);
+        self.party[m].target = None;
+        if a.pose.is_none() {
+            if a.last || a.next_shot > BOW_SHOT_LEAD {
+                // between runs: the member stands as the last run left it
+                self.party[m].attack = (!a.last).then_some(a);
+                return !a.last;
+            }
             if !self.bow_ready(m) {
                 self.party[m].attack = None;
                 return false;
             }
+            let mb = &self.party[m];
+            let quarter = dir4(at.0 - mb.body.x, at.1 - mb.body.y);
+            self.start_member_script_at(m, BOW_SCRIPT, quarter as u16 * 2);
+            a.pose = Some(0);
+        }
+        if a.next_shot == 0 && !a.last {
             self.shoot(m, at);
             a.next_shot = self.rules.rules().bow.shot_ticks.max(1);
-            a.since_shot = 0;
-            self.start_member_script(m, BOW_SCRIPT, true);
-            let mb = &mut self.party[m];
-            if a.target.is_none() {
-                mb.attack = None;
-                return true;
+            a.last = a.target.is_none();
+        }
+        let t = a.pose.unwrap_or(0);
+        a.pose = Some(t + 1);
+        if t.is_multiple_of(BOW_STEP_TICKS) {
+            self.member_script_step(m);
+            if self.party[m].body.anim.events & 1 != 0 {
+                // event 0: the run's end
+                a.pose = None;
+                if a.last {
+                    self.party[m].attack = None;
+                    return true;
+                }
             }
         }
         self.party[m].attack = Some(a);
-        if a.since_shot < BOW_SCRIPT_TICKS {
-            self.attack_anim(m, a.since_shot);
-        } else {
-            self.party[m].body.frame = 0;
-        }
         true
     }
 

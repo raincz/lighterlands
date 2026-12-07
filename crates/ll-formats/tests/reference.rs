@@ -202,6 +202,11 @@ fn tplayer_frames_are_addressed_as_retail_draws_them() {
         (7, 16),
         (7, 27),
         (0, 28),
+        // the bow poses (script $11: 73–84, three a quarter), all drawn at facing 0
+        (0, 73),
+        (0, 77),
+        (0, 80),
+        (0, 84),
     ] {
         let fr = m.facings[facing][frame].as_ref().unwrap();
         let entry = 0x44 + 8 * frame;

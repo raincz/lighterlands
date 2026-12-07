@@ -44,6 +44,7 @@ game game-sw-menu --game sw --wizard --level 1 --menu sound --ticks 5
 game game-cast-fireball --game sl --wizard --level 3 --at 22.5,49.5 --cast FIREBALL:22.5,54.5 --ticks 30
 game game-cast-book --game sl --wizard --level 3 --at 22.5,49.5 --cast FIREBALL:22.5,54.5 --inventory --ticks 30
 game game-cast-burst --game sl --wizard --level 3 --at 22.5,49.5 --cast FIREBALL:22.5,54.5 --ticks 40
+game game-shoot --game sl --wizard --level 3 --at 22.5,49.5 --shoot 19.5,49.5 --ticks 8
 [ "$mode" = record ] && { echo "recorded $(ls "$gold" | wc -l) goldens in $gold"; exit $fail; }
 for f in "$gold"/*.png; do
     n=$(basename "$f")

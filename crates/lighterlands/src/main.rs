@@ -80,7 +80,8 @@
 //!
 //! usage: lighterlands [--game shadowlands|shadoworlds] [--data <BAKE_DIR>] [--level N]
 //!                     [--wizard [--at X,Y] [--tool N] [--inventory] [--press B]
-//!                     [--layout L] [--magic N] [--cast SPELL:X,Y]] [--size WxH]
+//!                     [--layout L] [--magic N] [--cast SPELL:X,Y] [--shoot X,Y]]
+//!                     [--size WxH]
 //!                     [--set KEY=VALUE]... [--menu PAGE]
 //!                     [--shot out.png [--ticks N]]
 //!   --game G: play game G (sl/sw for short; default shadowlands), baked or updated first
@@ -93,7 +94,9 @@
 //!             starts in panel layout L (0 bottom row, 1 corners); --magic N sets the
 //!             wizard's magic level (default the rules', 4: every spell); --cast SPELL:X,Y
 //!             takes the scroll or book page of SPELL into the hand and casts it at X,Y
-//!             (cells) at start, as a click of the cast cursor (e.g. --cast FIREBALL:22.5,54.5)
+//!             (cells) at start, as a click of the cast cursor (e.g. --cast FIREBALL:22.5,54.5);
+//!             --shoot X,Y puts a new bow in the hand (the hand item into the pack) and
+//!             shoots it once at the floor point X,Y (cells), as a Ctrl+click
 //!   --size WxH: a window of this size for this run (over the settings' mode and size)
 //!   --set KEY=VALUE: a setting for this run only, as the settings file writes it
 //!             (e.g. --set player_panel_scale=3, --set plaque_scale=auto)
@@ -151,6 +154,7 @@ struct Args {
     magic: Option<i32>,
     /// A cast ordered at start: the spell (by name) and the point in cells.
     cast: Option<(String, f32, f32)>,
+    shoot: Option<(f32, f32)>,
     /// The window's size (else the settings').
     size: Option<(u32, u32)>,
     /// Settings for this run only (`--set`), as (key, value).
@@ -209,6 +213,11 @@ fn parse_args() -> Result<Args> {
                 let (x, y) = at.split_once(',').context("--cast SPELL:X,Y")?;
                 a.cast = Some((spell.to_string(), x.parse()?, y.parse()?));
             }
+            "--shoot" => {
+                let s = v()?;
+                let (x, y) = s.split_once(',').context("--shoot X,Y")?;
+                a.shoot = Some((x.parse()?, y.parse()?));
+            }
             "--tool" => {
                 let n: usize = v()?.parse()?;
                 anyhow::ensure!((1..=TOOLS.len()).contains(&n), "--tool 1-{}", TOOLS.len());
@@ -236,8 +245,8 @@ fn parse_args() -> Result<Args> {
         }
     }
     anyhow::ensure!(
-        a.wizard || (a.magic.is_none() && a.cast.is_none()),
-        "--magic and --cast need --wizard"
+        a.wizard || (a.magic.is_none() && a.cast.is_none() && a.shoot.is_none()),
+        "--magic, --cast and --shoot need --wizard"
     );
     a.data = match data {
         Some(d) => d,
@@ -301,6 +310,9 @@ fn main() -> Result<()> {
         }
         if let Some((spell, x, y)) = &args.cast {
             cast_at_start(&mut world, spell, (*x, *y))?;
+        }
+        if let Some(at) = args.shoot {
+            shoot_at_start(&mut world, at)?;
         }
     }
     // the settings: the file's, then the flags for this run; a shot reads no file, so its
@@ -1643,6 +1655,29 @@ fn cast_at_start(world: &mut World, spell: &str, (x, y): (f32, f32)) -> Result<(
         CastClick::Ordered | CastClick::Altar => Ok(()),
         c => bail!("--cast {spell}: {c:?}"),
     }
+}
+
+/// `--shoot`: the hand item goes into the pack, a new bow (50 charges) into the hand, and it
+/// shoots once at the floor point `at` (cells), as a Ctrl+click.
+fn shoot_at_start(world: &mut World, (x, y): (f32, f32)) -> Result<()> {
+    if world.slot(ME, HAND).is_some() {
+        let moved = (1..SLOTS).any(|k| world.slot(ME, k).is_none() && world.move_slot(ME, HAND, k));
+        anyhow::ensure!(moved, "--shoot: no free pack slot for the hand item");
+    }
+    world
+        .give_new_item(
+            ME,
+            "tbow",
+            HAND,
+            serde_json::json!({"charges": 50, "max": 50}),
+        )
+        .context("--shoot: no bow type")?;
+    let (px, py) = ((x * CELL as f32) as i32, (y * CELL as f32) as i32);
+    anyhow::ensure!(
+        world.order_shoot(ME, px, py),
+        "--shoot: the bow doesn't fire"
+    );
+    Ok(())
 }
 
 /// Where the wizard stands (cells), if there is one on the current level.

@@ -443,11 +443,13 @@ HP = max(0, HP − d); wake if asleep
 | `$0B` | stairs | — |
 | `$0C`–`$0F` | casting (magic.md) | — |
 | `$10` | pit fall | `[face0] 71 72 72 72 72 [ev0] 71` |
-| `$11` | bow shot | `[face0] 73 74 [ev1] 74 75 75 75 75 [face1] 0 [face0] [ev0] 0` |
+| `$11` | bow shot | four entries, each `[face0] a a+1 [ev1] a+1 a+2 a+2 a+2 a+2 [face 2q+1] 0 [face 2q] [ev0] 0`: north a = 73 (q = 0), east 76 (1), south 79 (2), west 82 (3) |
 | `$12` | punch | `[face7] [face0] 86 [ev1] 87 87 86 88 88 [face0] [ev0] 0` |
 | `$13` | sleep / wake | — |
 
 Scripts with four directional entries start with four `83 f 84 d` jumps, and the tick picks one with `+0x1D` = 0/4/8/12. Facing 7 is shown during the weapon swing and the item scripts; the bow and punch show facing 0. Confirmed in the emulator (`tools/retail_cases/SWING.py`): see below.
+
+**The bow's run** (`cmd_attack_bow` `$13760`, `party_bow_tick` `$105AA`, `party_bow_reaim` `$1074A`): the command and the re-aim set only the entry, `+0x1D` = dir4 toward the target · 2 (`dir4_toward` `$13B2C`, cardinal: a target to the north-east or dead south-west gets the east or west entry), and the tick period 2 with the countdown 0 (`+0x10` = `$200`). Neither writes the member's facing: only the script's `83` ops do. So every bow pose (73–84, past the direction banks) is drawn at facing 0, the quarter being in the frame numbers, and the run ends turned to the quarter. The run steps every 3rd game tick from the tick the command is picked up: frame a (1 step), a+1 (2; the arrow at the 3rd step, 6 ticks in), a+2 (4), the stand at facing 2q+1 (1), the stand at 2q with event 0 (1), 24 ticks; event 0's re-aim leaves the countdown at 0, so the next run's first step comes on the next tick, 25 after the last. Confirmed in the emulator, tick by tick, for targets due east, north-east and south-west (`tools/retail_cases/BOW.py`): e.g. east, ticks after the command: 1–3 frame 76, 4–9 frame 77 (arrow at 7), 10–21 frame 78, all at facing 0; 22–24 frame 0 at facing 3; 25 frame 0 at facing 2; 26 frame 76 again.
 
 The death (3) and revival (5) scripts show facing 0 for their frames `$1C`–`$20`, like the cast scripts: death writes it before frame 28, and the revival gets it from `tbones+$8E`.
 
