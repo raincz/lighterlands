@@ -199,10 +199,12 @@ struct SpriteOut {
 // 1/params.y px per unit); px.y is "up" from the anchor in original pixels.
 fn place(mode: i32, anchor: vec3<f32>, px: vec2<f32>, off: f32) -> vec3<f32> {
     if (mode == 1 || mode == 10) {
-        // flat on the floor
+        // flat on the floor, `off` above the floor fixtures' layer: floor fixtures (pressure
+        // plates, pits, exits; off 0) lie lowest at 0.002, under the flat-lying foot of an
+        // upright object (0.003) and under other floor decals (off 0.002: 0.004)
         let a = (px.x / 16.0 + px.y / 8.0) * 0.5;
         let b = (px.x / 16.0 - px.y / 8.0) * 0.5;
-        return anchor + vec3<f32>(a, 0.004, b);
+        return anchor + vec3<f32>(a, 0.002 + off, b);
     } else if (mode == 15) {
         // a horizontal rectangle `off` px above the floor: px is (x, z) in cells from the anchor
         return anchor + vec3<f32>(px.x, off * g.params.y, px.y);

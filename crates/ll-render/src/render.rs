@@ -1938,7 +1938,8 @@ fn build_sprites(
                 anchor: [ox, 0.0, oz],
                 rect: full_rect,
                 uvr: uv(r),
-                extra: [tint, 0.0, 1.0, 0.0],
+                // a layer above floor fixtures, as before (0.004)
+                extra: [tint, 0.002, 1.0, 0.0],
             });
         }
         // A floating object (the altar's fire bowl): upright above the floor point under its
@@ -2123,8 +2124,11 @@ fn placement(o: &ll_sim::Object, lies_flat: bool) -> (u32, [f32; 3], f32) {
     let flat = o.mount == Mount::Floor || lies_flat;
     if flat {
         // cell-centred floor decals, clipped to their cell (mode 10): the image's edge pixels
-        // straddle the cell boundary and would otherwise peek out in front of a wall there
-        return (10, [x, 0.0, y], 0.0);
+        // straddle the cell boundary and would otherwise peek out in front of a wall there.
+        // Floor fixtures (pressure plates, pits, exits) lie at the very bottom: anything on
+        // them, an object's foot included, draws over them; other flat frames a layer up.
+        let lift = if o.mount == Mount::Floor { 0.0 } else { 0.002 };
+        return (10, [x, 0.0, y], lift);
     }
     (0, [x, 0.0, y], 0.02)
 }
