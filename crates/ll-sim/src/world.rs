@@ -116,6 +116,12 @@ pub struct Object {
     /// A use request waiting for its next tick (`+0x14` bit 6, `+0x1C`): the item used, or
     /// None.
     pub request: Option<Option<usize>>,
+    /// A book's current page: which of its six slots a cast reads (`+0x12` after the page
+    /// turns; `crate::magic`). Its pages are `contents[0..]`; slots past them are empty.
+    pub page: u8,
+    /// A spell's effect object (freeze ball, mine, lightning, poison cloud, UNLOCK and
+    /// UNDEAD bolts): its rate, power and flight (`crate::magic`).
+    pub spell: Option<crate::magic::SpellObj>,
 }
 
 impl Object {
@@ -233,7 +239,15 @@ impl Object {
             fade: 0,
             bones_of: None,
             request: None,
+            page: 0,
+            spell: None,
         }
+    }
+
+    /// Made at run time (missiles, arrows, spell objects): its slot may be reused once it is
+    /// gone (`World::alloc_object`).
+    pub fn runtime(&self) -> bool {
+        self.beh.missile || self.beh.arrow || self.flight.is_some() || self.spell.is_some()
     }
 
     pub fn cell(&self) -> (i32, i32) {
@@ -356,6 +370,8 @@ pub struct World {
     pub uses: Vec<(usize, Option<usize>)>,
     /// The ending's lock was opened (party.md, Winning).
     pub won: bool,
+    /// Members whose cast is released this tick, after the object loop (`crate::magic`).
+    pub(crate) released: Vec<usize>,
 }
 
 impl World {
@@ -377,6 +393,7 @@ impl World {
             rules,
             uses: Vec::new(),
             won: false,
+            released: Vec::new(),
         };
         w.level.init();
         w
@@ -686,10 +703,22 @@ impl World {
             mb.recent_taken = [0, mb.recent_taken[0]];
             mb.recent_dealt = [0, mb.recent_dealt[0]];
         }
+        // party light: the wizard's own, and LIGHT spells (`light_sources` `$B646`: a member
+        // here, not in transit, lights its cell with the spell's current intensity)
         let carried: Vec<_> = self
             .members_here()
             .filter(|m| m.body.lit && !m.body.hidden)
             .filter_map(|m| m.body.glow.map(|g| (m.body.cell(), g)))
+            .chain(self.members_here().filter_map(|m| {
+                let l = m.light.filter(|l| l.intensity > 0)?;
+                (!m.body.hidden && m.body.transit == 0).then(|| {
+                    let g = crate::light::Glow {
+                        intensity: l.intensity.clamp(0, 255) as u8,
+                        mark: 0,
+                    };
+                    (m.body.cell(), g)
+                })
+            }))
             .collect();
         self.level.relight_with(carried);
         self.party_life_tick();
@@ -697,6 +726,7 @@ impl World {
         self.carry_sync();
         self.thrown_tick();
         self.update_objects();
+        self.release_casts();
         self.carry_sync();
         self.drain_uses();
         self.run_logic();
@@ -778,8 +808,12 @@ impl World {
             if o.hidden || o.gone {
                 continue;
             }
-            if o.beh.missile {
+            if o.beh.missile || o.flight.is_some() && !o.beh.arrow {
                 self.missile_tick(i);
+                continue;
+            }
+            if o.spell.is_some() {
+                self.spell_tick(i);
                 continue;
             }
             if o.beh.arrow {
@@ -876,8 +910,8 @@ impl World {
     /// with that level (built now if never visited): a copy is appended to that level's
     /// objects and the original stays in place as `gone`, so neither level's gate indices
     /// change.
-    /// A creature's carried item goes with it (`api_86`). A missile sent to another level is
-    /// destroyed (movement.md, Teleporter).
+    /// A creature's carried item goes with it (`api_86`). A missile or spell object sent to
+    /// another level is destroyed (movement.md, Teleporter).
     pub fn send_object(&mut self, i: usize, level: usize, x: i32, y: i32) {
         if level == self.level.index {
             let o = &mut self.level.objects[i];
@@ -886,7 +920,7 @@ impl World {
             self.carry_follow(i);
             return;
         }
-        if self.level.objects[i].beh.missile || self.level.objects[i].beh.arrow {
+        if self.level.objects[i].runtime() {
             let o = &mut self.level.objects[i];
             o.gone = true;
             o.hidden = true;

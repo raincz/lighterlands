@@ -190,7 +190,7 @@ fn spells(s: &mut String, r: &Rules) {
         s,
         "| Spell | Needs magic level | Damage | Cast time (ticks) |\n|---|---|---|---|"
     );
-    for sp in &g.spells {
+    for (id, sp) in g.spells.iter().enumerate() {
         let dmg = match (sp.damage, sp.damage_add, sp.projectiles) {
             (0, ..) => "—".to_string(),
             (k, add, n) => {
@@ -218,7 +218,10 @@ fn spells(s: &mut String, r: &Rules) {
         let _ = writeln!(
             s,
             "| {} | {} | {} | {} |",
-            sp.name, sp.min_level, dmg, sp.cast_ticks
+            sp.name,
+            sp.min_level,
+            dmg,
+            g.cast_script(id).map_or(0, |c| c.release)
         );
     }
     let _ = writeln!(s);

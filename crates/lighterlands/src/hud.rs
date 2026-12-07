@@ -115,6 +115,8 @@ impl Metrics {
 }
 
 const BOX_FILL: [u8; 3] = [92, 44, 12];
+/// The hand's box, and a book's current page.
+const HAND_FILL: [u8; 3] = [150, 76, 24];
 const HP: [u8; 3] = [200, 40, 30];
 const FORCE: [u8; 3] = [70, 100, 230];
 const FOOD: [u8; 3] = [110, 170, 40];
@@ -307,7 +309,7 @@ impl Hud {
         let fill = if held == Some(s) {
             PLAQUE_INK
         } else if s == HAND {
-            [150, 76, 24]
+            HAND_FILL
         } else {
             BOX_FILL
         };
@@ -444,9 +446,19 @@ impl Hud {
             let inside = world.slot(m, HAND).map(|i| world.contents(i).to_vec());
             let inside = inside.unwrap_or_default();
             let n = rules.items.container_slots;
+            // a book's current page (the one a cast reads): its box in the hand's colour,
+            // marked by a bar above it (an icon covers the box)
+            let page = world
+                .slot_object(m, HAND)
+                .filter(|_| container == Some(ItemKind::Book))
+                .map(|o| o.page as usize);
             for k in 0..n {
                 let x = MARGIN + (k as i32 + 2) * (BOX + GAP);
-                c.sunken(x, y, BOX, BOX, BOX_FILL);
+                let fill = if page == Some(k) { HAND_FILL } else { BOX_FILL };
+                c.sunken(x, y, BOX, BOX, fill);
+                if page == Some(k) {
+                    c.fill(x, y - 2, BOX, 1, PLAQUE_INK);
+                }
                 if let Some(&i) = inside.get(k) {
                     self.draw_item(&mut c, world, i, (x, y, BOX, BOX));
                 }
@@ -513,7 +525,7 @@ impl Hud {
                 .and_then(|i| world.contents(i).get(k).copied()),
             _ => held.or(Some(HAND)).and_then(|s| world.slot(m, s)),
         };
-        if let Some(text) = shown.map(|i| describe_item(world, i)) {
+        if let Some(text) = shown.map(|i| describe_item(world, m, i)) {
             c.text(f, MARGIN, rule + 2, &text, PLAQUE_INK);
         }
         c.fill(BX_RULE, rule, w - 2 * BX_RULE, 1, PLAQUE_DARK);
@@ -534,11 +546,44 @@ impl Hud {
 /// The rule above the item line: inset from the panel's edges.
 const BX_RULE: i32 = 2;
 
-/// One line about an item: its type and what its numbers mean for its kind.
-pub fn describe_item(world: &World, i: usize) -> String {
+/// A scroll's spell and power for member `m`: the spell's name if `m` has the magic level
+/// for it, else "SCROLL" (as retail names it, `$1902`), then its power, or SPENT.
+fn describe_scroll(world: &World, m: usize, i: usize) -> String {
     let Some(o) = world.level.objects.get(i) else {
         return String::new();
     };
+    let magic = &world.rules.rules().magic;
+    let level = world.party.get(m).map_or(0, |mb| mb.sheet.magic_level);
+    let name = o
+        .spell()
+        .and_then(|s| magic.spells.get(s))
+        .filter(|sp| sp.min_level <= level)
+        .map_or("SCROLL", |sp| sp.name.as_str());
+    if o.spent() {
+        format!("{name} SPENT")
+    } else {
+        format!("{name} {}/{}", o.charges, o.max_charges)
+    }
+}
+
+/// One line about an item (member `m`'s, shown in its inventory): its type and what its
+/// numbers mean for its kind. A scroll: its spell and power; a book: its current page (of
+/// its six) and that page's scroll.
+pub fn describe_item(world: &World, m: usize, i: usize) -> String {
+    let Some(o) = world.level.objects.get(i) else {
+        return String::new();
+    };
+    match o.item_kind() {
+        Some(ItemKind::Scroll) => return describe_scroll(world, m, i),
+        Some(ItemKind::Book) => {
+            let page = match world.book_page(i) {
+                Some(s) => describe_scroll(world, m, s),
+                None => "EMPTY".to_string(),
+            };
+            return format!("BOOK P{} {page}", o.page + 1);
+        }
+        _ => {}
+    }
     let name = o.type_name.to_uppercase();
     let it = o.beh.item;
     let detail = match it.map(|it| it.kind) {
@@ -566,5 +611,32 @@ pub fn describe_item(world: &World, i: usize) -> String {
         name
     } else {
         format!("{name}  {detail}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common;
+
+    /// The item line names a scroll by its spell (or SCROLL, beyond the member's magic
+    /// level, as retail), with its power or SPENT; a book by its current page.
+    #[test]
+    fn scrolls_and_books_described() {
+        let Some(mut w) = common::kitted_wizard_in("....\n....", 0.5, 0.5) else {
+            return;
+        };
+        let book = w.slot(0, 13).unwrap();
+        assert_eq!(describe_item(&w, 0, book), "BOOK P1 FIREBALL 50/50");
+        w.level.objects[book].page = 4;
+        assert_eq!(describe_item(&w, 0, book), "BOOK P5 FREEZE 50/50");
+        let freeze = w.contents(book)[4];
+        w.level.objects[freeze].charges = 1;
+        assert_eq!(describe_item(&w, 0, freeze), "FREEZE SPENT");
+        w.party[0].sheet.magic_level = 1;
+        assert_eq!(describe_item(&w, 0, freeze), "SCROLL SPENT");
+        let last = w.slot(0, 15).unwrap();
+        w.level.objects[last].page = 5;
+        assert_eq!(describe_item(&w, 0, last), "BOOK P6 EMPTY");
     }
 }

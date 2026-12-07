@@ -116,7 +116,7 @@ These are in party.md (inventory) and movement.md (throw flight). The parts that
 - **Giving** puts an item into another member's **hand** (swapping), if that member is alive, not away, on a visible cell and within |dx| ≤ `$C0`, |dy| ≤ `$100`. Both limits are inclusive (`$C1` or `$101` hides the box). Out of range, the hand and shield zones are moved off-screen (status 3 in `$E31E`). The zones are recomputed only when the inventory screen redraws (`$F362` → `$E4F2`), so a member who walks out of range while it is open keeps the box until something redraws it, such as a click on a portrait. Confirmed in the emulator (P16).
 - **Shields:** a member's shield box accepts only a shield.
 - **The mouth zone** consumes food or a flask from the cursor.
-- **The FORCE button** (inventory, `$EBA6`) acts on the hand item:
+- **The FORCE button** (inventory, `$EBA6`; manual: "the scales" [inferred], [manual.md](manual.md)) acts on the hand item:
   - **A book:** for each scroll that isn't full, +1 charge and −1 FORCE, until FORCE runs out.
   - **A scroll:** +1 charge, −1 FORCE.
   - **Anything else** whose module lacks `+0x36` bit 0 (weapons, bows, torches, food, bones): `+0x1E −= 1` and FORCE += 1, 2, 3 or 4 by magic level (table `$ECB1`: 1 at level 1, 2 at 2–4, 3 at 5–9, 4 at 10+), capped at 70. Nothing below 1 or at FORCE 70.
@@ -205,7 +205,7 @@ Any throw whose path crosses the teleporter's square is caught. Confirmed in the
   Confirmed in the emulator (R2_interaction_1, R2_interaction_2): a taken sword kept `+0x14` `$A1` and its old slot; re-thrown east it hung at (14.25,13.5), height 18, with slots 0 and 1 live and no movement over 80 ticks; a third throw left three live slots. Put on the teleporter's square and shown, it was sent to (14.5,17.5), stepped 0.5 cell per tick on two slots, then 0.25 per tick on one, and landed at (18.25,17.5) with no slot live. With all 8 slots leaked (R3_interaction_1) the sword, sent from the teleporter square, reappeared at (14.5,17.5), moved 8 × 0.25 cell per tick to (22.75,17.5) in about 4 ticks, landed, and freed all 8; a dagger thrown afterwards flew normally (slot 0) and landed at (13.75,12.5).
 
 ## Altars and fountains
-- **Altar** (41), used with command 4. Its charges are `+0x12`, and **all four altars have 1** (levels 3, 5 ×2, 11). At 0 it goes dark (frame | 3) and stops working.
+- **Altar** (41), used with command 4. (Manual cross-reference: the story's "altar of regeneration"; its "Laws of Enchantment" say drained objects can't be recharged, which these altars do: [manual.md](manual.md).) Its charges are `+0x12`, and **all four altars have 1** (levels 3, 5 ×2, 11). At 0 it goes dark (frame | 3) and stops working.
 
   | Item used | Effect | Cost |
   |---|---|---|

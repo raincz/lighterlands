@@ -211,6 +211,7 @@ impl World {
                 mb.next = None;
                 mb.acting = None;
                 mb.attack = None;
+                mb.cast = None;
                 mb.target = None;
                 mb.heading = None;
                 continue;
@@ -218,6 +219,7 @@ impl World {
             self.metabolism(m);
             self.level_up(m);
             self.boost_timers(m);
+            self.light_tick(m);
             self.encumbrance(m);
         }
     }
@@ -391,6 +393,7 @@ impl World {
         self.spill_inventory(m);
         let mb = &mut self.party[m];
         mb.life = Life::Dead;
+        mb.light = None;
         mb.body.hidden = true;
         mb.asleep = false;
         mb.overloaded = false;

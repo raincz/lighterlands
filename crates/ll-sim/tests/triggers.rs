@@ -165,7 +165,9 @@ fn level2_pit_to_level3() {
     let m = &w.party[0];
     assert_eq!((m.body.x >> 8, m.body.y >> 8), (dx >> 8, dy >> 8));
     assert!((5..=20).contains(&m.damage_taken));
-    let kit = w.party[0].slots.iter().flatten().count();
+    // its items and what they hold (the spell books' pages)
+    let slots: Vec<usize> = w.party[0].slots.iter().flatten().copied().collect();
+    let kit = slots.len() + slots.iter().map(|&i| w.contents(i).len()).sum::<usize>();
     assert!(kit > 0);
     assert_eq!(
         w.level.objects.len(),

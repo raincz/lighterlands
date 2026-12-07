@@ -182,6 +182,8 @@ pub fn load(s: &Sources) -> Result<Pieces> {
         // the first 62 type slots follow Shadowlands' table, so type 28 is its `tmissile`
         // too (unchecked: whether a Shadoworlds bow shoots it isn't traced)
         arrow: Some(28),
+        // no spells as released (shadoworlds-mechanics.md, Magic: present but unreachable)
+        spell_effects: &[],
         // the inventory screen's palette (`$1056A`: palettes `$46FF0` + 4 × 32)
         inventory_palette: 4,
         spell_icons: &super::SPELL_ICONS,

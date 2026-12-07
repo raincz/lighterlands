@@ -15,6 +15,7 @@ pub mod icon;
 pub mod items;
 pub mod light;
 pub mod logic;
+pub mod magic;
 pub mod monster;
 pub mod panel;
 pub mod party;

@@ -50,6 +50,11 @@ impl Bands {
             .1
     }
 
+    /// The index of the band `x` falls in (0 below the first threshold).
+    pub fn index(&self, x: i32) -> usize {
+        self.0.iter().rposition(|&(from, _)| x >= from).unwrap_or(0)
+    }
+
     /// The bands as `(from, to, value)`, `to` inclusive (`None` for the open last band).
     pub fn ranges(&self) -> impl Iterator<Item = (i32, Option<i32>, i32)> + '_ {
         self.0

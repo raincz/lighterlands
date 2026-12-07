@@ -34,9 +34,10 @@ fn mortal(w: &mut World, name: &str, x: f32, y: f32) -> usize {
 }
 
 /// The wizard's sheet starts from the quickstart WARRIOR (party.md, The template party: combat
-/// 2, magic 1, strength 20, HP 20; food, water and FORCE 70, armour 0), named WIZARD, with its
-/// kit: a full sword in hand, a frame-0 shield worn (armour 10, balance.md Shields), a spare
-/// unlit torch and a ration.
+/// 2, magic 1, strength 20, HP 20; food, water and FORCE 70, armour 0), named WIZARD, with
+/// magic level 4 (a wizard power: every spell castable) and its kit: a full sword in hand, a
+/// frame-0 shield worn (armour 10, balance.md Shields), a spare unlit torch, a ration, and
+/// three spell books in the pack's last slots holding every spell once, at power 50.
 #[test]
 fn the_wizard_is_a_warrior_with_a_kit() {
     let Some(w) = common::kitted_wizard_in(ROOM, 5.5, 3.5) else {
@@ -53,7 +54,7 @@ fn the_wizard_is_a_warrior_with_a_kit() {
             s.hp,
             s.max_hp
         ),
-        (2, 1, 20, 20, 20, 20)
+        (2, 4, 20, 20, 20, 20)
     );
     assert_eq!((s.food, s.water, s.force, s.armour), (70, 70, 70, 0));
     assert_eq!(s.countdowns, [600, 500, 700]);
@@ -68,8 +69,29 @@ fn the_wizard_is_a_warrior_with_a_kit() {
         "the spare torch is unlit"
     );
     assert_eq!(w.armour(0), 10, "the shield's armour");
-    // sword 10 + shield 20 + torch 13 + ration 2, of a capacity of (20 + 30)·4
-    assert_eq!(w.carried_weight(0), 45);
+    let magic = &w.rules.rules().magic;
+    let mut spells = Vec::new();
+    for slot in 13..16 {
+        assert_eq!(kind(slot), Some("tbook"));
+        let book = w.slot(0, slot).unwrap();
+        assert!(w.contents(book).len() <= 6);
+        for &p in w.contents(book) {
+            let o = &w.level.objects[p];
+            assert_eq!((o.charges, o.max_charges, o.carried), (50, 50, true));
+            let sp = o.spell().unwrap();
+            assert!(magic.spells[sp].min_level <= s.magic_level);
+            spells.push(sp);
+        }
+    }
+    assert_eq!(spells, (0..magic.spells.len()).collect::<Vec<_>>());
+    // sword 10 + shield 20 + torch 13 + ration 2 and the books with their pages, of a
+    // capacity of (20 + 30)·4
+    let books: i32 = (13..16)
+        .map(|k| w.slot(0, k).unwrap())
+        .flat_map(|b| std::iter::once(b).chain(w.contents(b).iter().copied()))
+        .map(|i| w.level.objects[i].weight as i32)
+        .sum();
+    assert_eq!(w.carried_weight(0), 45 + books);
     assert_eq!(w.rules.rules().party.capacity(20), 200);
 }
 

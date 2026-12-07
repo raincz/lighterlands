@@ -157,7 +157,13 @@ impl World {
     /// Shoot the bow in member `m`'s hand once at the floor point (x, y) (command 6 without
     /// a target). Refused without a bow that can fire.
     pub fn order_shoot(&mut self, m: usize, x: i32, y: i32) -> bool {
-        self.wield(m) == Wield::Bow && self.bow_ready(m) && self.order(m, Act::Shoot(x, y))
+        self.can_shoot(m) && self.order(m, Act::Shoot(x, y))
+    }
+
+    /// Member `m` holds a bow that can fire now, so a click at a floor point shoots there
+    /// (`order_shoot`'s own test, without the order).
+    pub fn can_shoot(&self, m: usize) -> bool {
+        self.wield(m) == Wield::Bow && self.bow_ready(m)
     }
 
     /// Member `m` is in the middle of a swing or punch (retail script ≥ 2): orders wait.

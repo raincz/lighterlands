@@ -69,7 +69,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// 34 = the main screen's per-member panel (`ui/panel.json`, `ui/panel/`, `ui/font_small.png`).
 /// 35 = the sign message box (`ui/message.json`: colours per level palette, the small font).
 /// 36 = painted backdrops cut out of free-standing wall tiles (`Pieces::wall_backdrops`).
-pub const BAKE_FORMAT: u32 = 36;
+/// 37 = magic: the `spell_effect`, `undead`, `freeze_proof` and `ward` components.
+pub const BAKE_FORMAT: u32 = 37;
 
 pub(crate) fn be32(d: &[u8], off: usize) -> Result<u32> {
     d.get(off..off + 4)

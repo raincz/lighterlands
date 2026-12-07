@@ -21,7 +21,9 @@
 //!       an item: walk there and take it into the hand; a lever or brick: pull it;
 //!       a lock, slot, fountain or altar the hand item fits: use the hand item on it;
 //!       a fountain otherwise: drink; anywhere else: walk there (straight, stops at the first
-//!       obstacle)
+//!       obstacle); with a scroll or book in the hand (nothing on the cursor): a party
+//!       member (the wizard itself) gets a member spell (LIGHT, ARMOUR, STRENGTH, HEAL,
+//!       DARKNESS), a monster any other spell, and a book page that can't be cast turns
 //!     Shift+click     throw the item on the cursor, else the hand item, toward that point
 //!     Ctrl+click      shoot the bow in the hand at that point
 //!     the player panel (bottom left; Tab switches to the corners layout, as the menu's
@@ -32,7 +34,11 @@
 //!       left leg    walk-in-formation cursor (one member: as walk)
 //!       left arm    attack/use cursor: a creature is attacked, an altar, lock, slot or
 //!                   fountain gets the hand item, the floor is walked to (a bow shoots);
-//!                   held 0.6 s with a torch in hand: light it or put it out
+//!                   held 0.6 s with a torch in hand: light it or put it out; with a
+//!                   scroll or book: the cast cursor, retail's cast click at any visible
+//!                   point (a click on a wall face: the floor in front of it), what is
+//!                   under the pointer the target, an altar gets the item; the gauntlet
+//!                   only where the click would act
 //!       right arm   take cursor: an item is taken, a lever or brick pulled; in the
 //!                   attack/use cursor with a hand item: put/throw cursor (near, the
 //!                   larger distance + the smaller / 4 under a cell: put down; farther:
@@ -57,7 +63,8 @@
 //!     [ / ] rotate the ring of slots
 //!     the WIZARD panel (top right): the wizard's step size in percent of a cell per tick
 //!     (retail 12.5; click < or >, or press , and ., in steps of 6.25 = 16 units, the
-//!     monsters' lattice, up to 50), the damage it has taken in all, then
+//!     monsters' lattice, up to 50), its magic level (< or >; a game with magic), the
+//!     damage it has taken in all, then
 //!     the cursor tools; tools override the normal cursor;
 //!     click a tool or press its number to select it, again to go back to the normal cursor
 //!     (Esc also does):
@@ -68,10 +75,13 @@
 //!                    pending events
 //!       4 DAMAGE     hit the clicked monster for 25 hit points (Shift+click: kill it); it
 //!                    dies as from a blow, playing its death and dropping what it carries
+//!     and, in a game with magic, 5 RECHARGE (click or press 5): every scroll the wizard
+//!     carries, loose or in a book, back to full power
 //!
 //! usage: lighterlands [--game shadowlands|shadoworlds] [--data <BAKE_DIR>] [--level N]
 //!                     [--wizard [--at X,Y] [--tool N] [--inventory] [--press B]
-//!                     [--layout L]] [--size WxH] [--set KEY=VALUE]... [--menu PAGE]
+//!                     [--layout L] [--magic N] [--cast SPELL:X,Y]] [--size WxH]
+//!                     [--set KEY=VALUE]... [--menu PAGE]
 //!                     [--shot out.png [--ticks N]]
 //!   --game G: play game G (sl/sw for short; default shadowlands), baked or updated first
 //!             from gamedata/G/ when needed (gamedata/README.md); --data opens a bake as it is
@@ -80,7 +90,10 @@
 //!             nearest the level's centre); --tool N starts with tool N selected;
 //!             --inventory starts with the inventory open; --press B presses player panel
 //!             button B (0-6, retail's order) at start (repeatable, in order); --layout L
-//!             starts in panel layout L (0 bottom row, 1 corners)
+//!             starts in panel layout L (0 bottom row, 1 corners); --magic N sets the
+//!             wizard's magic level (default the rules', 4: every spell); --cast SPELL:X,Y
+//!             takes the scroll or book page of SPELL into the hand and casts it at X,Y
+//!             (cells) at start, as a click of the cast cursor (e.g. --cast FIREBALL:22.5,54.5)
 //!   --size WxH: a window of this size for this run (over the settings' mode and size)
 //!   --set KEY=VALUE: a setting for this run only, as the settings file writes it
 //!             (e.g. --set player_panel_scale=3, --set plaque_scale=auto)
@@ -108,7 +121,9 @@ use ll_render::glam::Vec2;
 use ll_render::surface::WindowSurface;
 use ll_render::winit;
 use ll_render::{Camera, Renderer, ui};
-use ll_sim::items::HAND;
+use ll_sim::behaviour::ItemKind;
+use ll_sim::items::{HAND, SLOTS};
+use ll_sim::magic::{CastClick, CastTarget};
 use ll_sim::panel::{Button, Mode};
 use ll_sim::{CELL, Game, TICK_HZ, World};
 use menu::{Menu, MenuLayer, Outcome, Page};
@@ -132,6 +147,10 @@ struct Args {
     press: Vec<usize>,
     /// The player panels' layout at start (else the settings').
     layout: Option<usize>,
+    /// The wizard's magic level (else the rules' `wizard.magic_level`).
+    magic: Option<i32>,
+    /// A cast ordered at start: the spell (by name) and the point in cells.
+    cast: Option<(String, f32, f32)>,
     /// The window's size (else the settings').
     size: Option<(u32, u32)>,
     /// Settings for this run only (`--set`), as (key, value).
@@ -183,6 +202,13 @@ fn parse_args() -> Result<Args> {
                 a.press.push(n);
             }
             "--layout" => a.layout = Some(v()?.parse()?),
+            "--magic" => a.magic = Some(v()?.parse()?),
+            "--cast" => {
+                let s = v()?;
+                let (spell, at) = s.rsplit_once(':').context("--cast SPELL:X,Y")?;
+                let (x, y) = at.split_once(',').context("--cast SPELL:X,Y")?;
+                a.cast = Some((spell.to_string(), x.parse()?, y.parse()?));
+            }
             "--tool" => {
                 let n: usize = v()?.parse()?;
                 anyhow::ensure!((1..=TOOLS.len()).contains(&n), "--tool 1-{}", TOOLS.len());
@@ -209,6 +235,10 @@ fn parse_args() -> Result<Args> {
             _ => bail!("unknown argument {k}"),
         }
     }
+    anyhow::ensure!(
+        a.wizard || (a.magic.is_none() && a.cast.is_none()),
+        "--magic and --cast need --wizard"
+    );
     a.data = match data {
         Some(d) => d,
         None => ll_import::pipeline::bake_for_launch(game.id())?,
@@ -266,6 +296,12 @@ fn main() -> Result<()> {
                 .context("no free spot for the wizard")?
         };
         world.spawn_wizard(level, x, y);
+        if let Some(l) = args.magic {
+            world.party[ME].sheet.magic_level = l;
+        }
+        if let Some((spell, x, y)) = &args.cast {
+            cast_at_start(&mut world, spell, (*x, *y))?;
+        }
     }
     // the settings: the file's, then the flags for this run; a shot reads no file, so its
     // picture doesn't depend on the user's settings
@@ -312,7 +348,7 @@ fn main() -> Result<()> {
             if !world.party.is_empty() {
                 let mut hud = Hud::new(&gpu, &args.data, fmt)?;
                 hud.set_scale(sc.plaque);
-                let lines = menu_lines(&world.party[0]);
+                let lines = menu_lines(&world.party[0], has_magic(&world));
                 if let Some(p) = &mut panels {
                     p.layout = PartyLayout(session.layout().min(p.art.layouts().saturating_sub(1)));
                     p.scale = sc.panel;
@@ -321,7 +357,7 @@ fn main() -> Result<()> {
                     member: Some(0),
                     inventory: args.inventory,
                     held: None,
-                    menu: Some((&lines, menu_style(args.tool))),
+                    menu: Some((&lines, menu_style(args.tool, has_magic(&world)))),
                     message: None,
                     cursor: None,
                     left: panels.as_ref().map_or(8, |p| p.left_edge()),
@@ -485,6 +521,24 @@ enum Pointer {
     /// Retail's pointer: the sword, or the gauntlet (`true`) while a click would act
     /// (ui.md, The pointer), in the level's palette, at the player panel scale.
     Retail(bool, u16, u32),
+}
+
+/// What a left click on the world does (`App::planned_click`): points in position units.
+#[derive(Clone, Copy, Debug)]
+enum WorldClick {
+    /// A cast click (`App::cast_click`).
+    Cast(ll_input::CastAim),
+    /// The order for an object.
+    Intent(Intent),
+    Walk((i32, i32)),
+    /// Put the item on the cursor down there (the context cursor: walk there and put).
+    Put((i32, i32)),
+    /// The put/throw cursor: put near, else throw (`World::order_put_or_throw`).
+    PutOrThrow((i32, i32)),
+    Throw((i32, i32)),
+    Shoot((i32, i32)),
+    /// The attack/use cursor at a floor point: a bow shoots there, else a walk.
+    ShootOrWalk((i32, i32)),
 }
 
 /// The wizard's cursor tools, in panel order (key = position + 1).
@@ -738,6 +792,14 @@ impl App {
         m.step = (k * STEP_INC).clamp(STEP_INC, STEP_MAX);
     }
 
+    /// Change the wizard's magic level by `n` (0 up to the rules' level cap).
+    fn change_magic(&mut self, n: i32) {
+        let max = self.world.rules.rules().party.max_level;
+        if let Some(m) = self.world.party.get_mut(ME) {
+            m.sheet.magic_level = (m.sheet.magic_level + n).clamp(0, max);
+        }
+    }
+
     /// Select a tool, or go back to the normal cursor when it is already selected.
     fn toggle_tool(&mut self, t: Tool) {
         self.tool = if self.tool == Some(t) { None } else { Some(t) };
@@ -819,7 +881,25 @@ impl App {
                 o.monster.as_ref().is_some_and(|a| a.hp != 0)
             }),
             Some(Tool::Teleport) => None,
-            None if self.wizard() => self.intent().map(Intent::object),
+            None if self.wizard() => {
+                // a cast's target object (the attack/use cursor with a spell item, or the
+                // context cursor's cast)
+                let casting = self.mode() == Some(Mode::AttackUse) && self.spell_item().is_some();
+                let aim = if casting {
+                    self.cast_preview()
+                        .filter(|(_, c)| *c != CastClick::Refused)
+                        .map(|(a, _)| a)
+                } else {
+                    self.context_cast()
+                };
+                if casting || aim.is_some() {
+                    return match aim?.target? {
+                        CastTarget::Object(i) => Some(i),
+                        CastTarget::Member(_) => None,
+                    };
+                }
+                self.intent().map(Intent::object)
+            }
             None => {
                 pick(&self.world, &self.cam, size, c).filter(|&i| self.world.message(i).is_some())
             }
@@ -887,7 +967,7 @@ impl App {
                     }
                 }
             }
-            None if self.wizard() => self.world_click(x, y),
+            None if self.wizard() => self.world_click(),
             None => {
                 if let Some(i) = self.hovered() {
                     self.read(i);
@@ -896,87 +976,127 @@ impl App {
         }
     }
 
-    /// A click on the world with the normal cursor, at floor point (x, y).
-    fn world_click(&mut self, x: i32, y: i32) {
-        if self.shift {
-            if self.bring_to_hand() {
-                self.world.order_throw(ME, x, y);
-            }
+    /// A click on the world with the normal cursor (no tool): what `planned_click` says, and
+    /// in a forced cursor mode the mode's `acted` once it gave an order.
+    fn world_click(&mut self) {
+        let Some(plan) = self.planned_click() else {
             return;
-        }
-        if self.ctrl {
-            self.world.order_shoot(ME, x, y);
-            return;
-        }
-        if let Some(mode) = self.mode() {
-            if self.forced_click(mode, x, y) {
-                self.panel_input[self.leader].acted();
-            }
-            return;
-        }
-        match self.intent() {
-            Some(Intent::Read(i)) => self.read(i),
-            Some(Intent::Attack(i)) => {
-                self.world.order_attack(ME, i);
-            }
-            Some(Intent::Take(i)) => {
-                self.world.order_take(ME, i);
-            }
-            Some(Intent::Operate(i)) => {
-                self.world.order_operate(ME, i);
-            }
-            Some(Intent::Use(i)) => {
-                if self.bring_to_hand() || self.world.slot(ME, HAND).is_none() {
-                    self.world.order_use(ME, i);
-                }
-            }
-            Some(Intent::Drink(i)) => {
-                self.world.order_examine(ME, i);
-            }
-            None if self.held.is_some() => {
-                if self.bring_to_hand() {
-                    self.world.order_put(ME, x, y);
-                }
-            }
-            None => self.world.order_walk(ME, x, y),
+        };
+        let forced = !self.shift && !self.ctrl && self.mode().is_some();
+        if self.act(plan) && forced {
+            self.panel_input[self.leader].acted();
         }
     }
 
-    /// A world click at floor point (x, y) in the cursor mode a panel button forced
-    /// (party.md, Commands and the leader; interaction.md, From click to action): only that
-    /// mode's own action. Whether it gave an order.
-    fn forced_click(&mut self, mode: Mode, x: i32, y: i32) -> bool {
-        let intent = self.intent();
+    /// What a left click on the world would do now, for the wizard's normal cursor: the
+    /// pointer is the gauntlet exactly when there is something (`pointer_target`). Retail
+    /// takes a click only on a cell the leader sees (`ll_input::Sight`: objects by the point
+    /// a click on them stands for, the floor by its cell; a click on a wall face means the
+    /// floor in front of it, `ll_input::floor_click`); a refused click does nothing. Walking
+    /// is the exception (D-C11): it goes to any floor point of the map, seen or not, a wall
+    /// face meaning the floor in front of it (`ll_input::walk_click`).
+    /// - Shift: throw the item on the cursor or in the hand at the floor point; Ctrl: shoot
+    ///   there with a ready bow.
+    /// - A forced cursor mode (party.md, Commands and the leader; interaction.md, From click
+    ///   to action), only that mode's own action: walk and formation walk to any floor point; take takes an item or pulls a lever; attack/use with a scroll
+    ///   or book casts (command 8, `cast_preview`), else attacks a creature, uses the hand item
+    ///   on what takes it, or at a floor point shoots (a bow) or walks (`ui_cmd_attack`,
+    ///   interaction.md O12, a wall face included); put/throw puts near (not on a wall face,
+    ///   `$B50A`–`$B51A`) or throws; examine reads, drinks or eats.
+    /// - The context cursor (D-C11): a cast at a figure it fits (`context_cast`), else the
+    ///   object's intent (`ll_input::pick_intent`), else the floor: the item on the cursor put
+    ///   down there (seen floor, not a wall face), or a walk (anywhere on the map).
+    fn planned_click(&self) -> Option<WorldClick> {
+        let (size, c) = self.world_cursor()?;
+        if !self.wizard() || self.tool.is_some() {
+            return None;
+        }
         let me = self.leader;
-        let w = &mut self.world;
+        let sight = ll_input::Sight::of(&self.world, me);
+        let floor = ll_input::floor_click(&self.world, &self.cam, size, c, &sight);
+        // walking goes anywhere on the map, seen or not (unlike retail's visible cells)
+        let walk = ll_input::walk_click(&self.world, &self.cam, size, c);
+        let item = self.held.is_some() || self.world.slot(me, HAND).is_some();
+        if self.shift {
+            return floor.filter(|_| item).map(|f| WorldClick::Throw(f.point));
+        }
+        if self.ctrl {
+            return floor
+                .filter(|_| self.world.can_shoot(me))
+                .map(|f| WorldClick::Shoot(f.point));
+        }
+        let Some(mode) = self.mode() else {
+            if let Some(aim) = self.context_cast() {
+                return Some(WorldClick::Cast(aim));
+            }
+            if let Some(i) = self.intent() {
+                return Some(WorldClick::Intent(i));
+            }
+            if self.held.is_some() {
+                let f = floor.filter(|f| f.walks())?;
+                return Some(WorldClick::Put(f.point));
+            }
+            return walk.map(WorldClick::Walk);
+        };
+        // command 8: the attack/use cursor with a scroll or book casts (magic.md, The click)
+        if mode == Mode::AttackUse && self.spell_item().is_some() {
+            return self
+                .cast_preview()
+                .filter(|(_, click)| *click != CastClick::Refused)
+                .map(|(aim, _)| WorldClick::Cast(aim));
+        }
+        let intent = self.intent();
         match (mode, intent) {
             // one member: a formation walk is a walk (the leader walks, nobody follows)
-            (Mode::Walk | Mode::Formation, _) => {
-                w.order_walk(me, x, y);
-                true
+            (Mode::Walk | Mode::Formation, _) => walk.map(WorldClick::Walk),
+            (Mode::Take, Some(i @ (Intent::Take(_) | Intent::Operate(_))))
+            | (Mode::AttackUse, Some(i @ (Intent::Attack(_) | Intent::Use(_))))
+            | (Mode::Examine, Some(i @ (Intent::Read(_) | Intent::Drink(_)))) => {
+                Some(WorldClick::Intent(i))
             }
-            (Mode::Take, Some(Intent::Take(i))) => w.order_take(me, i),
-            (Mode::Take, Some(Intent::Operate(i))) => w.order_operate(me, i),
-            (Mode::AttackUse, Some(Intent::Attack(i))) => w.order_attack(me, i),
-            (Mode::AttackUse, Some(Intent::Use(i))) => {
-                (self.bring_to_hand() || self.world.slot(me, HAND).is_none())
-                    && self.world.order_use(me, i)
-            }
-            // command 6 at a floor point: the bow shoots there, anything else walks there
-            // (the attack with no target, `ui_cmd_attack`; interaction.md, O12)
-            (Mode::AttackUse, _) => {
-                if !w.order_shoot(me, x, y) {
-                    w.order_walk(me, x, y);
-                }
-                true
-            }
-            (Mode::PutThrow, _) => self.bring_to_hand() && self.world.order_put_or_throw(me, x, y),
-            (Mode::Examine, Some(Intent::Read(i))) => {
+            (Mode::AttackUse, _) => floor.map(|f| WorldClick::ShootOrWalk(f.point)),
+            (Mode::PutThrow, _) => floor
+                .filter(|f| item && (f.puts() || !self.world.put_near(me, f.point.0, f.point.1)))
+                .map(|f| WorldClick::PutOrThrow(f.point)),
+            _ => None,
+        }
+    }
+
+    /// Carry out a planned world click (`planned_click`). Whether it gave an order.
+    fn act(&mut self, plan: WorldClick) -> bool {
+        let me = self.leader;
+        match plan {
+            WorldClick::Cast(aim) => self.cast_click(aim),
+            WorldClick::Intent(Intent::Read(i)) => {
                 self.read(i);
                 true
             }
-            (Mode::Examine, Some(Intent::Drink(i))) => w.order_examine(me, i),
-            _ => false,
+            WorldClick::Intent(Intent::Attack(i)) => self.world.order_attack(me, i),
+            WorldClick::Intent(Intent::Take(i)) => self.world.order_take(me, i),
+            WorldClick::Intent(Intent::Operate(i)) => self.world.order_operate(me, i),
+            WorldClick::Intent(Intent::Use(i)) => {
+                (self.bring_to_hand() || self.world.slot(me, HAND).is_none())
+                    && self.world.order_use(me, i)
+            }
+            WorldClick::Intent(Intent::Drink(i)) => self.world.order_examine(me, i),
+            WorldClick::Walk((x, y)) => {
+                self.world.order_walk(me, x, y);
+                true
+            }
+            WorldClick::Put((x, y)) => self.bring_to_hand() && self.world.order_put(me, x, y),
+            WorldClick::PutOrThrow((x, y)) => {
+                self.bring_to_hand() && self.world.order_put_or_throw(me, x, y)
+            }
+            WorldClick::Throw((x, y)) => self.bring_to_hand() && self.world.order_throw(me, x, y),
+            WorldClick::Shoot((x, y)) => self.world.order_shoot(me, x, y),
+            // command 6 at a floor point: the bow shoots there, anything else walks there
+            // (the attack with no target, `ui_cmd_attack`; interaction.md, O12)
+            WorldClick::ShootOrWalk((x, y)) => {
+                if !self.world.order_shoot(me, x, y) {
+                    self.world.order_walk(me, x, y);
+                }
+                true
+            }
         }
     }
 
@@ -1001,29 +1121,10 @@ impl App {
         self.tool = None;
     }
 
-    /// Would a left click on the world act now (retail's gauntlet, ui.md, The pointer)? In
-    /// the walk, attack/use and examine cursors, over any floor point of the map (retail:
-    /// a visible one, and for walk not a wall, `$B03E`, `$B048`, `$ADA2`, `$AC56`; D-C11);
-    /// in put/throw, with an item to put; else over what the cursor would act on.
+    /// Would a left click on the world act now (retail's gauntlet, ui.md, The pointer)? Exactly
+    /// when `planned_click` has something to do (D-C11).
     fn pointer_target(&self) -> bool {
-        let Some((size, c)) = self.world_cursor() else {
-            return false;
-        };
-        let on_map = || {
-            let g = ll_input::ground_point(&self.cam, size, c);
-            let (cx, cy) = (g.x.floor() as i32, g.y.floor() as i32);
-            self.world
-                .level
-                .tile(cx, cy)
-                .is_some_and(|t| t.floor.is_some())
-        };
-        match self.mode() {
-            Some(Mode::Walk | Mode::Formation | Mode::AttackUse | Mode::Examine) => on_map(),
-            Some(Mode::PutThrow) => {
-                self.held.is_some() || self.world.slot(self.leader, HAND).is_some()
-            }
-            _ => self.hovered().is_some(),
-        }
+        self.planned_click().is_some()
     }
 
     /// Set the window's pointer for this frame: the tools' crosshair; with player panel art
@@ -1101,24 +1202,91 @@ impl App {
         cursor::bring_to_hand(&mut self.world, ME, &mut self.held)
     }
 
+    /// The spell item a cast click would use (magic.md, The click): the item on the cursor
+    /// (the click puts it into the hand first), else the hand item, if it is a scroll or a
+    /// book and the game has magic.
+    fn spell_item(&self) -> Option<usize> {
+        if !self.world.rules.rules().magic.available {
+            return None;
+        }
+        let item = match self.held {
+            Some(s) => self.world.slot(self.leader, s)?,
+            None => self.world.slot(self.leader, HAND)?,
+        };
+        let kind = self.world.level.objects[item].item_kind();
+        matches!(kind, Some(ItemKind::Scroll | ItemKind::Book)).then_some(item)
+    }
+
+    /// Where a cast click at the cursor aims, and what it would do (`World::cast_click`).
+    fn cast_preview(&self) -> Option<(ll_input::CastAim, CastClick)> {
+        let item = self.spell_item()?;
+        let (size, c) = self.world_cursor()?;
+        let aim = ll_input::cast_aim(&self.world, &self.cam, size, c, self.leader);
+        let (x, y) = aim.point;
+        let click = self.world.cast_click(self.leader, item, x, y, aim.target);
+        Some((aim, click))
+    }
+
+    /// The cast the context cursor makes (D-C11): with nothing on the cursor and a scroll or
+    /// book in the hand, a click on a figure is retail's cast click when the spell fits it:
+    /// a castable spell that acts on a member, on a party member; any other castable spell,
+    /// on a creature; a book whose page can't be cast turns its page on either. Anything
+    /// else (the floor, items, levers, a member with a ball spell…) keeps its plain meaning,
+    /// so the wizard still walks; the attack/use cursor casts anywhere.
+    fn context_cast(&self) -> Option<ll_input::CastAim> {
+        if self.held.is_some() || self.shift || self.ctrl || self.mode().is_some() {
+            return None;
+        }
+        let (aim, click) = self.cast_preview()?;
+        if !aim.on_figure {
+            return None;
+        }
+        cursor::context_cast_fits(&self.world, self.leader, &aim, click).then_some(aim)
+    }
+
+    /// A cast click (the attack/use cursor with a spell item, or `context_cast`): the item on
+    /// the cursor goes into the hand, then `World::order_cast`. A click the sim would refuse
+    /// (not visible, spent, above the caster's level) does nothing, as retail. Whether it did
+    /// something.
+    fn cast_click(&mut self, aim: ll_input::CastAim) -> bool {
+        let Some(item) = self.spell_item() else {
+            return false;
+        };
+        let (x, y) = aim.point;
+        if self.world.cast_click(self.leader, item, x, y, aim.target) == CastClick::Refused {
+            return false;
+        }
+        self.bring_to_hand()
+            && self.world.order_cast(self.leader, x, y, aim.target) != CastClick::Refused
+    }
+
     /// A click on a panel.
     fn panel_click(&mut self, z: Zone) {
         let w = &mut self.world;
         match z {
-            Zone::Menu(0, Some(col)) => {
-                // the speed line's arrows
-                let line = &menu_lines(&w.party[ME])[0];
-                let at = |ch| line.find(ch).map(|i| line[..i].chars().count());
-                if Some(col) == at('<') {
-                    self.change_step(-1);
-                } else if Some(col) == at('>') {
-                    self.change_step(1);
-                }
-            }
-            // the entries after the header
-            Zone::Menu(n, _) => {
-                if let Some(&(t, _)) = n.checked_sub(HEADER).and_then(|k| TOOLS.get(k)) {
-                    self.toggle_tool(t);
+            Zone::Menu(n, col) => {
+                let magic = has_magic(w);
+                match menu(magic).get(n) {
+                    Some(&l @ (Line::Step | Line::Magic)) => {
+                        // the arrows
+                        let line = &menu_lines(&w.party[ME], magic)[n];
+                        let at = |ch| line.find(ch).map(|i| line[..i].chars().count());
+                        let d = match col {
+                            c if c.is_some() && c == at('<') => -1,
+                            c if c.is_some() && c == at('>') => 1,
+                            _ => return,
+                        };
+                        if l == Line::Step {
+                            self.change_step(d);
+                        } else {
+                            self.change_magic(d);
+                        }
+                    }
+                    Some(Line::Tool(t)) => self.toggle_tool(*t),
+                    Some(Line::Recharge) => {
+                        w.recharge_scrolls(ME);
+                    }
+                    Some(Line::Damage) | None => {}
                 }
             }
             Zone::Slot(t) => cursor::slot_click(w, ME, &mut self.held, t),
@@ -1226,6 +1394,9 @@ impl App {
             KeyCode::BracketRight if wizard => self.panel_click(Zone::Rotate(1)),
             _ if !repeat && wizard && tool_key.is_some() => {
                 self.toggle_tool(TOOLS[tool_key.unwrap()].0);
+            }
+            KeyCode::Digit5 if !repeat && wizard && has_magic(&self.world) => {
+                self.world.recharge_scrolls(ME);
             }
             _ => {}
         }
@@ -1373,7 +1544,8 @@ impl ApplicationHandler for App {
                     None
                 };
                 let time = self.start.elapsed().as_secs_f32();
-                let lines = self.world.party.first().map(menu_lines);
+                let magic = has_magic(&self.world);
+                let lines = self.world.party.first().map(|m| menu_lines(m, magic));
                 let v = View {
                     member: self.wizard().then_some(ME),
                     inventory: self.inventory,
@@ -1382,7 +1554,7 @@ impl ApplicationHandler for App {
                         let tool = self
                             .tool
                             .and_then(|t| TOOLS.iter().position(|&(x, _)| x == t));
-                        (l, menu_style(tool))
+                        (l, menu_style(tool, magic))
                     }),
                     message: None,
                     cursor: self.cursor,
@@ -1441,6 +1613,38 @@ impl ApplicationHandler for App {
     }
 }
 
+/// `--cast`: the wizard takes the spell item holding `spell` into its hand (a scroll, or a
+/// book opened at that page) and makes a cast click at `at` (cells), on what is there
+/// (`World::cast_target_at`), as the attack/use cursor would.
+fn cast_at_start(world: &mut World, spell: &str, (x, y): (f32, f32)) -> Result<()> {
+    let id = (world.rules.rules().magic)
+        .spell_id(spell)
+        .with_context(|| format!("no spell {spell:?}"))?;
+    let has = |w: &World, i: usize| w.level.objects[i].spell() == Some(id);
+    let (k, page) = (0..SLOTS)
+        .find_map(|k| {
+            let i = world.slot(ME, k)?;
+            if has(world, i) {
+                return Some((k, None));
+            }
+            let n = world.contents(i).iter().position(|&p| has(world, p))?;
+            Some((k, Some(n)))
+        })
+        .with_context(|| format!("the wizard carries no {spell}"))?;
+    if k != HAND && !world.move_slot(ME, k, HAND) {
+        bail!("--cast: can't take the {spell} into the hand");
+    }
+    if let (Some(n), Some(book)) = (page, world.slot(ME, HAND)) {
+        world.level.objects[book].page = n as u8;
+    }
+    let (px, py) = ((x * CELL as f32) as i32, (y * CELL as f32) as i32);
+    let target = world.cast_target_at(px, py);
+    match world.order_cast(ME, px, py, target) {
+        CastClick::Ordered | CastClick::Altar => Ok(()),
+        c => bail!("--cast {spell}: {c:?}"),
+    }
+}
+
 /// Where the wizard stands (cells), if there is one on the current level.
 fn wizard_at(world: &World) -> Option<Vec2> {
     world
@@ -1449,31 +1653,71 @@ fn wizard_at(world: &World) -> Option<Vec2> {
         .map(|m| Vec2::new(m.body.x as f32 / CELL as f32, m.body.y as f32 / CELL as f32))
 }
 
-/// Lines of the wizard panel before its tools: the step size and the damage taken.
-const HEADER: usize = 2;
-
-/// The wizard panel's lines: its step size (percent of a cell per tick, with arrows to change
-/// it), the damage it has taken in all, then the tools with their keys.
-fn menu_lines(m: &ll_sim::party::Member) -> Vec<String> {
-    let pct = m.step as f32 * 100.0 / CELL as f32;
-    let mut lines = vec![
-        format!("STEP: < {} >", trim_pct(pct)),
-        format!("DMG: {}", m.damage_taken),
-    ];
-    lines.extend(
-        TOOLS
-            .iter()
-            .enumerate()
-            .map(|(k, (_, n))| format!("{} {n}", k + 1)),
-    );
-    lines
+/// A line of the wizard panel.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Line {
+    /// The step size, with arrows.
+    Step,
+    /// The magic level, with arrows (a game with magic).
+    Magic,
+    /// The damage taken in all.
+    Damage,
+    Tool(Tool),
+    /// Recharge every carried scroll (a game with magic; key 5).
+    Recharge,
 }
 
-/// The wizard panel's look: tool `tool` (index into `TOOLS`) selected, a rule under the header.
-fn menu_style(tool: Option<usize>) -> ui::Style {
+/// The wizard panel's lines, in order: the step size, the magic level, the damage taken, the
+/// tools, RECHARGE; the magic ones only in a game with magic.
+fn menu(magic: bool) -> Vec<Line> {
+    let mut v = vec![Line::Step];
+    if magic {
+        v.push(Line::Magic);
+    }
+    v.push(Line::Damage);
+    v.extend(TOOLS.iter().map(|&(t, _)| Line::Tool(t)));
+    if magic {
+        v.push(Line::Recharge);
+    }
+    v
+}
+
+/// Does the world's game have magic (the wizard panel's magic lines)?
+fn has_magic(w: &World) -> bool {
+    w.rules.rules().magic.available
+}
+
+/// The wizard panel's text (`menu`): the step size in percent of a cell per tick and the
+/// magic level, with arrows to change them, the damage taken in all, the tools with their
+/// keys, RECHARGE with its key.
+fn menu_lines(m: &ll_sim::party::Member, magic: bool) -> Vec<String> {
+    let pct = m.step as f32 * 100.0 / CELL as f32;
+    menu(magic)
+        .into_iter()
+        .map(|l| match l {
+            Line::Step => format!("STEP: < {} >", trim_pct(pct)),
+            Line::Magic => format!("MAGIK: < {} >", m.sheet.magic_level),
+            Line::Damage => format!("DMG: {}", m.damage_taken),
+            Line::Tool(t) => {
+                let k = TOOLS.iter().position(|&(x, _)| x == t).unwrap_or(0);
+                format!("{} {}", k + 1, TOOLS[k].1)
+            }
+            Line::Recharge => format!("{} RECHARGE", TOOLS.len() + 1),
+        })
+        .collect()
+}
+
+/// The wizard panel's look: tool `tool` (index into `TOOLS`) selected, a rule under the
+/// damage line (the header).
+fn menu_style(tool: Option<usize>, magic: bool) -> ui::Style {
+    let lines = menu(magic);
+    let at = |l: Line| lines.iter().position(|&x| x == l);
+    // one rule, under the header; RECHARGE is just another entry (a rule above the last
+    // line reads as a help line in our menus)
+    let rules = at(Line::Damage).map_or(0, |k| 1 << k);
     ui::Style::Menu {
-        selected: tool.map(|k| k + HEADER),
-        rules: 1 << (HEADER - 1),
+        selected: tool.and_then(|k| at(Line::Tool(TOOLS[k].0))),
+        rules,
         dim: 0,
         title: false,
         look: ui::Look::Orange,
@@ -1509,6 +1753,45 @@ mod tests {
                 "6.25", "12.5", "18.75", "25", "31.25", "37.5", "43.75", "50"
             ]
         );
+    }
+
+    /// The WIZARD panel: the magic level and RECHARGE only in a game with magic, one rule
+    /// under the damage line.
+    #[test]
+    fn wizard_panel_lines() {
+        let Some(w) = common::kitted_wizard_in("....\n....", 0.5, 0.5) else {
+            return;
+        };
+        let l = menu_lines(&w.party[ME], true);
+        assert_eq!(l[1], "MAGIK: < 4 >");
+        assert_eq!(l.last().map(String::as_str), Some("5 RECHARGE"));
+        let l = menu_lines(&w.party[ME], false);
+        assert_eq!(l.len(), 2 + TOOLS.len());
+        assert!(!l.iter().any(|t| t.starts_with("MAGIK")));
+        let rules = |magic| match menu_style(Some(0), magic) {
+            ui::Style::Menu {
+                rules, selected, ..
+            } => (rules, selected),
+            _ => unreachable!(),
+        };
+        assert_eq!(rules(true), (1 << 2, Some(3)));
+        assert_eq!(rules(false), (1 << 1, Some(2)));
+    }
+
+    /// `--cast`: the book holding the spell goes into the hand, open at its page, and the
+    /// cast is ordered; a spell the wizard doesn't carry is an error.
+    #[test]
+    fn a_cast_at_start() {
+        let room = "........\n........\n........\n........";
+        let Some(mut w) = common::kitted_wizard_in(room, 3.5, 1.5) else {
+            return;
+        };
+        let book = w.slot(ME, 13).unwrap();
+        assert!(cast_at_start(&mut w, "HEAL", (3.5, 1.5)).is_ok());
+        assert_eq!(w.slot(ME, HAND), Some(book));
+        assert_eq!(w.level.objects[book].page, 5);
+        assert!(w.casting(ME));
+        assert!(cast_at_start(&mut w, "NOTHING", (3.5, 1.5)).is_err());
     }
 
     /// The run's flags over the file's settings; --size asks for a window, over a

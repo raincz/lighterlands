@@ -74,6 +74,8 @@ pub enum Act {
     Attack(usize),
     /// Shoot the bow once at this floor point (command 6 without a target).
     Shoot(i32, i32),
+    /// Cast a spell (command 8, `crate::magic`): at once, no walk.
+    Cast(crate::magic::CastOrder),
 }
 
 /// An order on its way: walking to `at`, then `act`.
@@ -110,7 +112,7 @@ impl Object {
 
 /// A torch's frame (objects.md, torch): lit, 0–3 on a north wall, 4–7 on a west wall, 8–11
 /// off the wall, keeping the flame phase; unlit 12, 13, 14 likewise.
-fn torch_frame(o: &Object) -> u16 {
+pub(crate) fn torch_frame(o: &Object) -> u16 {
     let place = if !o.on_wall() {
         2
     } else if o.north_wall() {
@@ -387,6 +389,7 @@ impl World {
         let mb = &mut self.party[m];
         mb.asleep = false;
         if swinging
+            || mb.cast.is_some()
             || mb.acting.is_some()
             || mb.fall.is_some()
             || mb.body.transit != 0
@@ -404,6 +407,7 @@ impl World {
         let (at, wall) = match act {
             Act::Take(i) | Act::Operate(i) | Act::Use(i) | Act::Examine(i) => self.approach(i)?,
             Act::Put(x, y) | Act::Throw(x, y) | Act::Shoot(x, y) => ((x, y), false),
+            Act::Cast(c) => (c.point, false),
             // a creature that died or went meanwhile drops the order that waited for it
             Act::Attack(i) => {
                 let o = self.level.objects.get(i).filter(|o| o.attackable())?;
@@ -411,6 +415,14 @@ impl World {
             }
         };
         Some(Order { act, at, wall })
+    }
+
+    /// The floor point a click on object `i` stands for (interaction.md, The approach point):
+    /// a floor object's position, or for a wall-mounted one the point in front of its face,
+    /// in the cell a click on that face picks (`ui_wall_click`). Its cell must be visible for
+    /// a click to take the object (`ll_input::Sight`).
+    pub fn reach_point(&self, i: usize) -> Option<(i32, i32)> {
+        self.approach(i).map(|(at, _)| at)
     }
 
     /// Where a member stands to reach object `i` (interaction.md, The approach point): on
@@ -439,6 +451,10 @@ impl World {
             }
             Act::Attack(_) | Act::Shoot(..) => {
                 self.start_attack(m, o.act);
+                return;
+            }
+            Act::Cast(c) => {
+                self.start_cast(m, c);
                 return;
             }
             _ => {}
@@ -568,8 +584,8 @@ impl World {
             }
             Act::Examine(i) => self.examine(m, i),
             Act::Throw(x, y) => self.throw_hand(m, x, y),
-            // attacks run in `World::attack_tick`, never as an item action
-            Act::Attack(_) | Act::Shoot(..) => {}
+            // attacks and casts run in their own ticks, never as an item action
+            Act::Attack(_) | Act::Shoot(..) | Act::Cast(_) => {}
         }
     }
 
@@ -756,7 +772,12 @@ impl World {
         if s == ARMOUR_SLOT && self.level.objects[i].item_kind() != Some(ItemKind::Shield) {
             return false;
         }
-        self.level.objects[c].contents.remove(k);
+        let o = &mut self.level.objects[c];
+        o.contents.remove(k);
+        // a book's later pages close up, and its current page stays the same scroll (D-S8)
+        if (k as u8) < o.page {
+            o.page -= 1;
+        }
         self.party[m].slots[s] = Some(i);
         true
     }

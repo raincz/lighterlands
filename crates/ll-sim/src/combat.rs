@@ -5,9 +5,10 @@
 //! generator and its damage reads the state the roll left (`to_hit` `$115BE`).
 //!
 //! Departures (docs/deviations.md): area effects hit only the current level (D-S1); events
-//! aimed at a freed record are skipped (D-G1, `world::apply_action`).
+//! aimed at a freed record are skipped (D-G1, `world::apply_action`). Spells and their other
+//! effect objects are in `crate::magic`.
 
-use crate::behaviour::Attacks;
+use crate::behaviour::{Attacks, Effect, Ward};
 use crate::collision::{self, Avoids, Mover};
 use crate::world::{Level, Object, World};
 
@@ -24,7 +25,7 @@ pub struct Flight {
 }
 
 /// The burst's frames: 2..=11, removed at 12 (`tfireb+$A4`).
-const BURST_FIRST: u16 = 2;
+pub(crate) const BURST_FIRST: u16 = 2;
 const BURST_END: u16 = 12;
 /// A monster missile's speed parameter (`$15612`).
 const MISSILE_SPEED: i32 = 0x40;
@@ -62,6 +63,20 @@ pub fn volley_spread(vx: i32, vy: i32) -> [(i32, i32); 2] {
 pub(crate) fn missile_facing(vx: i32, vy: i32) -> u8 {
     let a = ((vy as f64).atan2(vx as f64) * 128.0 / std::f64::consts::PI).floor() as i32;
     (((a + 0x50) & 0xE0) >> 5) as u8
+}
+
+/// Which callback an area effect runs (magic.md, The area effect, Callbacks).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Area {
+    /// `$14440`, fireballs and lightning: `e = d − (d/4)·f`, cut by a fire ward.
+    Fire,
+    /// `$14490`, waterballs: `e`, raised by the same ward.
+    Water,
+    /// `$144F0`, mines: `e`, no ward.
+    Mine,
+    /// `$1451E`, freeze: creatures only (not freeze-proof), their AI countdown `+0x11` raised
+    /// by d up to 255; no falloff.
+    Freeze,
 }
 
 /// The area effect's cells around `c` with their falloff f (`area_occlude` `$14542`, pattern
@@ -189,11 +204,19 @@ impl World {
         let (x, y) = (o.x, o.y);
         let (vx, vy) = vec_toward(t.0 - x, t.1 - y, MISSILE_SPEED);
         let def = self.data.types.get(&fires);
+        let beh = def.map(|d| d.behaviour).unwrap_or_default();
+        // a fireball in flight marks its cell bright (`projectile_launch` `$140B2`, `$B7B8`)
+        let glow = (beh.spell_effect == Some(Effect::Fireball)).then_some(crate::light::Glow {
+            intensity: 5,
+            mark: 2,
+        });
         let mut ball = Object {
-            beh: def.map(|d| d.behaviour).unwrap_or_default(),
+            beh,
             type_name: fires.clone(),
             x,
             y,
+            lit: glow.is_some(),
+            glow,
             facing: missile_facing(vx, vy),
             flight: Some(Flight {
                 vx,
@@ -215,15 +238,12 @@ impl World {
         Some(self.alloc_object(ball))
     }
 
-    /// A new runtime object (`object_alloc` `$11120`): into the slot of a spent missile or
-    /// arrow, else appended. Only their slots are reused, so gate and carried indices stay
-    /// valid.
+    /// A new runtime object (`object_alloc` `$11120`): into the slot of a spent missile,
+    /// arrow or spell object, else appended. Only their slots are reused, so gate and carried
+    /// indices stay valid.
     pub(crate) fn alloc_object(&mut self, o: Object) -> usize {
         let objects = &mut self.level.objects;
-        match objects
-            .iter()
-            .position(|s| s.gone && (s.beh.missile || s.beh.arrow))
-        {
+        match objects.iter().position(|s| s.gone && s.runtime()) {
             Some(k) => {
                 objects[k] = o;
                 k
@@ -245,12 +265,16 @@ impl World {
         let Some(f) = o.flight.as_mut() else {
             return;
         };
+        let fireball = o.beh.spell_effect == Some(Effect::Fireball);
         if o.frame >= BURST_FIRST {
             if f.wait > 0 {
                 f.wait -= 1;
                 return;
             }
             f.wait = 1;
+            if fireball {
+                World::fireball_burst_light(o);
+            }
             o.frame += 1;
             if o.frame >= BURST_END {
                 o.gone = true;
@@ -277,15 +301,35 @@ impl World {
         o.facing = 0;
         o.frame = BURST_FIRST;
         o.flight.as_mut().expect("in flight").wait = 1;
+        if fireball {
+            // the impact light `$80` (`tfireb+$160`)
+            o.lit = true;
+            o.glow = Some(crate::light::Glow {
+                intensity: 0x80,
+                mark: 0,
+            });
+        }
+        let kind = if o.beh.spell_effect == Some(Effect::Waterball) {
+            Area::Water
+        } else {
+            Area::Fire
+        };
         let cell = o.cell();
-        self.area_damage(cell, f.power);
+        self.area_effect(cell, f.power, kind);
     }
 
-    /// `area_effect` `$143C2` with the fireball's callback `$14440`: every member and
-    /// creature (`sentient`, HP ≠ 0) on this level whose cell is in the occluded diamond
-    /// takes `e = d − (d/4)·f`; members into pending damage, creatures off their HP. No
-    /// roll, no armour, no alert. Only this level (D-S1).
+    /// `area_effect` `$143C2` with the fireball's callback `$14440` (`area_effect` with
+    /// `Area::Fire`).
     pub fn area_damage(&mut self, centre: (i32, i32), d: i32) {
+        self.area_effect(centre, d, Area::Fire);
+    }
+
+    /// `area_effect` `$143C2`: every member and creature (`sentient`, HP ≠ 0) on this level
+    /// whose cell is in the occluded diamond around `centre` gets the callback `kind` with
+    /// `e = d − (d/4)·f`: members take it into pending damage, creatures off their HP (fire
+    /// and water through their ward); freeze raises a creature's AI countdown by d instead.
+    /// No roll, no armour, no alert. Only this level (D-S1).
+    pub fn area_effect(&mut self, centre: (i32, i32), d: i32, kind: Area) {
         let cells = area_cells(&self.level, centre);
         let keep = self.rules.rules().magic.area_falloff_quarters.clone();
         let at = |p: (i32, i32)| {
@@ -295,15 +339,17 @@ impl World {
             })
         };
         let here = self.level.index;
-        let hits: Vec<(usize, i32)> = (0..self.party.len())
-            .filter(|&m| {
-                let mb = &self.party[m];
-                mb.level == here && !mb.body.hidden && mb.alive()
-            })
-            .filter_map(|m| at(self.party[m].body.cell()).map(|e| (m, e)))
-            .collect();
-        for (m, e) in hits {
-            self.damage_member(m, e.max(0) as u32);
+        if kind != Area::Freeze {
+            let hits: Vec<(usize, i32)> = (0..self.party.len())
+                .filter(|&m| {
+                    let mb = &self.party[m];
+                    mb.level == here && !mb.body.hidden && mb.alive()
+                })
+                .filter_map(|m| at(self.party[m].body.cell()).map(|e| (m, e)))
+                .collect();
+            for (m, e) in hits {
+                self.damage_member(m, e.max(0) as u32);
+            }
         }
         let hits: Vec<(usize, i32)> = (0..self.level.objects.len())
             .filter(|&j| {
@@ -316,6 +362,25 @@ impl World {
             .filter_map(|j| at(self.level.objects[j].cell()).map(|e| (j, e)))
             .collect();
         for (j, e) in hits {
+            let ward = self.level.objects[j].beh.ward;
+            let e = match (kind, ward) {
+                (Area::Freeze, _) => {
+                    let o = &mut self.level.objects[j];
+                    if !o.beh.freeze_proof
+                        && let Some(a) = o.monster.as_mut()
+                    {
+                        a.countdown = (a.countdown as i32 + d).clamp(0, 255) as u8;
+                    }
+                    continue;
+                }
+                (Area::Fire, Some(Ward::Half)) => e / 2,
+                (Area::Fire, Some(Ward::Quarter)) => e / 4,
+                (Area::Fire, Some(Ward::Full)) => 0,
+                (Area::Water, Some(Ward::Half)) => e + e / 4,
+                (Area::Water, Some(Ward::Quarter)) => e + e / 2,
+                (Area::Water, Some(Ward::Full)) => 2 * e,
+                _ => e,
+            };
             self.damage_monster(j, e.max(0) as u32);
         }
     }

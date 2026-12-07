@@ -136,6 +136,17 @@ pub fn load(s: &Sources) -> Result<Pieces> {
         fireball: Some(0x11),
         // the party bow's arrow, `tmissile` (type 28; combat.md "The arrow")
         arrow: Some(28),
+        // the spells' objects (magic.md, The spells: `$13FE8` handlers make types $11, $2A-$30)
+        spell_effects: &[
+            (0x11, "fireball"),   // tfireb
+            (42, "mine"),         // mine
+            (43, "freeze"),       // freeze
+            (44, "waterball"),    // twaterb
+            (45, "lightning"),    // tlightin
+            (46, "poison_cloud"), // tpcloud
+            (47, "unlock"),       // tunlock
+            (48, "undead_bolt"),  // tnonmat
+        ],
         // the inventory screen's palette (`$E7A4`: `$4AEA0` = palettes + 4 × 32)
         inventory_palette: 4,
         spell_icons: &super::SPELL_ICONS,

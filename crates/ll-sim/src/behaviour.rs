@@ -72,6 +72,19 @@ pub struct Behaviour {
     /// What it does with an item used on it (module class bit 9: interaction.md, Using
     /// items on objects): locks, coin slots, fountains, altars.
     pub uses: Option<UseOn>,
+    /// A spell's effect object (magic.md, Effect objects): what it does in flight and on
+    /// impact. The game's rules name the effect each spell makes (`rules::Spell::effect`), and
+    /// the engine finds the type by this component.
+    pub spell_effect: Option<Effect>,
+    /// Undead (module `+0x36` bit 5): the UNDEAD bolt hurts it, where it heals other
+    /// creatures, and the poison cloud passes it by (magic.md, Summary).
+    pub undead: bool,
+    /// Freeze passes it by (module `+0x37` bit 7, the freeze callback `$1451E`). No retail
+    /// module has it.
+    pub freeze_proof: bool,
+    /// How fire and water treat it (module `+0x25` bits 1 and 7: the fireball and waterball
+    /// callbacks `$14440`, `$14490`). No Shadowlands module has either bit.
+    pub ward: Option<Ward>,
     /// How far in front of its wall face a member stands to reach it, in position units
     /// (interaction.md, The approach point: `$60`, `$C0` for altars and fountains); None for
     /// the default `$60`.
@@ -116,9 +129,10 @@ pub enum ItemKind {
     Torch,
     /// Holds up to 6 items, anything that isn't a chest itself; puts out a torch.
     Chest,
-    /// Holds up to 6 scrolls (its pages).
+    /// Holds up to 6 scrolls (its pages); casting casts the current page (`Object::page`).
     Book,
-    /// A spell (magic.md; casting isn't modelled yet).
+    /// A spell (record `spell`, 0–14) and its power (`+0x1E`; 1 is spent): cast from the
+    /// hand (magic.md, Casting; `crate::magic`).
     Scroll,
     /// A bow: fires its type's `fires` (an `arrow`) at 1–3 charges a shot (combat.md, Ranged
     /// attacks).
@@ -148,6 +162,63 @@ pub enum UseOn {
     /// An altar: one charge per use restores an item, recharges a book's pages or revives
     /// the member whose bones are used.
     Altar,
+}
+
+/// What a spell does (magic.md, The spells, Effect objects). The object effects are also
+/// the `spell_effect` component of the types that carry them; the rest act on a party member.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Effect {
+    /// Flies until blocked, then bursts with fire area damage (`tfireb`).
+    Fireball,
+    /// As the fireball, with water area damage (`twaterb`).
+    Waterball,
+    /// Flies at half speed until blocked, then freezes the creatures around (`freeze`).
+    Freeze,
+    /// Lies on the floor, arms, then bursts when a member or creature steps on it (`mine`).
+    Mine,
+    /// Strikes the clicked cell with fire area damage (`tlightin`).
+    Lightning,
+    /// Drifts to the clicked point, then hurts every living thing near it (`tpcloud`).
+    PoisonCloud,
+    /// Flies until a wall or a lever or lock: pulls the lever, opens a lock of the unlock code
+    /// (`tunlock`).
+    Unlock,
+    /// Flies until blocked: hurts the undead, heals everything else (`tnonmat`).
+    UndeadBolt,
+    /// The member's own light (LIGHT).
+    Light,
+    /// An armour boost (ARMOUR).
+    Armour,
+    /// A strength boost (STRENGTH).
+    Strength,
+    /// Hit points back (HEAL).
+    Heal,
+    /// Puts out the member's light and torches (DARKNESS).
+    Darkness,
+}
+
+impl Effect {
+    /// Acts on a party member (the object under the cursor), making no object.
+    pub fn on_member(self) -> bool {
+        matches!(
+            self,
+            Effect::Light | Effect::Armour | Effect::Strength | Effect::Heal | Effect::Darkness
+        )
+    }
+}
+
+/// Module `+0x25` bits 1 and 7: fire takes e/2, e/4 or nothing; water e + e/4, e + e/2 or 2e
+/// (magic.md, Callbacks).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ward {
+    /// Bit 1.
+    Half,
+    /// Bit 7.
+    Quarter,
+    /// Both bits.
+    Full,
 }
 
 /// The ranged attacks a monster picks from (monsters.md, State 8): the draw starts at one

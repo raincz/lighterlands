@@ -41,6 +41,9 @@ game game-menu-quit --game sl --wizard --level 3 --at 22.5,49.5 --menu quit --si
 game game-options-hd --game sl --wizard --level 3 --at 22.5,49.5 --menu interface --size 1920x1080 --ticks 5
 game game-options-1x --game sl --wizard --level 3 --at 22.5,49.5 --menu enhancements --set player_panel_scale=1 --size 1280x720 --ticks 5
 game game-sw-menu --game sw --wizard --level 1 --menu sound --ticks 5
+game game-cast-fireball --game sl --wizard --level 3 --at 22.5,49.5 --cast FIREBALL:22.5,54.5 --ticks 30
+game game-cast-book --game sl --wizard --level 3 --at 22.5,49.5 --cast FIREBALL:22.5,54.5 --inventory --ticks 30
+game game-cast-burst --game sl --wizard --level 3 --at 22.5,49.5 --cast FIREBALL:22.5,54.5 --ticks 40
 [ "$mode" = record ] && { echo "recorded $(ls "$gold" | wc -l) goldens in $gold"; exit $fail; }
 for f in "$gold"/*.png; do
     n=$(basename "$f")

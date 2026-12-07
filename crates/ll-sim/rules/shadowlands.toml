@@ -76,9 +76,13 @@ hp = 18
 [wizard]
 template = "WARRIOR"
 name = "WIZARD"
+# A wizard power, not retail (design.md, Wizard mode): magic level 4 casts every spell
+# (magic.md, Summary: >= 4 for all but FIREBALL and LIGHT); `--magic N` sets another.
+magic_level = 4
 # Its kit (slot 0 the hand, 1-15 the pack, 16 the armour slot): a full sword in hand, the
-# commonest shield (frame 0: armour 10) worn, a spare unlit 36-fuel torch and a ration.
-# Types the bake lacks are skipped.
+# commonest shield (frame 0: armour 10) worn, a spare unlit 36-fuel torch, a ration, and
+# (at the pack's end) three spell books holding every spell once (retail's six pages a book), pages of power 50
+# like every placed scroll (magic.md, Summary). Types the bake lacks are skipped.
 [[wizard.kit]]
 type = "tsword"
 slot = 0
@@ -94,6 +98,21 @@ charges = 36
 type = "tfood"
 slot = 2
 charges = 50
+[[wizard.kit]]
+type = "tbook"
+slot = 13
+charges = 50
+pages = ["FIREBALL", "LIGHT", "ARMOUR", "MINE", "FREEZE", "HEAL"]
+[[wizard.kit]]
+type = "tbook"
+slot = 14
+charges = 50
+pages = ["STRENGTH", "WATERBALL", "DARKNESS", "LIGHTENING", "POISON CLOUD", "MULTI FIREBALL"]
+[[wizard.kit]]
+type = "tbook"
+slot = 15
+charges = 50
+pages = ["MULTI WATERBALL", "UNLOCK", "UNDEAD"]
 
 # ---------------------------------------------------------------------------------------------
 [experience]
@@ -297,84 +316,125 @@ poison_life_mul = 6
 poison_damage = 4
 poison_decay = [[0, 3], [4, 2], [8, 1]]
 
-# The spells by retail id (scroll +0x29). min_level: $13E2C. cast_ticks: release after the
-# command (balance.md "Cast time", magic.md scripts $0C-$0F). damage: multiple of D per
-# projectile, plus damage_add; projectiles > 1 for the MULTIs.
+poison_reach = 0xC0        # tpcloud+$64: |dx| < $C0 and |dy| < $C0, no wall or HP test
+unlock_code = 15            # tunlock+$84: a lock opens only if its code is $0F
+cast_speed = 0x40           # cmd_cast $137C2: vec_toward(target - caster, $40)
+
+# The cast scripts (tplayer $0C-$0F, magic.md "Cast scripts", retail-checks T6, S11): the
+# release and the end in game ticks after the tick that takes the command (3 * (step - 1), the
+# script at tick period 2), and the facing after (face_cast: the cast direction's cardinal,
+# dir4_toward & 6 at $13834; else 5).
+[[magic.script]]
+id = 0x0C                   # LIGHT, ARMOUR, HEAL, STRENGTH, DARKNESS: release step 9, end 10
+release = 24
+end = 27
+[[magic.script]]
+id = 0x0D                   # the projectiles: release step 7, end 11
+release = 18
+end = 30
+face_cast = true
+[[magic.script]]
+id = 0x0E                   # MINE, LIGHTENING: release step 5, end 6
+release = 12
+end = 15
+[[magic.script]]
+id = 0x0F                   # POISON CLOUD: release step 7, end 9
+release = 18
+end = 24
+
+# The spells by retail id (scroll +0x29). effect: what it does (magic.md "The spells",
+# "Effect objects"); min_level: $13E2C; script: $13E1C. damage: multiple of D per projectile,
+# plus damage_add; projectiles > 1 for the MULTIs.
 [[magic.spell]]
 name = "FIREBALL"           # D + 30 (57 at L 0-2, 84 at L 4: S2, S8)
+effect = "fireball"
 min_level = 0
-cast_ticks = 18
+script = 0x0D
 damage = 1
 damage_add = 30
 area = true
 [[magic.spell]]
 name = "LIGHT"
+effect = "light"
 min_level = 0
-cast_ticks = 24
+script = 0x0C
 [[magic.spell]]
 name = "ARMOUR"
+effect = "armour"
 min_level = 4
-cast_ticks = 24
+script = 0x0C
 [[magic.spell]]
 name = "MINE"               # 3D (162 at L 4: S5)
+effect = "mine"
 min_level = 4
-cast_ticks = 12
+script = 0x0E
 damage = 3
 area = true
 [[magic.spell]]
 name = "FREEZE"
+effect = "freeze"
 min_level = 4
-cast_ticks = 18
+script = 0x0D
 [[magic.spell]]
 name = "HEAL"
+effect = "heal"
 min_level = 4
-cast_ticks = 24
+script = 0x0C
 [[magic.spell]]
 name = "STRENGTH"
+effect = "strength"
 min_level = 4
-cast_ticks = 24
+script = 0x0C
 [[magic.spell]]
 name = "WATERBALL"
+effect = "waterball"
 min_level = 4
-cast_ticks = 18
+script = 0x0D
 damage = 1
 area = true
 [[magic.spell]]
 name = "DARKNESS"
+effect = "darkness"
 min_level = 4
-cast_ticks = 24
+script = 0x0C
 [[magic.spell]]
 name = "LIGHTENING"         # D at the clicked point, no flight
+effect = "lightning"
 min_level = 4
-cast_ticks = 12
+script = 0x0E
 damage = 1
 area = true
 [[magic.spell]]
 name = "POISON CLOUD"
+effect = "poison_cloud"
 min_level = 4
-cast_ticks = 18
+script = 0x0F
 [[magic.spell]]
 name = "MULTI FIREBALL"     # three balls of D each, no +30 (magic.md)
+effect = "fireball"
 min_level = 4
-cast_ticks = 18
+script = 0x0D
 damage = 1
 projectiles = 3
 area = true
 [[magic.spell]]
 name = "MULTI WATERBALL"
+effect = "waterball"
 min_level = 4
-cast_ticks = 18
+script = 0x0D
 damage = 1
 projectiles = 3
 area = true
 [[magic.spell]]
 name = "UNLOCK"
+effect = "unlock"
 min_level = 4
-cast_ticks = 18
+script = 0x0D
 [[magic.spell]]
 name = "UNDEAD"             # D to undead; heals other creatures by D, members by D/2
+effect = "undead_bolt"
 min_level = 4
-cast_ticks = 18
+script = 0x0D
 damage = 1
 
 # ---------------------------------------------------------------------------------------------

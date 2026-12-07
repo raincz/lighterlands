@@ -157,20 +157,27 @@ impl World {
         }
     }
 
+    /// Is floor point (x, y) near enough to member `m` for the put/throw cursor to put there
+    /// rather than throw (`$B4E4`–`$B506`): max(|dx|, |dy|) + min(|dx|, |dy|) / 4 < `$100`.
+    pub fn put_near(&self, m: usize, x: i32, y: i32) -> bool {
+        self.party.get(m).is_some_and(|mb| {
+            let (dx, dy) = ((x - mb.body.x).abs(), (y - mb.body.y).abs());
+            dx.max(dy) + dx.min(dy) / 4 < crate::CELL
+        })
+    }
+
     /// The put/throw cursor's click at floor point (x, y) (mode 5, `ui_mode_put_throw`
     /// `$B470`): a point near member `m` gets the hand item put down there (command 2), a
     /// farther one gets it thrown (command 5). Near is retail's octagonal distance
     /// max(|dx|, |dy|) + min(|dx|, |dy|) / 4 < `$100` (`$B4E4`–`$B506`, the throw path at
     /// `$B5B8`) **[static]**. Retail also takes the click only on a visible cell (`$B4BA`,
-    /// map_slots bit 7) and has its own rules for a put against a wall (`$B50A`–`$B52C`);
-    /// neither is reproduced here.
+    /// map_slots bit 7) and has its own rules for a put against a wall (`$B50A`–`$B52C`):
+    /// the front end checks those (`ll_input::FloorClick`), with `put_near`.
     pub fn order_put_or_throw(&mut self, m: usize, x: i32, y: i32) -> bool {
-        let Some(mb) = self.party.get(m) else {
+        if self.party.get(m).is_none() {
             return false;
-        };
-        let (dx, dy) = ((x - mb.body.x).abs(), (y - mb.body.y).abs());
-        let near = dx.max(dy) + dx.min(dy) / 4 < crate::CELL;
-        if near {
+        }
+        if self.put_near(m, x, y) {
             self.order_put(m, x, y)
         } else {
             self.order_throw(m, x, y)

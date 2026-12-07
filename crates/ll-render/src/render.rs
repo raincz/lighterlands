@@ -908,6 +908,13 @@ impl Renderer {
                 g.lights[n] = [x, 1.2, z, (gl.intensity as f32 / 8.0).clamp(1.5, 6.0)];
                 n += 1;
             }
+            // its LIGHT spell, rising, holding and fading as the sim's cell light has it
+            if let Some(l) = m.light.filter(|l| l.intensity > 0 && !m.body.hidden) {
+                let (dx, dy) = drawn_at(m, cam.tick_alpha);
+                let (x, z) = (dx as f32 / CELL as f32, dy as f32 / CELL as f32);
+                g.lights[n] = [x, 1.2, z, (l.intensity as f32 / 8.0).clamp(1.5, 6.0)];
+                n += 1;
+            }
         }
         // without a party, a debug light follows the focus, so the lit view is explorable
         if world.party.is_empty() {
@@ -936,6 +943,21 @@ impl Renderer {
                     _ => {}
                 }
                 g.lights[n] = [lx, 1.0, lz, (light / 8.0).clamp(1.5, 6.0)];
+                n += 1;
+            } else if let Some(gl) = o.glow.filter(|_| o.beh.spell_effect.is_some())
+                && o.lit
+                && !o.hidden
+                && !o.carried
+            {
+                // a spell effect's glow (a fireball's bright cell in flight, its burst, the
+                // monsters' fireballs too; lightning, the UNDEAD bolt), as the sim's cell
+                // light has it; a one-cell mark lights about its cell, dim or bright
+                let r = match gl.mark {
+                    0 => (gl.intensity as f32 / 8.0).clamp(1.5, 6.0),
+                    1 => 0.6,
+                    _ => 0.9,
+                };
+                g.lights[n] = [o.x as f32 / CELL as f32, 0.6, o.y as f32 / CELL as f32, r];
                 n += 1;
             }
         }
@@ -2133,8 +2155,9 @@ fn placement(o: &ll_sim::Object, lies_flat: bool) -> (u32, [f32; 3], f32) {
     (0, [x, 0.0, y], 0.02)
 }
 
+/// Is floor point (x, y) (cells) in the cutaway, where walls and tall objects are cut away?
 /// Same test as `cut_away()` in the shader (keep in sync).
-fn in_cutaway(cam: &Camera, x: f32, y: f32) -> bool {
+pub fn in_cutaway(cam: &Camera, x: f32, y: f32) -> bool {
     let (dx, dy) = (x - cam.focus.x, y - cam.focus.y);
     let (b, r) = (cam.back(), cam.right());
     let along = dx * b.x + dy * b.z;

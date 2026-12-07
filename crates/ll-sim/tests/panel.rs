@@ -129,6 +129,8 @@ fn put_or_throw() {
     // 240 + 100 / 4 = 265 is not near, so it is thrown
     let c = give(&mut w, 0, "tsword", HAND, json!({}));
     let (x, y) = (w.party[0].body.x, w.party[0].body.y);
+    assert!(w.put_near(0, x + 240, y + 60), "240 + 60 / 4 = 255");
+    assert!(!w.put_near(0, x + 240, y + 100));
     assert!(w.order_put_or_throw(0, x + 240, y + 100));
     assert!(w.level.objects[c].airborne(), "265 throws");
     assert!(

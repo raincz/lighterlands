@@ -22,6 +22,9 @@ use crate::{CELL, Rng};
 pub struct MonsterAi {
     /// Hit points (`+0x20`).
     pub hp: u16,
+    /// Its hit points when placed: the cap of healing (retail has none: the UNDEAD bolt heals
+    /// without a cap, deviations.md D-S7).
+    pub max_hp: u16,
     /// Attack skill (`+0x24`): to-hit, and its missiles' power (attack + 3).
     pub attack: u8,
     /// Defence (`+0x22`): the party's to-hit and damage cut against it.
@@ -144,6 +147,7 @@ impl MonsterAi {
         // Initial values); a record without AI fields thinks every tick and sees 63 cells
         MonsterAi {
             hp: g("hp", 0) as u16,
+            max_hp: g("hp", 0) as u16,
             attack: g("attack", 0) as u8,
             defence: g("defence", 0) as u8,
             damage_class: g("damage_class", 0) as u8,

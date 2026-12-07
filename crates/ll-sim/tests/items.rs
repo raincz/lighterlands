@@ -156,8 +156,19 @@ fn containers() {
     run_order(&mut w, 0, 100);
     assert_eq!(w.slot(0, HAND), Some(chest));
     assert_eq!(w.contents(chest), [inside]);
-    // chest 40 + dagger 10, the shield, the torch, the ration and the sword
-    assert_eq!(w.carried_weight(0), 40 + 10 + 20 + 13 + 2 + 10);
+    // chest 40 + dagger 10, the shield, the torch, the ration, the sword and the three spell
+    // books with their 15 pages
+    let books: i32 = (13..16)
+        .map(|s| w.slot(0, s).unwrap())
+        .map(|b| {
+            item_weight(&w, b)
+                + w.contents(b)
+                    .iter()
+                    .map(|&p| item_weight(&w, p))
+                    .sum::<i32>()
+        })
+        .sum();
+    assert_eq!(w.carried_weight(0), 40 + 10 + 20 + 13 + 2 + 10 + books);
     // the torch, lit, into the chest: out at once
     assert!(w.move_slot(0, 1, 4));
     let torch = w.slot(0, 4).unwrap();
@@ -300,6 +311,23 @@ fn a_taken_torch_burns_out() {
     assert_eq!((o.charges, o.frame), (1, 14));
     w.rotate_ring(0, 0);
     assert!(!w.toggle_torch(0), "a burnt-out torch can't be lit");
+}
+
+/// A click on a wall-mounted object stands for the floor in front of its face (the cell
+/// `ui_wall_click` picks), a floor object's for its own position: the cell a click needs to
+/// see (`World::reach_point`, `ll_input::Sight`).
+#[test]
+fn reach_points() {
+    let Some(mut w) = common::bare_wizard_on(1, 41.5, 6.5) else {
+        return;
+    };
+    let lock = by_id(&w, 10052);
+    let (lx, ly) = (w.level.objects[lock].x, w.level.objects[lock].y);
+    assert_eq!(w.reach_point(lock), Some((at(42.5), at(6.5))));
+    assert_ne!((lx, ly), (at(42.5), at(6.5)), "not its own position");
+    assert!(w.point_visible(0, at(42.5), at(6.5)));
+    let food = w.place("tfood", at(40.5), at(6.25), json!({}));
+    assert_eq!(w.reach_point(food), Some((at(40.5), at(6.25))));
 }
 
 /// interaction.md, `tlock` (O8): a key of the lock's code is consumed and the lock is on for
@@ -738,4 +766,9 @@ fn taking_plays_the_pickup_script() {
         "the reach frames: {seen:?}"
     );
     assert!(w.level.objects[ration].carried);
+}
+
+/// An item's own weight (record `+0x1A`).
+fn item_weight(w: &World, i: usize) -> i32 {
+    w.level.objects[i].weight as i32
 }

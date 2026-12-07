@@ -110,6 +110,12 @@ Only the Amiga version can reasonably be completed. The DOS port has bugs that m
 - **The game needs all four members:** several puzzles need four on a plate (level 9's secret walls, level 10's ambush; interaction.md), and right after the trapped room three members are sent into a cell with a rat, and the fourth has to free them.
 - **Strong monsters can't be hurt in melee:** every party melee hit against defence ≥ 31 deals exactly 1 (combat.md, a DOS-only `jg` after `sbb dh,0`).
 
+## Manual
+- **What:** the Shadowlands game manual as plain text, 960 lines: the story "The Fall of Koranos", installation, then the rules (starting options, character creation, portraits and commands, inventory, formations, light, weapons, magic, tips, control summary). It names monsters, places, three of the four party characters and the Overlord.
+- **Where:** `reference/shadowlands/manual.txt`, supplied by the user (BYO, like the disks: not committed; quote only names and short terms in docs).
+- **Version:** the Amiga and Atari ST manual. Its install section covers both, and it describes the two-button mouse, the right button and F1–F5. Nothing in it tells SKR from VF (it shows neither the VF death menu nor anything SKR-only). It reads like a transcription: some `?` became `!`, and a few typos.
+- **Trust:** a design-intent document, written before or beside the code. Its controls and screens mostly match the code; several mechanics don't (one-cast scrolls, altars that recharge, torch hold time, overload and health). **The code is canon.** Use it for names, story and what the authors meant. The point-by-point check is [manual.md](manual.md).
+
 ## Shadoworlds (sequel)
 Same engine; its media, packaging and differences are in [shadoworlds.md](shadoworlds.md). Its Amiga disks use the same program-disk and `DOS2` data-disk layouts as Shadowlands.
 

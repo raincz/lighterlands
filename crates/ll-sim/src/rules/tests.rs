@@ -249,7 +249,7 @@ fn spell_table_values() {
         assert_eq!(s.min_level, want, "{}", s.name);
     }
     // balance.md "Cast time": HEAL and LIGHT 24, FIREBALL and FREEZE 18, MINE and LIGHTENING 12.
-    let cast = |n| m.spells[m.spell_id(n).unwrap()].cast_ticks;
+    let cast = |n| m.cast_script(m.spell_id(n).unwrap()).unwrap().release;
     assert_eq!(
         [
             cast("HEAL"),

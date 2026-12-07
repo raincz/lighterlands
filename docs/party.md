@@ -259,6 +259,8 @@ It is recomputed when the view recentres and when the leader changes cell.
 | 2 | ORC | 2 | 2 | 17 | 17 |
 | 3 | PRIEST | 1 | 2 | 12 | 18 |
 
+**Names from the manual** (manual cross-reference, [manual.md](manual.md), The party): it names three of the four chosen adventurers, Rathor ("a powerful cleric": PRIEST), Helver and Nanock (of Duannar), without saying which template is which; Helver as MAGICIAN and Nanock as WARRIOR is a weak guess.
+
 All four start with food 70, water 70, FORCE 70, armour 0, no XP, empty slots, facing 4, and the countdowns 600/500/700.
 
 **DOS port difference** (seen in play, then found in the data): `MAIN.EXE`'s record templates (both copies, `0x10EEE` and `0x186BC`, by the name's file offset) give every member **current HP 20**, while max HP stays 16 / 20 / 17 / 18. So three members start above their maximum. Regeneration leaves the excess alone (it only adds while HP < max), and the healing potion or HEAL caps at max, so healing an overmax member lowers HP. The Amiga templates have HP = max. The same templates also give every member **combat level 1** (record `+0x24`; DOS data `0x1D50E` + `0x30·n`), where the Amiga has 1, 2, 2, 1. The intended 1/2/2/1 survives in both versions in ctrl `+0x3A`, a field nothing reads.

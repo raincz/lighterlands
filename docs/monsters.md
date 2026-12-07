@@ -2,6 +2,8 @@
 
 Monster types: `monster1`–`monster7` (31–37) and `tmummy`, `trat`, `tfireman`, `tvalk`, `tanubis`, `tlyncher` (56–61). All share one engine AI (`monster_ai` `$14CCE`, api `$6E`), called from each module's tick. The modules contribute sprites, animation scripts, class flags and sounds; none has AI code of its own.
 
+**The manual's names** (manual cross-reference, [manual.md](manual.md), Names): `tlyncher` the Overlord (Cthul Tol Anuin, "The Keeper"), `monster4` Minotaurs, `monster1` Hell Hounds [inferred from the sprite], `tanubis` Annubi, `tvalk` Valkyrie, `tfireman` Incendera ("burning men"), `monster7` and `tmummy` the Undead (skeletons, mummies), `trat` rats, `monster6` scorpions, `monster2` snakes. `monster5` (crows) and `monster3` are not named.
+
 Addresses refer to Amiga SKR main (canon). Names come from [symbols/shadowlands-amiga-skr.sym](symbols/shadowlands-amiga-skr.sym). Movement and collision are in [movement.md](movement.md).
 
 **Confidence.** Statements without a tag were read from the code and checked instruction by instruction by an independent reviewer. **[inferred]** means reasoned from code and data but not fully traced. **[needs-emulator]** means it can only be settled at runtime (list at the end).
@@ -418,13 +420,13 @@ tlyncher  s0 0 0 rnd-turn     s1 0 1 2       s2=s6 3 3 4 [ev1] 5 6 [ev0] 6      
 - **Crow shadow:** crow frames include the bird's ground shadow, far below it. That matters once monsters get real heights.
 
 ## Notable instances
-- **The Lyncher** (`tlyncher`, level 13): 999 HP, attack 90, defence 90, damage class 15 (100–300), territory = the whole level. It carries the only **code-14 key**. Opening the code-14 lock (12419, level 13) plays the ending: the lock clears `$32F9C` and the main loop jumps to the end sequence (party.md).
+- **The Lyncher** (`tlyncher`, level 13; manual: the Overlord, Cthul Tol Anuin, "The Keeper", [manual.md](manual.md)): 999 HP, attack 90, defence 90, damage class 15 (100–300), territory = the whole level. It carries the only **code-14 key**. Opening the code-14 lock (12419, level 13) plays the ending: the lock clears `$32F9C` and the main loop jumps to the end sequence (party.md).
   - **Volleys.** Its ranged attack is the three-fireball volley (`+0x37` bit 2). The middle ball aims at the target member's position at release, with the other two at about ±8° (skewed by the rounding, see Attacks).
   - Confirmed in the emulator (retail-checks M12, `tools/retail_cases/M12.py`): the retail Lyncher record fired 16 volleys in 900 ticks while 4 or more cells away, every one three `tfireb` created in one tick, about every 52–57 ticks (about 4.5 s). The middle ball flew at 60 units per tick straight at the party (slightly off an axis; 64 on one, see the ranged table), the others at 53.6. Each carries damage attack + 3 and the shooter's table offset in `+0x20`.
   - **Movement checks don't matter for it.** Level 13 has no one-cell corridors and no pits, and it doesn't wander far. So its full-cell box and pit immunity never show in play.
   - **Box.** It has a full-cell box, so it can't enter one-cell corridors (movement.md).
   - **Freeze.** It can be frozen (no `+0x37` bit 7). The intended approach, according to the user's playthrough knowledge: freeze it, then melee it with late-game weapons (40–50 per hit with the right character).
-- **Past the Lyncher,** level 13 has six `monster4` (likely the "minotaur-like" creatures; 87–201 HP, attack 40–90, damage up to 100–300) guarding the way to the final door. This matches the user's recollection.
+- **Past the Lyncher,** level 13 has six `monster4` (the Minotaurs: manual cross-reference, [manual.md](manual.md); 87–201 HP, attack 40–90, damage up to 100–300) guarding the way to the final door. This matches the user's recollection.
 - **Other 999-HP monsters:** `monster2` (27 instances), `monster6` ×6, `tfireman` ×3, `monster7` ×2, `monster4` ×1.
 
 ## Port differences in the scripts

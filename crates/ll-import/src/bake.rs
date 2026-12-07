@@ -857,6 +857,30 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
                     def["fires"] = serde_json::json!(f.name);
                 }
             }
+            // what a spell's object does (magic.md, Effect objects), and the module bits only
+            // spells read: `+0x36` bit 5 undead (`tnonmat`, `tpcloud`), `+0x37` bit 7 freeze
+            // passes it by (`$1451E`), `+0x25` bits 1 and 7 the fire and water ward (`$14440`,
+            // `$14490`; the class word's low byte)
+            if let Some(&(_, e)) = pc.spell_effects.iter().find(|&&(id, _)| id as usize == k) {
+                b["spell_effect"] = serde_json::json!(e);
+            }
+            if !pc.spell_effects.is_empty() && b.get("monster").is_some() {
+                if ai & 0x20 != 0 {
+                    b["undead"] = serde_json::json!(true);
+                }
+                if attacks & 0x80 != 0 {
+                    b["freeze_proof"] = serde_json::json!(true);
+                }
+                let ward = match (class & 0x0002 != 0, class & 0x0080 != 0) {
+                    (true, true) => Some("full"),
+                    (true, false) => Some("half"),
+                    (false, true) => Some("quarter"),
+                    _ => None,
+                };
+                if let Some(w) = ward {
+                    b["ward"] = serde_json::json!(w);
+                }
+            }
             // the fireball flies until blocked, then bursts (`tfireb+$A4`, magic.md)
             if fireball.is_some_and(|f| f.name == t.name) {
                 b["missile"] = serde_json::json!(true);

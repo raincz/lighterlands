@@ -109,6 +109,9 @@ impl Party {
 pub struct Wizard {
     pub template: String,
     pub name: String,
+    /// Its magic level, over the template's (a wizard power: casts every spell from 4).
+    #[serde(default)]
+    pub magic_level: Option<i32>,
     #[serde(default)]
     pub kit: Vec<KitItem>,
 }
@@ -127,6 +130,10 @@ pub struct KitItem {
     /// Condition, fuel, power or nourishment (`+0x1E`, and its maximum).
     #[serde(default)]
     pub charges: Option<i32>,
+    /// A book's pages: a scroll of each of these spells (`Magic::spell_id`), of the book's
+    /// `charges` as power, in the game's scroll type (the item type of kind scroll).
+    #[serde(default)]
+    pub pages: Vec<String>,
 }
 
 /// balance.md "Character creation".
@@ -367,9 +374,32 @@ pub struct Magic {
     pub poison_life_mul: i32,
     pub poison_damage: i32,
     pub poison_decay: Bands,
+    /// A poison cloud hurts what stands within this of it on both axes (`tpcloud+$64`).
+    pub poison_reach: i32,
+    /// The UNLOCK bolt opens only locks of this code (`tunlock+$84`: `$0F`).
+    pub unlock_code: i32,
+    /// The cast's velocity: `vec_toward(target − caster, cast_speed)` (`cmd_cast` `$137C2`).
+    pub cast_speed: i32,
+    /// The cast scripts, by script id.
+    #[serde(rename = "script")]
+    pub scripts: Vec<CastScript>,
     /// By retail spell id.
     #[serde(rename = "spell")]
     pub spells: Vec<Spell>,
+}
+
+/// A cast script (magic.md, Cast scripts): when the spell is released and the cast ends, in
+/// game ticks after the tick that takes the command, and the caster's facing after it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CastScript {
+    /// The party animation script (`tplayer`) it plays.
+    pub id: u8,
+    pub release: u32,
+    pub end: u32,
+    /// Facing the cast direction rounded to a cardinal after it (script `$0D`), else facing 5.
+    #[serde(default)]
+    pub face_cast: bool,
 }
 
 /// One spell (magic.md "The spells").
@@ -377,8 +407,11 @@ pub struct Magic {
 #[serde(deny_unknown_fields)]
 pub struct Spell {
     pub name: String,
+    /// What it does; for the object effects, the type with that `spell_effect` it makes.
+    pub effect: crate::behaviour::Effect,
     pub min_level: i32,
-    pub cast_ticks: u32,
+    /// Its cast script (`CastScript::id`, `$13E1C[spell]`).
+    pub script: u8,
     /// Multiple of D per projectile; 0 for spells that don't deal D.
     #[serde(default)]
     pub damage: i32,
@@ -420,6 +453,28 @@ impl Magic {
     /// FREEZE duration in ticks (plus the creature's own step gap).
     pub fn freeze_ticks(&self, level: i32, power: i32) -> i32 {
         (power * self.freeze_mul.get(level) + self.freeze_base).min(self.freeze_max)
+    }
+
+    /// The cast script of spell `id`.
+    pub fn cast_script(&self, id: usize) -> Option<&CastScript> {
+        let s = self.spells.get(id)?.script;
+        self.scripts.iter().find(|c| c.id == s)
+    }
+
+    /// HEAL's hit points (before the 1..8 roll): power × the level band's halves / 2.
+    pub fn heal_amount(&self, level: i32, power: i32) -> i32 {
+        power * self.heal_mul_halves.get(level) / 2
+    }
+
+    /// ARMOUR and STRENGTH (`$14622`): the amount before its roll, the roll's range, and the
+    /// duration in ticks, by caster level.
+    pub fn boost(&self, level: i32, power: i32) -> (i32, Range, i32) {
+        let band = self.boost_div.index(level);
+        (
+            power / self.boost_div.get(level).max(1),
+            self.boost_bonus.get(band),
+            power * self.boost_ticks_mul.get(level),
+        )
     }
 
     pub fn spell_id(&self, name: &str) -> Option<usize> {
@@ -560,6 +615,11 @@ impl Rules {
                 self.wizard.template
             );
         }
+        for page in self.wizard.kit.iter().flat_map(|k| &k.pages) {
+            if self.magic.spell_id(page).is_none() {
+                bail!("wizard.kit page {page:?} is no magic.spell");
+            }
+        }
         if self.to_hit.d100.len() != 256 {
             bail!("to_hit.d100 must have 256 entries (indexed by a byte)");
         }
@@ -581,6 +641,11 @@ impl Rules {
         }
         if self.magic.boost_div.0.iter().any(|b| b.1 == 0) {
             bail!("magic.boost_div has a zero divisor");
+        }
+        for (i, sp) in self.magic.spells.iter().enumerate() {
+            if self.magic.cast_script(i).is_none() {
+                bail!("magic.spell {:?}: no magic.script {}", sp.name, sp.script);
+            }
         }
         if self.magic.damage_power_div == 0 || self.magic.damage_level_div == 0 {
             bail!("magic damage divisors must be non-zero");

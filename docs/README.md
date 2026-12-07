@@ -7,6 +7,7 @@ Reverse-engineering notes for Shadowlands (Teque London / Domark, 1992) and its 
 - [engine.md](engine.md): **how to run the debug viewer**, simulation and renderer design, known gaps
 - [assets.md](assets.md): **summary of every asset: format, status, what's left**
 - [sources.md](sources.md): what original media exists, disk layouts, which dumps to keep, cross-platform identity
+- [manual.md](manual.md): the retail manual against the code: agrees, contradicts, not covered; its names for monsters, party members, items and places; the story
 - [compression.md](compression.md): Pack-Ice (`Ice!`) and ByteKiller (`.pak`), verified byte-exact
 - [levels.md](levels.md): level table, map grid, tile archives (`.huf`), object lists, messages
 - [objects.md](objects.md): object types, record layout, sprite modules, DOS port differences

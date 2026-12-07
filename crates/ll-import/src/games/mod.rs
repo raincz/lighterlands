@@ -90,6 +90,11 @@ pub struct Pieces {
     /// The type a party bow shoots (Shadowlands `party_bow_tick` `$105AA`: type 28,
     /// `tmissile`), if the game has one: the bows' `fires`, flying as an `arrow`.
     pub arrow: Option<u16>,
+    /// The spell effect objects by retail type id (`ll_sim::behaviour::Effect`, snake_case):
+    /// what each one does when a spell makes it (docs/magic.md, Effect objects). Empty for a
+    /// game without spells; the module bits only spells read (undead, freeze-proof, the fire
+    /// and water ward) are baked only for a game with spells.
+    pub spell_effects: &'static [(u16, &'static str)],
     /// The palette the inventory screen fades in (`PALETTES.DAT` entry 4: Shadowlands `$E7A4`,
     /// Shadoworlds `$1056A`): the inventory icons' colours (docs/objects.md, Inventory icons).
     pub inventory_palette: usize,

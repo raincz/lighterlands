@@ -60,7 +60,7 @@ Static count from the object lists (all levels; coins loose, in containers, or h
 
 ## The party
 
-**Template party** (quickstart):
+**Template party** (quickstart; the manual's names for them: [manual.md](manual.md), The party):
 
 | Member | Combat level | Magic level | Strength | HP | Food / water / FORCE |
 |---|---|---|---|---|---|

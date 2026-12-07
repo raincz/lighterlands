@@ -4,7 +4,7 @@
 //! sheet and its life are in `sheet.rs`, items and orders on objects in `items.rs`.
 
 use crate::CELL;
-use crate::behaviour::Behaviour;
+use crate::behaviour::{Behaviour, ItemKind};
 use crate::collision::{self, Blocker, Mover};
 use crate::items::{Act, Order, SLOTS};
 use crate::sheet::{Life, Sheet};
@@ -97,6 +97,10 @@ pub struct Member {
     pub blows: u32,
     pub hits: u32,
     pub shots: u32,
+    /// The cast under way (`crate::magic`).
+    pub cast: Option<crate::magic::Cast>,
+    /// Its LIGHT spell, rising, holding or fading.
+    pub light: Option<crate::magic::SpellLight>,
 }
 
 /// A fall in progress (movement.md, Landing).
@@ -207,6 +211,8 @@ impl Member {
             blows: 0,
             hits: 0,
             shots: 0,
+            cast: None,
+            light: None,
         }
     }
 
@@ -234,10 +240,11 @@ impl Member {
         (shown(self.recent_taken), shown(self.recent_dealt))
     }
 
-    /// Busy with something that holds its orders: acting, swinging, falling, dying,
-    /// reviving.
+    /// Busy with something that holds its orders: acting, swinging, casting, falling,
+    /// dying, reviving.
     pub fn busy(&self) -> bool {
         self.acting.is_some()
+            || self.cast.is_some()
             || self.attack.is_some_and(|a| a.swing.is_some())
             || self.fall.is_some()
             || self.life != Life::Alive
@@ -250,13 +257,38 @@ impl World {
     pub fn spawn_wizard(&mut self, level: usize, x: i32, y: i32) {
         self.enter_level(level);
         self.party = vec![self.new_wizard(level, x, y)];
-        for k in self.rules.rules().wizard.kit.clone() {
+        let wizard = self.rules.rules().wizard.clone();
+        if let Some(l) = wizard.magic_level {
+            self.party[0].sheet.magic_level = l;
+        }
+        // the game's scroll type, for book pages
+        let mut scrolls: Vec<&String> = (self.data.types.iter())
+            .filter(|(_, t)| t.behaviour.item.map(|i| i.kind) == Some(ItemKind::Scroll))
+            .map(|(n, _)| n)
+            .collect();
+        scrolls.sort();
+        let scroll = scrolls.first().map(|s| s.to_string());
+        for k in wizard.kit {
             let mut params = serde_json::json!({"frame": k.frame});
             if let Some(c) = k.charges {
                 params["charges"] = c.into();
                 params["max"] = c.into();
             }
-            self.give_new_item(0, &k.type_name, k.slot, params);
+            let Some(item) = self.give_new_item(0, &k.type_name, k.slot, params) else {
+                continue;
+            };
+            let power = k.charges.unwrap_or(1);
+            for page in &k.pages {
+                let (Some(ty), Some(spell)) = (&scroll, self.rules.rules().magic.spell_id(page))
+                else {
+                    continue;
+                };
+                let (x, y) = (self.party[0].body.x, self.party[0].body.y);
+                let p = serde_json::json!({"spell": spell, "charges": power, "max": power});
+                let s = self.place(ty, x, y, p);
+                self.level.objects[s].carried = true;
+                self.level.objects[item].contents.push(s);
+            }
         }
         self.carry_sync();
     }
@@ -357,6 +389,9 @@ impl World {
                 continue;
             }
             if !matches!(self.party[m].life, Life::Alive) || self.party[m].asleep {
+                continue;
+            }
+            if self.cast_tick(m) {
                 continue;
             }
             if self.order_tick(m) {
@@ -536,6 +571,7 @@ impl World {
         mb.order = None;
         mb.next = None;
         mb.acting = None;
+        mb.cast = None;
         self.sync_member_items(m);
     }
 
@@ -590,6 +626,7 @@ impl World {
         mb.order = None;
         mb.next = None;
         mb.acting = None;
+        mb.cast = None;
         self.sync_member_items(m);
         self.enter_level(level);
     }

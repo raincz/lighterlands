@@ -2,9 +2,12 @@
 //! in a panel. The item stays in its slot until it is placed: another slot swaps the two, a
 //! container box takes it, the character eats or drinks it, and a world click (use, put,
 //! throw) first puts it into the hand, since every retail item order acts on the hand item.
+//! Also the context cursor's rule for casting at a figure (`context_cast_fits`).
 
+use ll_input::CastAim;
 use ll_sim::World;
 use ll_sim::items::HAND;
+use ll_sim::magic::{CastClick, CastTarget};
 
 /// The first empty pack slot (1–15) of member `m`.
 pub fn free_slot(w: &World, m: usize) -> Option<usize> {
@@ -56,6 +59,31 @@ pub fn content_click(w: &mut World, m: usize, held: &mut Option<usize>, k: usize
                 w.container_to_slot(m, k, s);
             }
         }
+    }
+}
+
+/// Does the context cursor's cast click fit what is under it (deviations.md D-C11)? With a
+/// scroll or book in member `m`'s hand, aimed at `aim` (a figure under the cursor), the click
+/// would do `click` (`World::cast_click`): a castable spell that acts on a member fits a party
+/// member, any other castable spell a creature; a book page that can't be cast is turned on
+/// either. Anything else keeps the click's plain meaning.
+pub fn context_cast_fits(w: &World, m: usize, aim: &CastAim, click: CastClick) -> bool {
+    if !aim.on_figure {
+        return false;
+    }
+    let on_member = match aim.target {
+        Some(CastTarget::Member(_)) => true,
+        Some(CastTarget::Object(i)) if w.level.objects[i].attackable() => false,
+        _ => return false,
+    };
+    match click {
+        CastClick::Ordered => w
+            .hand_spell(m)
+            .and_then(|(scroll, _)| w.level.objects[scroll].spell())
+            .and_then(|spell| w.rules.rules().magic.spells.get(spell))
+            .is_some_and(|sp| sp.effect.on_member() == on_member),
+        CastClick::PageTurned => true,
+        CastClick::Altar | CastClick::Refused => false,
     }
 }
 
@@ -127,5 +155,45 @@ mod tests {
         content_click(&mut w, 0, &mut held, 0);
         assert_eq!(w.slot(0, 1), Some(key), "out to the first free slot");
         assert!(w.contents(chest).is_empty());
+    }
+
+    /// The context cursor casts a member spell on a member and any other spell on a
+    /// creature; an unusable book page turns on either; a ball spell on a member, a member
+    /// spell on a creature or a click off any figure keep their plain meaning.
+    #[test]
+    fn context_casts_fit_their_targets() {
+        let Some(mut w) = common::kitted_wizard_in(MAP, 0.5, 0.5) else {
+            return;
+        };
+        let p = json!({"hp": 200, "home": [0, 0], "range": [64, 64]});
+        let monster = w.place("monster5", common::at(3.5), common::at(1.5), p);
+        let book = w.slot(0, 13).unwrap();
+        assert!(w.move_slot(0, 13, HAND));
+        let fits = |w: &World, target, on_figure| {
+            let aim = CastAim {
+                point: (0, 0),
+                target: Some(target),
+                on_figure,
+            };
+            let (x, y) = match target {
+                CastTarget::Member(k) => (w.party[k].body.x, w.party[k].body.y),
+                CastTarget::Object(i) => (w.level.objects[i].x, w.level.objects[i].y),
+            };
+            let click = w.cast_click(0, book, x, y, Some(target));
+            context_cast_fits(w, 0, &aim, click)
+        };
+        let (me, it) = (CastTarget::Member(0), CastTarget::Object(monster));
+        // page 1: FIREBALL
+        assert!(fits(&w, it, true));
+        assert!(!fits(&w, it, false), "not on its figure");
+        assert!(!fits(&w, me, true), "no fireball at the wizard");
+        // page 6: HEAL
+        w.level.objects[book].page = 5;
+        assert!(fits(&w, me, true));
+        assert!(!fits(&w, it, true), "no HEAL at a creature");
+        // spent: the page turns
+        let heal = w.contents(book)[5];
+        w.level.objects[heal].charges = 1;
+        assert!(fits(&w, me, true) && fits(&w, it, true));
     }
 }

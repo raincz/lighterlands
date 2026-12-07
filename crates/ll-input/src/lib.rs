@@ -5,6 +5,7 @@
 use ll_render::glam::Vec2;
 use ll_render::winit::keyboard::KeyCode;
 use ll_render::{Camera, DEFAULT_YAW, PITCH, S};
+use ll_sim::magic::CastTarget;
 use ll_sim::panel::Mode;
 use ll_sim::{CELL, World};
 use std::collections::HashSet;
@@ -40,40 +41,327 @@ pub fn pick_where(
     cursor: (f32, f32),
     keep: impl Fn(usize, &ll_sim::Object) -> bool,
 ) -> Option<usize> {
-    let (w, h) = size;
-    let vp = cam.view_proj(w, h);
-    let px_per_unit = S * PITCH.cos();
     let mut best: Option<(usize, f32)> = None;
     for (i, o) in world.level.objects.iter().enumerate() {
         let shown = !(o.hidden || o.invisible || o.carried) || cam.show_hidden;
         if !shown || o.gone || !keep(i, o) {
             continue;
         }
-        // middle of the sprite, in height above the floor
-        let mid = world
-            .data
-            .sprites
-            .get(&o.type_name)
-            .and_then(|s| s.as_ref())
-            .and_then(|s| s.facings.get(s.facing(o.facing as usize)))
-            .and_then(|f| f.get(o.frame as usize))
-            .and_then(|f| f.as_ref())
-            .map_or(0.0, |f| {
-                (f.h as f32 / 2.0 - f.y_off as f32).max(0.0) / px_per_unit
-            });
-        let p = vp.project_point3(ll_render::glam::Vec3::new(
-            o.x as f32 / CELL as f32,
-            mid,
-            o.y as f32 / CELL as f32,
-        ));
-        let (sx, sy) = ((p.x + 1.0) * 0.5 * w as f32, (1.0 - p.y) * 0.5 * h as f32);
-        let d = (sx - cursor.0).hypot(sy - cursor.1);
+        let d = screen_distance(world, cam, size, cursor, o, (o.x, o.y));
         // `<=`: a tie goes to the later object (retail's scan from the end)
         if d < 18.0 * cam.zoom && best.is_none_or(|(_, bd)| d <= bd) {
             best = Some((i, d));
         }
     }
     best.map(|(i, _)| i)
+}
+
+/// How far (window pixels) window pixel `cursor` is from the middle of object `o`'s sprite
+/// drawn at (x, y) (position units).
+fn screen_distance(
+    world: &World,
+    cam: &Camera,
+    (w, h): (u32, u32),
+    cursor: (f32, f32),
+    o: &ll_sim::Object,
+    (x, y): (i32, i32),
+) -> f32 {
+    let vp = cam.view_proj(w, h);
+    let px_per_unit = S * PITCH.cos();
+    // middle of the sprite, in height above the floor
+    let mid = world
+        .data
+        .sprites
+        .get(&o.type_name)
+        .and_then(|s| s.as_ref())
+        .and_then(|s| s.facings.get(s.facing(o.facing as usize)))
+        .and_then(|f| f.get(o.frame as usize))
+        .and_then(|f| f.as_ref())
+        .map_or(0.0, |f| {
+            (f.h as f32 / 2.0 - f.y_off as f32).max(0.0) / px_per_unit
+        });
+    let p = vp.project_point3(ll_render::glam::Vec3::new(
+        x as f32 / CELL as f32,
+        mid,
+        y as f32 / CELL as f32,
+    ));
+    let (sx, sy) = ((p.x + 1.0) * 0.5 * w as f32, (1.0 - p.y) * 0.5 * h as f32);
+    (sx - cursor.0).hypot(sy - cursor.1)
+}
+
+/// The party member (on this level, shown, not dead) whose figure is at window pixel
+/// `cursor`, drawn where the renderer draws it (`ll_render::drawn_at`).
+pub fn pick_member(
+    world: &World,
+    cam: &Camera,
+    size: (u32, u32),
+    cursor: (f32, f32),
+) -> Option<usize> {
+    let mut best: Option<(usize, f32)> = None;
+    for (m, mb) in world.party.iter().enumerate() {
+        if mb.level != world.level.index || mb.body.hidden || mb.life == ll_sim::sheet::Life::Dead {
+            continue;
+        }
+        let at = ll_render::drawn_at(mb, cam.tick_alpha);
+        let d = screen_distance(world, cam, size, cursor, &mb.body, at);
+        if d < 18.0 * cam.zoom && best.is_none_or(|(_, bd)| d <= bd) {
+            best = Some((m, d));
+        }
+    }
+    best.map(|(m, _)| m)
+}
+
+/// A cast click at window pixel `cursor` (magic.md, The click): the floor point it aims at
+/// and the object under the cursor (`World::cast_target_at`'s candidates: a creature, an
+/// altar, fountain, lock or slot, else a party member), picked on screen as the other
+/// cursors pick, so a click on a figure means it. A target's own position is the point when
+/// its cell is visible from member `m` (a wall-mounted lock's may not be); else the floor
+/// point under the cursor, or in front of the wall face clicked (`view_point`). Without a
+/// figure under the cursor, the target is what `cast_target_at` finds at the point.
+pub fn cast_aim(
+    world: &World,
+    cam: &Camera,
+    size: (u32, u32),
+    cursor: (f32, f32),
+    m: usize,
+) -> CastAim {
+    let p = view_point(world, cam, size, cursor);
+    let floor = ((p.x * CELL as f32) as i32, (p.y * CELL as f32) as i32);
+    let object = pick_where(world, cam, size, cursor, |_, o| {
+        !o.carried && (o.beh.sentient || o.beh.uses.is_some())
+    });
+    let (target, at) = match object {
+        Some(i) => {
+            let o = &world.level.objects[i];
+            (Some(CastTarget::Object(i)), Some((o.x, o.y)))
+        }
+        None => match pick_member(world, cam, size, cursor) {
+            Some(k) => {
+                let b = &world.party[k].body;
+                (Some(CastTarget::Member(k)), Some((b.x, b.y)))
+            }
+            None => (world.cast_target_at(floor.0, floor.1), None),
+        },
+    };
+    let point = at
+        .filter(|&(x, y)| world.point_visible(m, x, y))
+        .unwrap_or(floor);
+    CastAim {
+        point,
+        target,
+        on_figure: at.is_some(),
+    }
+}
+
+/// Where a cast click aims (`cast_aim`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CastAim {
+    /// The floor point, in position units.
+    pub point: (i32, i32),
+    pub target: Option<CastTarget>,
+    /// The target is the figure under the cursor (not one near the floor point).
+    pub on_figure: bool,
+}
+
+/// The floor point (in cells) a click at window pixel `cursor` means: the floor under it, or,
+/// when the cursor is on a wall face drawn in front of that floor, a point just in front of
+/// the wall, in the cell on the viewer's side (retail's `ui_wall_click`: a click on a wall
+/// face picks the floor cell in front of the wall; magic.md, The click). Walls the cutaway
+/// hides don't count. Every wall is taken as the full wall height (`WALL_ROWS`).
+pub fn view_point(world: &World, cam: &Camera, size: (u32, u32), cursor: (f32, f32)) -> Vec2 {
+    view_pick(world, cam, size, cursor).0
+}
+
+/// `view_point`, and whether the cursor is on a wall face (retail's `pick_floor_point`
+/// returning Z, kept in `ui_wall_click` `$B098`): the walk cursor refuses such a click
+/// (`ui_mode_walk` `$B03E`), a put judges it by its own rules (`$B50A`–`$B52C`).
+pub fn view_pick(
+    world: &World,
+    cam: &Camera,
+    size: (u32, u32),
+    cursor: (f32, f32),
+) -> (Vec2, bool) {
+    let (a, b) = cursor_ray(cam, size, cursor);
+    let floor = ground_point(cam, size, cursor);
+    let top = ll_render::wall_height(WALL_ROWS);
+    if (a.y - b.y).abs() < 1e-6 {
+        return (floor, false);
+    }
+    // the ray from wall-top height down to the floor, in the floor plane
+    let at = |hgt: f32| {
+        let t = (a.y - hgt) / (a.y - b.y);
+        a + (b - a) * t
+    };
+    let (p0, p1) = (at(top), at(0.0));
+    let (d, len) = {
+        let v = Vec2::new(p1.x - p0.x, p1.z - p0.z);
+        (v, v.length())
+    };
+    if len < 1e-6 {
+        return (floor, false);
+    }
+    // the edge crossings along it, nearest the viewer first: x = X lines (west walls) and
+    // z = Z lines (north walls)
+    let mut hits: Vec<(f32, bool, i32)> = Vec::new();
+    for (west, from, delta) in [(true, p0.x, d.x), (false, p0.z, d.y)] {
+        if delta.abs() < 1e-6 {
+            continue;
+        }
+        let to = from + delta;
+        let (lo, hi) = (from.min(to).ceil() as i32, from.max(to).floor() as i32);
+        for k in lo..=hi {
+            let t = (k as f32 - from) / delta;
+            if (0.0..=1.0).contains(&t) {
+                hits.push((t, west, k));
+            }
+        }
+    }
+    hits.sort_by(|x, y| x.0.total_cmp(&y.0));
+    for (t, west, k) in hits {
+        let (x, z) = (p0.x + d.x * t, p0.z + d.y * t);
+        // the cell beyond the edge holds the edge's wall (a west wall at x = k is cell k's;
+        // a north wall at z = k is row k's)
+        let (cx, cy) = if west {
+            (k, z.floor() as i32)
+        } else {
+            (x.floor() as i32, k)
+        };
+        let wall = world.level.tile(cx, cy).is_some_and(|tl| {
+            if west {
+                tl.west.is_some()
+            } else {
+                tl.north.is_some()
+            }
+        });
+        if !wall || (cam.cutaway && ll_render::in_cutaway(cam, x, z)) {
+            continue;
+        }
+        // just in front of the wall, on the side the ray comes from
+        let back = if west { d.x.signum() } else { d.y.signum() } * FRONT;
+        let p = if west {
+            Vec2::new(x - back, z)
+        } else {
+            Vec2::new(x, z - back)
+        };
+        return (p, true);
+    }
+    (floor, false)
+}
+
+/// What leader `m` can see (party.md, Visibility; magic.md, Only visible cells): retail's
+/// visible cells (`World::visible_cells`, `visibility_flood` `$C3A4`, `map_slots` bit 7),
+/// computed once for a click and its pointer. Every cursor mode's click handler takes a click
+/// only on a visible cell (interaction.md, From click to action: `$B048` walk, `$B0D4` take,
+/// `$AD86` attack/use/cast, `$B4BC` put/throw, `$AC46` examine); refused, it does nothing and
+/// the pointer stays the sword.
+pub struct Sight {
+    cells: HashSet<(i32, i32)>,
+}
+
+impl Sight {
+    /// What member `m` sees now.
+    pub fn of(world: &World, m: usize) -> Sight {
+        Sight {
+            cells: world.visible_cells(m).into_iter().collect(),
+        }
+    }
+
+    /// Is floor point (x, y) (position units) in a visible cell?
+    pub fn sees(&self, x: i32, y: i32) -> bool {
+        self.cells
+            .contains(&(x.div_euclid(CELL), y.div_euclid(CELL)))
+    }
+
+    /// Can a click take object `i`: is the point a click on it stands for visible
+    /// (`World::reach_point`: its position, or in front of its wall face)?
+    pub fn sees_object(&self, world: &World, i: usize) -> bool {
+        world.reach_point(i).is_some_and(|(x, y)| self.sees(x, y))
+    }
+
+    /// The click at floor point `p` (cells), `wall` when it was on a wall face (`view_pick`):
+    /// None when its cell isn't visible (or is off the map).
+    pub fn floor(&self, p: Vec2, wall: bool) -> Option<FloorClick> {
+        let point = ((p.x * CELL as f32) as i32, (p.y * CELL as f32) as i32);
+        self.sees(point.0, point.1)
+            .then_some(FloorClick { point, wall })
+    }
+}
+
+/// A click at a floor point that retail's click handlers take (`Sight::floor`): its cell is
+/// visible. What it may do depends on the mode (`walks`, `puts`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FloorClick {
+    /// The floor point, in position units (in front of the wall face when `wall`).
+    pub point: (i32, i32),
+    /// The click was on a wall face (`ui_wall_click`).
+    pub wall: bool,
+}
+
+impl FloorClick {
+    /// A walk goes there: not a click on a wall face (`ui_mode_walk` `$B03E`).
+    pub fn walks(self) -> bool {
+        !self.wall
+    }
+
+    /// An item can be put down there: the floor, not a wall face (`$B50A`–`$B51A`: an item
+    /// that isn't wall-mounted needs a floor click; a torch, which is, would go onto the
+    /// wall, which the engine doesn't do yet, engine.md Known gaps).
+    pub fn puts(self) -> bool {
+        !self.wall
+    }
+}
+
+/// The floor click at window pixel `cursor` (`view_pick`), if `sight` sees its cell.
+pub fn floor_click(
+    world: &World,
+    cam: &Camera,
+    size: (u32, u32),
+    cursor: (f32, f32),
+    sight: &Sight,
+) -> Option<FloorClick> {
+    let (p, wall) = view_pick(world, cam, size, cursor);
+    sight.floor(p, wall)
+}
+
+/// Where a walk click goes: any floor point of the map, seen or not, lit or dark (user,
+/// 2026-12-07: moving must work in the dark and towards places out of sight; D-C11). A
+/// click on a wall face walks to the floor in front of it. None off the map, or where there
+/// is no floor (outside the level, sky).
+pub fn walk_click(
+    world: &World,
+    cam: &Camera,
+    size: (u32, u32),
+    cursor: (f32, f32),
+) -> Option<(i32, i32)> {
+    let (p, _) = view_pick(world, cam, size, cursor);
+    let point = ((p.x * CELL as f32) as i32, (p.y * CELL as f32) as i32);
+    world
+        .level
+        .tile(point.0.div_euclid(CELL), point.1.div_euclid(CELL))
+        .is_some_and(|t| t.floor.is_some())
+        .then_some(point)
+}
+
+/// A wall's height for `view_point`, in retail rows (the tallest wall image).
+const WALL_ROWS: u32 = 48;
+/// How far in front of a clicked wall face `view_point` puts the point: an eighth of a cell.
+const FRONT: f32 = 0.125;
+
+/// The camera ray through window pixel `cursor`: its points at the near and far planes.
+fn cursor_ray(
+    cam: &Camera,
+    size: (u32, u32),
+    cursor: (f32, f32),
+) -> (ll_render::glam::Vec3, ll_render::glam::Vec3) {
+    let inv = cam.view_proj(size.0, size.1).inverse();
+    let (nx, ny) = (
+        cursor.0 / size.0 as f32 * 2.0 - 1.0,
+        1.0 - cursor.1 / size.1 as f32 * 2.0,
+    );
+    (
+        inv.project_point3(ll_render::glam::Vec3::new(nx, ny, 0.0)),
+        inv.project_point3(ll_render::glam::Vec3::new(nx, ny, 1.0)),
+    )
 }
 
 /// What acting on an object means.
@@ -136,6 +424,7 @@ pub enum Intent {
 /// on what that item would do something with. Without it: read, attack, take, operate, use
 /// the hand item (when the use would do something: `World::use_would_act`, so a casual
 /// click never spends an altar on a sword in perfect condition), or drink, in that order.
+/// Visibility isn't judged here: the picker (`pick_intent`) keeps to what `Sight` sees.
 pub fn intent(world: &World, m: usize, i: usize, holding: Option<usize>) -> Option<Intent> {
     let o = world.level.objects.get(i)?;
     if o.gone || o.hidden {
@@ -162,7 +451,8 @@ pub fn intent(world: &World, m: usize, i: usize, holding: Option<usize>) -> Opti
 }
 
 /// The object under window pixel `cursor` that member `m` has an intent for (see `intent`),
-/// and that intent.
+/// and that intent. Only an object `m` sees counts (`Sight::sees_object`): retail takes no
+/// click off the visible cells.
 pub fn pick_intent(
     world: &World,
     cam: &Camera,
@@ -171,8 +461,9 @@ pub fn pick_intent(
     m: usize,
     holding: Option<usize>,
 ) -> Option<Intent> {
+    let sight = Sight::of(world, m);
     let i = pick_where(world, cam, size, cursor, |i, _| {
-        intent(world, m, i, holding).is_some()
+        sight.sees_object(world, i) && intent(world, m, i, holding).is_some()
     })?;
     intent(world, m, i, holding)
 }
@@ -187,7 +478,9 @@ pub fn pick_intent(
 /// - attack/use (6): a creature is attacked; an altar, or a lock, slot or fountain that
 ///   takes the hand item (neither weapon nor spell item), gets it used;
 /// - examine (`$A`): a sign is read; a fountain, or food or a flask on the floor, examined;
-/// - walk, formation, put/throw: no object; the click is a floor point.
+/// - walk, formation, put/throw: no object; the click is a floor point (`floor_click`).
+///
+/// Visibility isn't judged here: the pickers (`pick_mode_intent`) keep to what `Sight` sees.
 pub fn mode_intent(
     world: &World,
     m: usize,
@@ -212,7 +505,8 @@ pub fn mode_intent(
 }
 
 /// The object under window pixel `cursor` that member `m` has an intent for in cursor mode
-/// `mode` (see `mode_intent`), and that intent.
+/// `mode` (see `mode_intent`), and that intent. Only an object `m` sees counts
+/// (`Sight::sees_object`; every mode's handler tests the visible bit before its picker).
 pub fn pick_mode_intent(
     world: &World,
     cam: &Camera,
@@ -221,8 +515,9 @@ pub fn pick_mode_intent(
     mode: Mode,
     holding: Option<usize>,
 ) -> Option<Intent> {
+    let sight = Sight::of(world, m);
     let i = pick_where(world, cam, size, cursor, |i, _| {
-        mode_intent(world, m, i, mode, holding).is_some()
+        sight.sees_object(world, i) && mode_intent(world, m, i, mode, holding).is_some()
     })?;
     mode_intent(world, m, i, mode, holding)
 }
@@ -375,13 +670,7 @@ pub fn walk_direction(cam: &Camera, held: &HashSet<KeyCode>) -> Option<u8> {
 
 /// The floor point (in cells) under window pixel `cursor`.
 pub fn ground_point(cam: &Camera, size: (u32, u32), cursor: (f32, f32)) -> Vec2 {
-    let inv = cam.view_proj(size.0, size.1).inverse();
-    let (nx, ny) = (
-        cursor.0 / size.0 as f32 * 2.0 - 1.0,
-        1.0 - cursor.1 / size.1 as f32 * 2.0,
-    );
-    let a = inv.project_point3(ll_render::glam::Vec3::new(nx, ny, 0.0));
-    let b = inv.project_point3(ll_render::glam::Vec3::new(nx, ny, 1.0));
+    let (a, b) = cursor_ray(cam, size, cursor);
     let t = a.y / (a.y - b.y);
     let p = a + (b - a) * t;
     Vec2::new(p.x, p.z)
