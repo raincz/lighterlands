@@ -27,6 +27,8 @@ pub struct Overlay {
     /// doesn't fit the window at its scale is drawn at the largest whole scale that fits
     /// (at least 1, or the given scale if below 1).
     pub scale: Option<f32>,
+    /// A soft backdrop around the panel (None: the panel alone).
+    pub backdrop: Option<Backdrop>,
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     rect: wgpu::Buffer,
@@ -158,6 +160,18 @@ impl Look {
         let p = self.palette();
         p.bevel + if p.groove { 2 } else { 0 }
     }
+}
+
+/// A backdrop drawn around a panel at screen resolution (not in panel pixels): a colour at
+/// `alpha` reaching `solid` screen pixels beyond each side of the panel (left, top, right,
+/// bottom), then fading smoothly to nothing over `fade` more; at a corner the two sides' fades
+/// round off. It only shades the view: the panel's rect alone stays the panel's (`contains`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Backdrop {
+    pub colour: [u8; 3],
+    pub alpha: f32,
+    pub solid: [f32; 4],
+    pub fade: [f32; 4],
 }
 
 /// Where a panel is drawn.
@@ -604,6 +618,13 @@ impl Canvas {
         c
     }
 
+    /// Set pixel (x, y)'s alpha, keeping its colour (a panel's translucent parts).
+    pub fn set_alpha(&mut self, x: i32, y: i32, a: u8) {
+        if x >= 0 && y >= 0 && x < self.w && y < self.h {
+            self.px[((y * self.w + x) * 4 + 3) as usize] = a;
+        }
+    }
+
     /// The RGBA pixel at (x, y) (transparent outside).
     pub fn pixel(&self, x: i32, y: i32) -> [u8; 4] {
         if x < 0 || y < 0 || x >= self.w || y >= self.h {
@@ -884,7 +905,20 @@ impl Overlay {
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
                 entry_point: Some("fs"),
-                targets: &[Some(format.into())],
+                // a panel's pixels are opaque or left out (alpha 0), but for translucent ones
+                // and the backdrop; the target's alpha stays opaque
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::SrcAlpha,
+                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent::OVER,
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
                 compilation_options: Default::default(),
             }),
             primitive: Default::default(),
@@ -895,7 +929,7 @@ impl Overlay {
         });
         let rect = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ui rect"),
-            size: 32,
+            size: 80,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -906,6 +940,7 @@ impl Overlay {
         Ok(Overlay {
             anchor: Anchor::Center,
             scale: None,
+            backdrop: None,
             pipeline,
             layout,
             rect,
@@ -1025,7 +1060,27 @@ impl Overlay {
         };
         let (pw, ph) = self.panel.as_ref().unwrap().size;
         let (dw, dh) = (pw as f32 * s, ph as f32 * s);
-        let data: [f32; 8] = [x, y, dw, dh, w as f32, h as f32, 0.0, 0.0];
+        let (solid, fade, colour) = match self.backdrop {
+            Some(b) => {
+                // the target is sRGB: blend in linear light
+                let lin = |c: u8| {
+                    let c = c as f32 / 255.0;
+                    if c <= 0.04045 {
+                        c / 12.92
+                    } else {
+                        ((c + 0.055) / 1.055).powf(2.4)
+                    }
+                };
+                let [r, g, b_] = b.colour.map(lin);
+                (b.solid, b.fade, [r, g, b_, b.alpha])
+            }
+            None => ([0.0; 4], [0.0; 4], [0.0; 4]),
+        };
+        let mut data = [0.0f32; 20];
+        data[..8].copy_from_slice(&[x, y, dw, dh, w as f32, h as f32, 0.0, 0.0]);
+        data[8..12].copy_from_slice(&solid);
+        data[12..16].copy_from_slice(&fade);
+        data[16..].copy_from_slice(&colour);
         gpu.queue
             .write_buffer(&self.rect, 0, bytemuck::cast_slice(&data));
         let mut enc = gpu.device.create_command_encoder(&Default::default());

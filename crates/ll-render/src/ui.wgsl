@@ -1,13 +1,17 @@
-// Screen-space UI overlay: one panel image drawn at an integer scale, nearest-sampled.
+// Screen-space UI overlay: one panel image drawn at an integer scale, nearest-sampled, and
+// optionally a backdrop around it at screen resolution (`Backdrop`, ui.rs).
 
-// x, y: top-left in target pixels; z, w: size in target pixels
-struct Rect { r: vec4<f32>, screen: vec4<f32> };
+// r: the panel's top-left and size in target pixels; screen: the target's size; solid, fade:
+// the backdrop's reach beyond each side (left, top, right, bottom) in target pixels, at full
+// alpha and then fading out; colour: the backdrop's (linear) colour and alpha (0: none).
+struct U { r: vec4<f32>, screen: vec4<f32>, solid: vec4<f32>, fade: vec4<f32>, colour: vec4<f32> };
 
 @group(0) @binding(0) var img: texture_2d<f32>;
-@group(0) @binding(1) var<uniform> u: Rect;
+@group(0) @binding(1) var<uniform> u: U;
 
 struct Out {
     @builtin(position) pos: vec4<f32>,
+    // the panel's coordinates: 0..1 across it, beyond on the backdrop
     @location(0) local: vec2<f32>,
 };
 
@@ -17,20 +21,36 @@ fn vs(@builtin(vertex_index) i: u32) -> Out {
         vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
         vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0));
     let c = corners[i];
-    let px = u.r.xy + c * u.r.zw;
+    // the quad covers the backdrop too (no backdrop: exactly the panel, local = c)
+    let lo = u.solid.xy + u.fade.xy;
+    let span = u.r.zw + lo + u.solid.zw + u.fade.zw;
+    let px = u.r.xy - lo + c * span;
     var o: Out;
     o.pos = vec4<f32>(px.x / u.screen.x * 2.0 - 1.0, 1.0 - px.y / u.screen.y * 2.0, 0.0, 1.0);
-    o.local = c;
+    o.local = (c * span - lo) / u.r.zw;
     return o;
 }
 
 @fragment
 fn fs(v: Out) -> @location(0) vec4<f32> {
-    let size = vec2<f32>(textureDimensions(img));
-    let ip = vec2<i32>(clamp(v.local * size, vec2<f32>(0.0), size - 1.0));
-    let c = textureLoad(img, ip, 0);
-    if (c.a < 0.5) {
+    let on = all(v.local >= vec2<f32>(0.0)) && all(v.local < vec2<f32>(1.0));
+    if (on || u.colour.a <= 0.0) {
+        let size = vec2<f32>(textureDimensions(img));
+        let ip = vec2<i32>(clamp(v.local * size, vec2<f32>(0.0), size - 1.0));
+        let c = textureLoad(img, ip, 0);
+        if (c.a <= 0.0) {
+            discard;
+        }
+        return c;
+    }
+    // the backdrop: how far past its solid part, in fade widths, per axis
+    let p = v.local * u.r.zw;
+    let before = (-p - u.solid.xy) / max(u.fade.xy, vec2<f32>(1e-4));
+    let after = (p - u.r.zw - u.solid.zw) / max(u.fade.zw, vec2<f32>(1e-4));
+    let t = length(max(max(before, after), vec2<f32>(0.0)));
+    let a = u.colour.a * (1.0 - smoothstep(0.0, 1.0, t));
+    if (a <= 0.0) {
         discard;
     }
-    return c;
+    return vec4<f32>(u.colour.rgb, a);
 }

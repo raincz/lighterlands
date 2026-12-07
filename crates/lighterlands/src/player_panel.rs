@@ -20,11 +20,16 @@
 //! Panel pixels are the retail screen's, one per `Canvas` pixel, shown at the player panel
 //! scale (`Panels::scale`: screen pixels per retail pixel, the settings' Auto or a choice,
 //! `settings.rs`), whatever the zoom.
+//!
+//! Retail's panel stands on the black of its screen; ours stands on the view. A cosmetic
+//! touch of ours, not retail's: the panel's outer fill (`outer_fill`) lets the view show
+//! through a little, and a soft backdrop of the same black fades out from the panel's sides
+//! that face the view (`backdrop`). The composed colours stay retail's.
 
 use anyhow::Result;
 use ll_render::Gpu;
 use ll_render::assets::{Image, load_png};
-use ll_render::ui::{Anchor, Canvas, Overlay, Sprites};
+use ll_render::ui::{Anchor, Backdrop, Canvas, Overlay, Sprites};
 use ll_sim::World;
 use ll_sim::behaviour::ItemKind;
 use ll_sim::items::HAND;
@@ -36,6 +41,14 @@ use std::path::{Path, PathBuf};
 
 /// Window pixels between a panel and the window's edge, as the other panels keep.
 pub const MARGIN: i32 = 8;
+
+/// The outer fill's alpha: the black around the picture, through which the view shows a
+/// little (`outer_fill`).
+pub const OUTER_ALPHA: u8 = 204;
+
+/// The backdrop's fade beyond the panel's sides that face the view, in retail pixels (drawn
+/// at screen resolution, this many times the panel scale wide).
+pub const FADE: f32 = 4.0;
 
 /// How long a button is held before the hold acts: the torch toggles once, the ring turns
 /// again (retail: 30 calls of the 50 Hz interrupt, `$A95A`, `$A81C`; party.md, Torches).
@@ -311,6 +324,15 @@ pub enum Picture {
     Face,
 }
 
+impl Picture {
+    /// Does the picture stand on an outer fill of black (the figures and the skull), made
+    /// translucent by `outer_fill`? The face and the away emblem are whole pictures: their
+    /// black is shading and the emblem's cape (drawn on a dithered ground), and stays.
+    fn has_outer_fill(self) -> bool {
+        matches!(self, Picture::Dead | Picture::Leader | Picture::Figure)
+    }
+}
+
 /// What one member's panel shows.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Shown {
@@ -407,17 +429,26 @@ impl PlayerPanel {
         s: &Shown,
         at: (i32, i32),
         scale: u32,
+        window: (u32, u32),
     ) {
         self.overlay.anchor = Anchor::At(at.0, at.1);
         self.overlay.scale = Some(scale as f32);
         let p = art.palette(world.data.levels[world.level.index].palette);
-        if self.shown.as_ref() == Some(s) && self.palette == p {
-            return;
+        let clear = art.colour("clear", s.art, p);
+        if self.shown.as_ref() != Some(s) || self.palette != p {
+            let mut c = compose(art, sprites, world, s, p);
+            if s.picture.has_outer_fill() {
+                outer_fill(&mut c, clear, OUTER_ALPHA);
+            }
+            self.overlay.set_canvas(gpu, Some(&c));
+            self.shown = Some(s.clone());
+            self.palette = p;
         }
-        let c = compose(art, sprites, world, s, p);
-        self.overlay.set_canvas(gpu, Some(&c));
-        self.shown = Some(s.clone());
-        self.palette = p;
+        let (ww, wh) = window;
+        self.overlay.backdrop = self
+            .overlay
+            .rect(ww, wh, 1.0)
+            .map(|r| backdrop(r, scale, window, clear));
     }
 
     pub fn hide(&mut self, gpu: &Gpu) {
@@ -510,6 +541,59 @@ fn compose(art: &mut Art, sprites: &mut Sprites, world: &World, s: &Shown, p: u1
         c.fill(b.x, b.y, len, b.h, ink);
     }
     c
+}
+
+/// The outer fill of a composed panel takes `alpha`: the pixels of the background colour
+/// `bg` joined to the panel's border through pixels of that colour, sideways (4-connected, so
+/// a figure's outline, drawn with diagonal steps, keeps its inside apart). Everything else
+/// (the figure's inside, outlines, ornaments, the name's letters, badges, the bar) stays
+/// opaque, and the colours stay retail's.
+fn outer_fill(c: &mut Canvas, bg: [u8; 3], alpha: u8) {
+    let (w, h) = (c.w, c.h);
+    let is_bg = |c: &Canvas, x: i32, y: i32| c.pixel(x, y) == [bg[0], bg[1], bg[2], 255];
+    let mut seen = vec![false; (w * h) as usize];
+    let mut stack: Vec<(i32, i32)> = (0..w)
+        .flat_map(|x| [(x, 0), (x, h - 1)])
+        .chain((0..h).flat_map(|y| [(0, y), (w - 1, y)]))
+        .collect();
+    while let Some((x, y)) = stack.pop() {
+        if x < 0 || y < 0 || x >= w || y >= h || seen[(y * w + x) as usize] || !is_bg(c, x, y) {
+            continue;
+        }
+        seen[(y * w + x) as usize] = true;
+        stack.extend([(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)]);
+    }
+    for (k, _) in seen.iter().enumerate().filter(|(_, s)| **s) {
+        c.set_alpha(k as i32 % w, k as i32 / w, alpha);
+    }
+}
+
+/// The backdrop of a panel shown at window rect `(x, y, w, h)`, `scale` screen pixels per
+/// retail pixel, in a window of `window` pixels: the outer fill's colour and alpha, fading out
+/// over `FADE` retail pixels from the sides facing the view; a side by the window's edge
+/// (within `MARGIN`) reaches it unfaded, so the panel's corner of the window is shaded whole.
+fn backdrop(
+    (x, y, w, h): (f32, f32, f32, f32),
+    scale: u32,
+    (ww, wh): (u32, u32),
+    colour: [u8; 3],
+) -> Backdrop {
+    let gaps = [x, y, ww as f32 - x - w, wh as f32 - y - h];
+    let fade = FADE * scale as f32;
+    let mut b = Backdrop {
+        colour,
+        alpha: OUTER_ALPHA as f32 / 255.0,
+        solid: [0.0; 4],
+        fade: [0.0; 4],
+    };
+    for (k, &g) in gaps.iter().enumerate() {
+        if g <= MARGIN as f32 {
+            b.solid[k] = g.max(0.0);
+        } else {
+            b.fade[k] = fade;
+        }
+    }
+    b
 }
 
 /// `text` in the bake's small font at retail pixel (x, y), one colour, glyphs advancing
@@ -780,7 +864,8 @@ impl Panels {
             }
             let s = Shown::of(world, seat.member, seat.art, seat.member == leader, c);
             let sc = self.scale;
-            panel.update(gpu, &mut self.art, &mut self.sprites, world, &s, at, sc);
+            let art = &mut self.art;
+            panel.update(gpu, art, &mut self.sprites, world, &s, at, sc, size);
         }
     }
 
@@ -900,6 +985,59 @@ mod tests {
         assert_eq!(c.pixel(14, 56)[..3], member);
         assert_eq!(c.pixel(14 + 15, 56)[..3], member, "16 of 32");
         assert_ne!(c.pixel(14 + 16, 56)[..3], member);
+    }
+
+    /// The outer fill: the black joined to the border turns translucent, the figure's inside
+    /// (closed off by its outline), the outline and the name's letters stay opaque, and every
+    /// colour stays retail's; the face is a whole picture and keeps its black.
+    #[test]
+    fn outer_fill_only() {
+        let (Some(mut a), Some(w)) = (art(), common::wizard_in("....\n....", 0.5, 0.5)) else {
+            return;
+        };
+        let mut sprites = Sprites::new(&a.dir.clone());
+        let mut s = Shown::of(&w, 0, 1, false, &Control::default());
+        s.picture = Picture::Figure;
+        s.hand = None;
+        let p = a.palette(0);
+        let bg = a.colour("clear", 1, p);
+        let retail = compose(&mut a, &mut sprites, &w, &s, p);
+        let mut c = compose(&mut a, &mut sprites, &w, &s, p);
+        outer_fill(&mut c, bg, OUTER_ALPHA);
+        for (x, y) in (0..c.w).flat_map(|x| (0..c.h).map(move |y| (x, y))) {
+            assert_eq!(c.pixel(x, y)[..3], retail.pixel(x, y)[..3], "colours kept");
+            if c.pixel(x, y)[3] != 255 {
+                assert_eq!(c.pixel(x, y)[..3], bg, "only the black");
+            }
+        }
+        assert_eq!(c.pixel(0, 59), [0, 0, 0, OUTER_ALPHA], "the outer fill");
+        assert_eq!(c.pixel(47, 30), [0, 0, 0, OUTER_ALPHA]);
+        assert_eq!(c.pixel(24, 25), [0, 0, 0, 255], "inside the figure");
+        let ink = a.colour("member", 1, p);
+        let letter = (0..48)
+            .find(|&x| c.pixel(x, 2)[..3] == ink)
+            .expect("the name");
+        assert_eq!(c.pixel(letter, 2)[3], 255);
+        assert!(Picture::Dead.has_outer_fill() && Picture::Leader.has_outer_fill());
+        assert!(!Picture::Face.has_outer_fill() && !Picture::Away.has_outer_fill());
+    }
+
+    /// The backdrop fades out from the sides facing the view and reaches the window's edge
+    /// unfaded on the others (bottom row: left and bottom; corners: each corner's own).
+    #[test]
+    fn backdrop_sides() {
+        let win = (1280, 720);
+        let f = FADE * 2.0;
+        let at = |x: f32, y: f32| backdrop((x, y, 96.0, 120.0), 2, win, [0; 3]);
+        let b = at(8.0, 720.0 - 8.0 - 120.0);
+        assert_eq!(b.solid, [8.0, 0.0, 0.0, 8.0]);
+        assert_eq!(b.fade, [0.0, f, f, 0.0]);
+        let b = at(1280.0 - 8.0 - 96.0, 8.0);
+        assert_eq!(b.solid, [0.0, 8.0, 8.0, 0.0]);
+        assert_eq!(b.fade, [f, 0.0, 0.0, f]);
+        // the bottom row's second slot: only the bottom is the window's
+        let b = at(8.0 + 128.0, 720.0 - 8.0 - 120.0);
+        assert_eq!(b.fade, [f, f, f, 0.0]);
     }
 
     /// The holds (`$A81C`, `$A88E`): a held ring button turns the ring again every 0.6 s;
