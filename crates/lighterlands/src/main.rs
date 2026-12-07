@@ -4,7 +4,8 @@
 //!
 //!   Q / E   rotate        wheel / Z / X   zoom        R   reset the view
 //!   click   read a sign   Esc             close (message, cursor item, inventory, panel
-//!                                         cursor, tool), one per press
+//!                                         cursor, tool), one per press; with
+//!                                         nothing left, asks whether to quit
 //!   P       pause: the game menu (P again resumes)
 //!   Alt+Enter  fullscreen / window, anywhere (the menu's window mode, saved)
 //!   the game menu (`menu.rs`; the world is paused while it is open): Resume, Save game,
@@ -1384,9 +1385,13 @@ impl App {
         let wizard = self.wizard();
         match code {
             KeyCode::Enter | KeyCode::NumpadEnter if self.shown.is_some() => self.shown = None,
-            // Esc closes what is open, one thing per press; P pauses into the game menu (D-C14)
+            // Esc closes what is open, one thing per press; with nothing left it asks whether
+            // to quit (D-C14)
             KeyCode::Escape if !repeat => {
-                self.escape();
+                if !self.escape() {
+                    self.open_menu();
+                    self.menu.open_alone(Page::ConfirmQuit);
+                }
             }
             KeyCode::KeyP if !repeat => self.open_menu(),
             KeyCode::KeyR => ll_input::reset_view(&mut self.cam),

@@ -129,7 +129,7 @@ pub fn rows(p: Page) -> Vec<Row> {
         ],
         Page::ConfirmQuit => vec![
             Row::Title("QUIT THE GAME?"),
-            entry("NO", Action::Back, "BACK TO THE MENU"),
+            entry("NO", Action::Back, "DON'T QUIT"),
             entry("YES", Action::Quit, "UNSAVED PROGRESS IS LOST"),
         ],
         Page::Options => {
@@ -217,6 +217,13 @@ impl Menu {
         if p != Page::Main {
             self.push(p);
         }
+    }
+
+    /// Open with only page `p`: back (or No) closes the menu (Esc in the game opens the
+    /// quit question this way).
+    pub fn open_alone(&mut self, p: Page) {
+        self.stack.clear();
+        self.push(p);
     }
 
     pub fn close(&mut self) {
@@ -520,6 +527,29 @@ mod tests {
         assert_eq!(m.key(Key::Left, &mut s), Outcome::None, "no setting here");
         assert_eq!(m.click(3, None, &mut s, &sc()), Outcome::None, "inert");
         assert_eq!(m.page(), Some((Page::Main, 6)));
+    }
+
+    /// Esc in the game with nothing to close: the quit question alone; No or Esc returns to
+    /// the game, Yes quits.
+    #[test]
+    fn quit_question_alone() {
+        let (mut m, mut s) = open();
+        m.open_alone(Page::ConfirmQuit);
+        assert_eq!(m.page(), Some((Page::ConfirmQuit, 1)), "No selected");
+        assert_eq!(
+            m.key(Key::Enter, &mut s),
+            Outcome::Closed,
+            "No: back to the game"
+        );
+        m.open_alone(Page::ConfirmQuit);
+        assert_eq!(
+            m.key(Key::Back, &mut s),
+            Outcome::Closed,
+            "Esc: back to the game"
+        );
+        m.open_alone(Page::ConfirmQuit);
+        m.key(Key::Down, &mut s);
+        assert_eq!(m.key(Key::Enter, &mut s), Outcome::Quit);
     }
 
     /// Esc goes back a page, and from the main page closes; Resume closes.
