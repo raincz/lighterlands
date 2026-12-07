@@ -88,6 +88,11 @@ pub struct Member {
     pub attack: Option<crate::attack::Attack>,
     /// Damage it dealt in all with its blows, never reset (ctrl `+0x46` accumulated).
     pub damage_dealt: u64,
+    /// Damage taken in this tick and in the one before (ctrl `+0x44` / `+0x48`), as the
+    /// panel's damage-taken number shows it (`Member::damage_shown`).
+    pub recent_taken: [u32; 2],
+    /// Melee damage dealt in this tick and in the one before (ctrl `+0x46` / `+0x4A`).
+    pub recent_dealt: [u32; 2],
     /// Its melee blows so far, those that hit, and its bow shots.
     pub blows: u32,
     pub hits: u32,
@@ -197,6 +202,8 @@ impl Member {
             next: None,
             attack: None,
             damage_dealt: 0,
+            recent_taken: [0; 2],
+            recent_dealt: [0; 2],
             blows: 0,
             hits: 0,
             shots: 0,
@@ -217,6 +224,14 @@ impl Member {
     pub fn alive(&self) -> bool {
         matches!(self.life, Life::Alive | Life::Reviving(_))
             && (self.sheet.hp > 0 || self.powers.invulnerable)
+    }
+
+    /// The damage numbers its panel shows: taken and dealt (`portrait_dmg_display` `$12274`,
+    /// `$121D8`; ui.md, Overlays). Each is this tick's if any, else the last tick's, so a
+    /// hit shows for two ticks (retail: two redraws, one per main-loop pass), then goes.
+    pub fn damage_shown(&self) -> (Option<u32>, Option<u32>) {
+        let shown = |r: [u32; 2]| Some(if r[0] != 0 { r[0] } else { r[1] }).filter(|&v| v != 0);
+        (shown(self.recent_taken), shown(self.recent_dealt))
     }
 
     /// Busy with something that holds its orders: acting, swinging, falling, dying,

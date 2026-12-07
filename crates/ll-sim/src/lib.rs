@@ -16,6 +16,7 @@ pub mod items;
 pub mod light;
 pub mod logic;
 pub mod monster;
+pub mod panel;
 pub mod party;
 pub mod rules;
 pub mod sheet;

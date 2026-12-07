@@ -90,6 +90,45 @@ pub struct Pieces {
     pub inventory_palette: usize,
     /// A scroll's icon by its spell (the program's table at `api $C6`).
     pub spell_icons: &'static [u8],
+    /// The main screen's per-member panel (docs/ui.md), if the source has its art. Without it
+    /// the bake writes no `ui/panel.json` and the game keeps its stand-in panel.
+    pub panel: Option<PanelPieces>,
+}
+
+/// The main screen's per-member panel: its art as palette indices and the game's description
+/// of it. The bake tints, colours and writes it (`ui/panel/`, `ui/panel.json`, docs/importer.md).
+pub struct PanelPieces {
+    pub w: usize,
+    pub h: usize,
+    /// Full-size images (palette indices, `w`×`h`, drawn opaque; colour 0 is black, not
+    /// transparent): name → pixels.
+    pub images: Vec<(&'static str, Vec<u8>)>,
+    /// The party's faces, one per member (`w`×`h`), shown in place of the figure for an
+    /// unavailable member.
+    pub faces: Vec<Vec<u8>>,
+    /// Per member: the colour-index remap applied to every full-size image and face (the
+    /// member's colour).
+    pub tints: Vec<[u8; 16]>,
+    /// Highlight overlays: pixels of a lit image under a mask, `w` wide.
+    pub parts: Vec<PanelPart>,
+    /// Small pieces: name, width, pixels (`None`: transparent).
+    pub sprites: Vec<(&'static str, usize, Vec<Option<u8>>)>,
+    /// The panel's small font: the first character and 6-row glyphs (bit 15 leftmost).
+    pub font: Option<(u8, Vec<[u16; 6]>)>,
+    /// Named palette indices the description refers to (e.g. "member": one per member).
+    pub colours: Vec<(&'static str, Vec<u8>)>,
+    /// The game's description (sizes, positions, zones, buttons, layouts); the bake adds the
+    /// file names, palettes and colours.
+    pub layout: serde_json::Value,
+}
+
+/// One highlight overlay of the panel figure.
+pub struct PanelPart {
+    pub name: &'static str,
+    /// Top row in the panel.
+    pub y: usize,
+    /// `w` × rows; `None` keeps what is under it.
+    pub px: Vec<Option<u8>>,
 }
 
 /// The scroll icon per spell id (Shadowlands `spell_icon_tab` `$13E0C`; the same bytes in

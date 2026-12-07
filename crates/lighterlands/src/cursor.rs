@@ -60,12 +60,9 @@ pub fn content_click(w: &mut World, m: usize, held: &mut Option<usize>, k: usize
 }
 
 #[cfg(test)]
-#[path = "../../ll-sim/tests/common/mod.rs"]
-mod common;
-
-#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::common;
     use ll_sim::items::ARMOUR_SLOT;
     use serde_json::json;
 

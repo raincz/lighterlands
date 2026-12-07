@@ -1,0 +1,927 @@
+//! The player panels: retail's per-member panel of the main screen, built from the bake's
+//! art (`ui/panel.json` and `ui/panel/*.png`; ui.md has the retail rules this follows).
+//!
+//! The split:
+//! - `Art` is the bake's description of one panel: its pictures, lit parts, button zones,
+//!   overlays, colours, font, pointer images and layouts. Nothing here is Shadowlands' own;
+//!   a game without `ui/panel.json` (Shadoworlds so far) has no `Art`, and the game keeps
+//!   only its stand-in panel.
+//! - `Shown` is what one member's panel shows, read from the world (`Shown::of`).
+//! - `PlayerPanel` composes one member's panel from `Art` and a `Shown`, and says which
+//!   button a window pixel is on. It knows nothing of where it stands.
+//! - `PartyLayout` places panel slots on the window: retail's two layouts (Esc on retail,
+//!   Tab here, D-C12), each origin anchored to the window edge it is nearest to.
+//! - `Control` is one member's input state: the cursor mode its buttons turned on, and the
+//!   hold of a button (the ring's repeat, the torch).
+//! - `Panels` holds them for the members shown: now the wizard alone; the party's four are
+//!   four entries.
+//!
+//! Panel pixels are the retail screen's, drawn 2×2 into a `Canvas` (an original pixel, as
+//! the world draws at zoom 2), at the fixed UI scale (`ui::ui_scale`), whatever the zoom.
+
+use anyhow::Result;
+use ll_render::Gpu;
+use ll_render::assets::{Image, load_png};
+use ll_render::ui::{self, Anchor, Canvas, Overlay, Sprites};
+use ll_sim::World;
+use ll_sim::behaviour::ItemKind;
+use ll_sim::items::HAND;
+use ll_sim::panel::{Button, Mode};
+use ll_sim::sheet::Life;
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+/// Window pixels between a panel and the window's edge, as the other panels keep.
+pub const MARGIN: i32 = 8;
+
+/// How long a button is held before the hold acts: the torch toggles once, the ring turns
+/// again (retail: 30 calls of the 50 Hz interrupt, `$A95A`, `$A81C`; party.md, Torches).
+pub const HOLD: f32 = 0.6;
+
+// ----------------------------------------------------------------------------------------
+// The bake's description (`ui/panel.json`; importer.md)
+
+#[derive(Deserialize)]
+struct Spec {
+    size: [i32; 2],
+    palettes: Vec<u16>,
+    images: HashMap<String, String>,
+    parts: Vec<PartSpec>,
+    buttons: Vec<ButtonSpec>,
+    name: Strip,
+    hand_icon: Rect,
+    light_icon: Pt,
+    hp_bar: Strip,
+    damage_taken: Number,
+    damage_dealt: Number,
+    pointer: PointerSpec,
+    colours: HashMap<String, HashMap<String, Vec<[u8; 3]>>>,
+    font: FontSpec,
+    layouts: Vec<LayoutSpec>,
+}
+
+#[derive(Deserialize)]
+struct PartSpec {
+    name: String,
+    file: String,
+    x: i32,
+    y: i32,
+}
+
+#[derive(Deserialize)]
+struct ButtonSpec {
+    zone: [i32; 4],
+    part: String,
+    highlight_bit: u8,
+    action: String,
+    after_attack_with_hand_item: Option<After>,
+}
+
+#[derive(Deserialize)]
+struct After {
+    #[serde(default)]
+    highlight_bits: Vec<u8>,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+struct Rect {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+struct Pt {
+    x: i32,
+    y: i32,
+}
+
+/// A strip drawn in a colour of the palette's table (`name`, `hp_bar`).
+#[derive(Deserialize)]
+struct Strip {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    colour: String,
+}
+
+#[derive(Deserialize)]
+struct Number {
+    badge: Pt,
+    text: NumberText,
+    max: u32,
+    zero_skip: i32,
+}
+
+#[derive(Deserialize)]
+struct NumberText {
+    x: i32,
+    y: i32,
+    colour: String,
+}
+
+#[derive(Deserialize)]
+struct PointerSpec {
+    hotspot: [u16; 2],
+    idle: String,
+    target: String,
+}
+
+#[derive(Deserialize)]
+struct FontSpec {
+    file: String,
+    first: u32,
+    count: u32,
+    cell: [i32; 2],
+    advance: i32,
+}
+
+#[derive(Deserialize)]
+struct LayoutSpec {
+    origins: Vec<[i32; 2]>,
+}
+
+/// The bake's panel art and description, with its images read on first use.
+pub struct Art {
+    spec: Spec,
+    dir: PathBuf,
+    images: HashMap<String, Option<Image>>,
+    /// The button of each zone (`spec.buttons`), None for an action this engine doesn't know.
+    buttons: Vec<Option<Button>>,
+}
+
+impl Art {
+    /// The bake's panel, if it has one (Shadoworlds' isn't baked: ui.md, Shadoworlds).
+    pub fn load(dir: &Path) -> Option<Art> {
+        let text = std::fs::read_to_string(dir.join("ui/panel.json")).ok()?;
+        let spec: Spec = match serde_json::from_str(&text) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("ui/panel.json: {e}; the player panel is off");
+                return None;
+            }
+        };
+        let buttons = spec
+            .buttons
+            .iter()
+            .map(|b| Button::from_action(&b.action))
+            .collect();
+        Some(Art {
+            spec,
+            dir: dir.to_path_buf(),
+            images: HashMap::new(),
+            buttons,
+        })
+    }
+
+    /// A panel's size in retail pixels.
+    pub fn size(&self) -> (i32, i32) {
+        (self.spec.size[0], self.spec.size[1])
+    }
+
+    /// The baked palette for the level's: itself if baked, else the first.
+    fn palette(&self, level: u16) -> u16 {
+        if self.spec.palettes.contains(&level) {
+            level
+        } else {
+            self.spec.palettes.first().copied().unwrap_or(0)
+        }
+    }
+
+    /// An image by path template (`{m}` member, `{p}` palette), read once.
+    fn image(&mut self, template: &str, m: usize, p: u16) -> Option<&Image> {
+        let rel = template
+            .replace("{m}", &m.to_string())
+            .replace("{p}", &p.to_string());
+        let dir = &self.dir;
+        self.images
+            .entry(rel)
+            .or_insert_with_key(|rel| load_png(&dir.join(rel)).ok())
+            .as_ref()
+    }
+
+    /// A named image of `spec.images` (`body`, `face`, `light`, …).
+    fn named(&mut self, name: &str, m: usize, p: u16) -> Option<&Image> {
+        let t = self.spec.images.get(name)?.clone();
+        self.image(&t, m, p)
+    }
+
+    /// Colour `name` of palette `p` (`member` takes art member `m`'s).
+    fn colour(&self, name: &str, m: usize, p: u16) -> [u8; 3] {
+        let list = self
+            .spec
+            .colours
+            .get(&p.to_string())
+            .and_then(|c| c.get(name));
+        let k = if name == "member" { m } else { 0 };
+        list.and_then(|l| l.get(k).or(l.first()))
+            .copied()
+            .unwrap_or([255, 255, 255])
+    }
+
+    /// The button under panel pixel (x, y): the first zone holding it.
+    pub fn button_at(&self, x: i32, y: i32) -> Option<Button> {
+        let k = self.spec.buttons.iter().position(|b| {
+            let [zx, zy, zw, zh] = b.zone;
+            x >= zx && y >= zy && x < zx + zw && y < zy + zh
+        })?;
+        self.buttons[k]
+    }
+
+    /// The highlight bits that light for cursor mode `mode` and the ring button held:
+    /// the bit of the mode's button (put/throw: the take button's `after_attack` bits, both
+    /// arms).
+    fn lit_bits(&self, mode: Option<Mode>, ring: Option<Button>) -> u8 {
+        let mut bits = 0u8;
+        for (b, spec) in self.buttons.iter().zip(&self.spec.buttons) {
+            let Some(b) = *b else { continue };
+            if ring == Some(b) || mode.is_some_and(|m| m != Mode::PutThrow && m.button() == b) {
+                bits |= 1 << spec.highlight_bit;
+            }
+            if mode == Some(Mode::PutThrow) && b == Button::Take {
+                let after = spec.after_attack_with_hand_item.as_ref();
+                for &k in after.map_or(&[][..], |a| &a.highlight_bits[..]) {
+                    bits |= 1 << k;
+                }
+            }
+        }
+        bits
+    }
+
+    /// The pointer image (`target`: the gauntlet, a click here would act; else the sword) in
+    /// palette `p`, and its hotspot in its pixels.
+    pub fn pointer(&mut self, target: bool, level_palette: u16) -> Option<(&Image, (u16, u16))> {
+        let p = self.palette(level_palette);
+        let name = if target {
+            self.spec.pointer.target.clone()
+        } else {
+            self.spec.pointer.idle.clone()
+        };
+        let [hx, hy] = self.spec.pointer.hotspot;
+        self.named(&name, 0, p).map(|i| (i, (hx, hy)))
+    }
+
+    /// How many layouts the bake has.
+    pub fn layouts(&self) -> usize {
+        self.spec.layouts.len()
+    }
+}
+
+// ----------------------------------------------------------------------------------------
+// What a panel shows
+
+/// The panel's picture (ui.md, What the panel shows; first match wins).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Picture {
+    /// The skull.
+    Dead,
+    /// The figure, with the lit parts of the cursor mode.
+    Leader,
+    /// The figure.
+    Figure,
+    /// On another level: the away emblem.
+    Away,
+    /// Out of the leader's sight: the member's face (comes with the party's sight test).
+    #[allow(dead_code)]
+    Face,
+}
+
+/// What one member's panel shows.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Shown {
+    /// The art member: colour and face (0–3).
+    pub art: usize,
+    /// The name, 8 characters, centred and padded (ctrl `+$7C`).
+    pub name: String,
+    pub picture: Picture,
+    /// The cursor mode on (the leader's parts light for it) and the ring button held.
+    pub mode: Option<Mode>,
+    pub ring: Option<Button>,
+    /// The flame: the member gives light.
+    pub light: bool,
+    /// The hand item: the object (of the current level), and what its look depends on
+    /// (its icon by the bake's rule, its frame), so a torch lit in the hand redraws.
+    pub hand: Option<(usize, Option<usize>, u16)>,
+    /// The damage numbers: taken, dealt.
+    pub taken: Option<u32>,
+    pub dealt: Option<u32>,
+    /// HP and max; the bar shows above 0.
+    pub hp: (i32, i32),
+    /// Out of the leader's sight or away: only the damage taken and the HP bar overlay.
+    pub unavailable: bool,
+}
+
+impl Shown {
+    /// Member `m`'s panel, drawn as art member `art`. `leader`: it is the leader (its parts
+    /// light for `control`'s mode). A member on another level is away; members in the leader's
+    /// sight are all taken as available (the party's sight test comes with the party).
+    pub fn of(world: &World, m: usize, art: usize, leader: bool, control: &Control) -> Shown {
+        let mb = &world.party[m];
+        let away = mb.level != world.level.index;
+        let dead = matches!(mb.life, Life::Dead);
+        let unavailable = away && !leader;
+        let picture = if dead {
+            Picture::Dead
+        } else if leader {
+            Picture::Leader
+        } else if !unavailable {
+            Picture::Figure
+        } else {
+            Picture::Away
+        };
+        let (taken, dealt) = mb.damage_shown();
+        let name: String = mb.sheet.name.to_uppercase().chars().take(8).collect();
+        Shown {
+            art,
+            name: format!("{name:^8}"),
+            picture,
+            mode: control.mode.filter(|_| leader),
+            ring: control.ring_held().filter(|_| leader),
+            light: world.gives_light(m),
+            hand: (!away)
+                .then(|| world.slot(m, HAND))
+                .flatten()
+                .map(|i| (i, world.item_icon(i, None), world.level.objects[i].frame)),
+            taken,
+            dealt,
+            hp: (mb.sheet.hp, mb.sheet.max_hp),
+            unavailable: unavailable || (away && leader),
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------------------
+// One member's panel
+
+/// One member's panel on the window: composed from the art, placed by the layout.
+pub struct PlayerPanel {
+    overlay: Overlay,
+    /// What it shows now (composed only when it changes).
+    shown: Option<Shown>,
+    palette: u16,
+}
+
+impl PlayerPanel {
+    pub fn new(gpu: &Gpu, dir: &Path, format: ll_render::wgpu::TextureFormat) -> Result<Self> {
+        Ok(PlayerPanel {
+            overlay: Overlay::new(gpu, dir, format)?,
+            shown: None,
+            palette: u16::MAX,
+        })
+    }
+
+    /// Show `s` with its top-left at window pixel `at`.
+    pub fn update(
+        &mut self,
+        gpu: &Gpu,
+        art: &mut Art,
+        sprites: &mut Sprites,
+        world: &World,
+        s: &Shown,
+        at: (i32, i32),
+    ) {
+        self.overlay.anchor = Anchor::At(at.0, at.1);
+        let p = art.palette(world.data.levels[world.level.index].palette);
+        if self.shown.as_ref() == Some(s) && self.palette == p {
+            return;
+        }
+        let c = compose(art, sprites, world, s, p);
+        self.overlay.set_canvas(gpu, Some(&c));
+        self.shown = Some(s.clone());
+        self.palette = p;
+    }
+
+    pub fn hide(&mut self, gpu: &Gpu) {
+        self.overlay.set_canvas(gpu, None);
+        self.shown = None;
+    }
+
+    pub fn draw(&self, gpu: &Gpu, view: &ll_render::wgpu::TextureView, w: u32, h: u32) {
+        self.overlay.draw(gpu, view, w, h, 1.0);
+    }
+
+    /// Is window pixel `p` on the panel?
+    pub fn contains(&self, p: (f32, f32), (w, h): (u32, u32)) -> bool {
+        self.overlay.contains(p, w, h, 1.0)
+    }
+
+    /// The button under window pixel `p`, if it is on the panel.
+    pub fn button_at(&self, art: &Art, p: (f32, f32), (w, h): (u32, u32)) -> Option<Button> {
+        let (x, y) = self.overlay.point_at(p, w, h, 1.0)?;
+        art.button_at(x / 2, y / 2)
+    }
+}
+
+/// Member `s`'s panel in palette `p`, in retail's drawing order (`$11FE8`: the picture, its
+/// member colour baked in; the name strip; the overlays by state; the HP bar). The order
+/// and every position mirror `tools/retail_cases/PANEL_compare.py`'s `compose`, which
+/// matched the emulator pixel for pixel.
+fn compose(art: &mut Art, sprites: &mut Sprites, world: &World, s: &Shown, p: u16) -> Canvas {
+    let (w, h) = art.size();
+    let mut c = Canvas::new(2 * w as u32, 2 * h as u32);
+    let m = s.art;
+    let picture = match s.picture {
+        Picture::Dead => "dead",
+        Picture::Leader | Picture::Figure => "body",
+        Picture::Away => "away",
+        Picture::Face => "face",
+    };
+    if let Some(img) = art.named(picture, m, p) {
+        c.image(img, 0, 0);
+    }
+    if s.picture == Picture::Leader {
+        let bits = art.lit_bits(s.mode, s.ring);
+        let lit: Vec<(String, i32, i32)> = art
+            .spec
+            .buttons
+            .iter()
+            .filter(|b| bits & (1 << b.highlight_bit) != 0)
+            .filter_map(|b| art.spec.parts.iter().find(|q| q.name == b.part))
+            .map(|q| (q.file.clone(), q.x, q.y))
+            .collect();
+        for (file, x, y) in lit {
+            if let Some(img) = art.image(&file, m, p) {
+                c.image(img, 2 * x, 2 * y);
+            }
+        }
+    }
+    // the name strip: cleared, then the name in the member's colour
+    let n = &art.spec.name;
+    let clear = art.colour("clear", m, p);
+    c.fill(2 * n.x, 2 * n.y, 2 * n.w, 2 * n.h, clear);
+    let ink = art.colour(&n.colour.clone(), m, p);
+    let (nx, ny) = (n.x, n.y);
+    text(art, &mut c, &s.name, nx, ny, ink);
+    if s.picture == Picture::Dead {
+        return c;
+    }
+    if !s.unavailable {
+        if s.light {
+            let at = art.spec.light_icon;
+            if let Some(img) = art.named("light", m, p) {
+                c.image(img, 2 * at.x, 2 * at.y);
+            }
+        }
+        if let Some((i, ..)) = s.hand {
+            let r = art.spec.hand_icon;
+            hand_icon(&mut c, sprites, world, i, r);
+        }
+    }
+    if let Some(v) = s.taken {
+        number(art, &mut c, "badge_taken", true, v, m, p);
+    }
+    if let Some(v) = s.dealt.filter(|_| !s.unavailable) {
+        number(art, &mut c, "badge_dealt", false, v, m, p);
+    }
+    let (hp, max) = s.hp;
+    if hp > 0 {
+        let b = &art.spec.hp_bar;
+        let len = (b.w * hp.min(max) / max.max(1)).max(1);
+        let ink = art.colour(&b.colour.clone(), m, p);
+        c.fill(2 * b.x, 2 * b.y, 2 * len, 2 * b.h, ink);
+    }
+    c
+}
+
+/// `text` in the bake's small font at retail pixel (x, y), one colour, glyphs advancing
+/// `advance` (drawn by OR: no background).
+fn text(art: &mut Art, c: &mut Canvas, s: &str, x: i32, y: i32, ink: [u8; 3]) {
+    let f = &art.spec.font;
+    let (first, count, [cw, ch], adv) = (f.first, f.count, f.cell, f.advance);
+    let file = f.file.clone();
+    let Some(sheet) = art.image(&file, 0, 0) else {
+        return;
+    };
+    for (k, ch_) in s.chars().enumerate() {
+        let g = (ch_ as u32).wrapping_sub(first);
+        if g >= count {
+            continue;
+        }
+        let gx0 = g as i32 * cw;
+        for gy in 0..ch {
+            for gx in 0..cw {
+                let (sx, sy) = (gx0 + gx, gy);
+                if sx >= sheet.w as i32 || sy >= sheet.h as i32 {
+                    continue;
+                }
+                let a = sheet.rgba[((sy * sheet.w as i32 + sx) * 4 + 3) as usize];
+                if a > 127 {
+                    let px = x + k as i32 * adv + gx;
+                    c.fill(2 * px, 2 * (y + gy), 2, 2, ink);
+                }
+            }
+        }
+    }
+}
+
+/// A damage number on its badge: capped, three digits, each leading zero dropped and the
+/// text moved right by `zero_skip` (`$F98A`).
+fn number(art: &mut Art, c: &mut Canvas, badge: &str, taken: bool, v: u32, m: usize, p: u16) {
+    let spec = if taken {
+        &art.spec.damage_taken
+    } else {
+        &art.spec.damage_dealt
+    };
+    let (bx, by) = (spec.badge.x, spec.badge.y);
+    let (mut x, y, skip) = (spec.text.x, spec.text.y, spec.zero_skip);
+    let digits = format!("{:03}", v.min(spec.max));
+    let colour = spec.text.colour.clone();
+    if let Some(img) = art.named(badge, m, p) {
+        c.image(img, 2 * bx, 2 * by);
+    }
+    let s = digits.trim_start_matches('0');
+    x += skip * (digits.len() - s.len()) as i32;
+    let ink = art.colour(&colour, m, p);
+    text(art, c, s, x, y, ink);
+}
+
+/// The hand item in its box: its inventory icon (in the inventory palette, D-V10), or, for
+/// a type without icons, its world sprite fitted in.
+fn hand_icon(c: &mut Canvas, sprites: &mut Sprites, world: &World, i: usize, r: Rect) {
+    let Some(o) = world.level.objects.get(i) else {
+        return;
+    };
+    if let Some(k) = world.item_icon(i, None)
+        && let Some(img) = sprites.icon(&o.type_name, k)
+    {
+        c.image(img, 2 * r.x, 2 * r.y);
+        return;
+    }
+    let Some(Some(st)) = world.data.sprites.get(&o.type_name) else {
+        return;
+    };
+    let pal = world.data.levels[world.level.index].palette;
+    let f = st.facing(o.facing as usize);
+    let frame = if sprites
+        .get(&o.type_name, f, o.frame as usize, pal)
+        .is_some()
+    {
+        o.frame as usize
+    } else {
+        0
+    };
+    if let Some(img) = sprites.get(&o.type_name, f, frame, pal) {
+        c.image_in(img, 2 * r.x, 2 * r.y, 2 * r.w, 2 * r.h);
+    }
+}
+
+// ----------------------------------------------------------------------------------------
+// Layouts
+
+/// Where the panels go: one of the bake's layouts (retail: 0 the bottom row, 1 the
+/// corners; ui.md, Layouts).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct PartyLayout(pub usize);
+
+impl PartyLayout {
+    /// The next layout (retail's Esc toggles between the two).
+    pub fn next(self, art: &Art) -> PartyLayout {
+        PartyLayout((self.0 + 1) % art.layouts().max(1))
+    }
+
+    /// The top-left window pixel of panel slot `slot`, for a window of `size`. The retail
+    /// screen is wider than the panels use; each origin keeps its distance to the edge of
+    /// the panels' bounding box (over all layouts) it is nearer to, horizontally and
+    /// vertically, in panel pixels at the UI scale, plus `MARGIN`: so the bottom row keeps
+    /// members 0 and 1 at the left, 2 and 3 at the right, all on the bottom edge, and the
+    /// corners layout fills the window's corners (deviations.md D-V11).
+    pub fn origin(self, art: &Art, slot: usize, (w, h): (u32, u32)) -> Option<(i32, i32)> {
+        let all: Vec<[i32; 2]> = art
+            .spec
+            .layouts
+            .iter()
+            .flat_map(|l| l.origins.iter().copied())
+            .collect();
+        let [ox, oy] = *art.spec.layouts.get(self.0)?.origins.get(slot)?;
+        let (pw, ph) = art.size();
+        let (x0, y0) = (
+            all.iter().map(|o| o[0]).min()?,
+            all.iter().map(|o| o[1]).min()?,
+        );
+        let (x1, y1) = (
+            all.iter().map(|o| o[0] + pw).max()?,
+            all.iter().map(|o| o[1] + ph).max()?,
+        );
+        let s = 2 * scale(h);
+        let x = if 2 * ox + pw < x0 + x1 {
+            MARGIN + (ox - x0) * s
+        } else {
+            w as i32 - MARGIN - (x1 - ox) * s
+        };
+        let y = if 2 * oy + ph < y0 + y1 {
+            MARGIN + (oy - y0) * s
+        } else {
+            h as i32 - MARGIN - (y1 - oy) * s
+        };
+        Some((x, y))
+    }
+}
+
+/// The UI scale as a whole number (`ui::ui_scale`).
+fn scale(window_h: u32) -> i32 {
+    ui::ui_scale(window_h) as i32
+}
+
+// ----------------------------------------------------------------------------------------
+// Input
+
+/// A button held down: since when, when it last acted, whether its hold has acted.
+#[derive(Clone, Copy, Debug)]
+struct Hold {
+    button: Button,
+    member: usize,
+    since: f32,
+    last: f32,
+    fired: bool,
+}
+
+/// One member's panel input: the cursor mode its buttons turned on (party.md, cursor modes),
+/// and the button held.
+#[derive(Clone, Debug, Default)]
+pub struct Control {
+    pub mode: Option<Mode>,
+    hold: Option<Hold>,
+}
+
+impl Control {
+    /// Member `m`'s button `b` goes down at time `now` (seconds): the sim's press
+    /// (`World::panel_press`), which wakes the member, cancels its pending action and acts.
+    pub fn press(&mut self, world: &mut World, m: usize, b: Button, now: f32) {
+        self.mode = world.panel_press(m, b, self.mode);
+        self.hold = Some(Hold {
+            button: b,
+            member: m,
+            since: now,
+            last: now,
+            fired: false,
+        });
+    }
+
+    /// The mouse button is up.
+    pub fn release(&mut self) {
+        self.hold = None;
+    }
+
+    /// Every frame: a held ring button turns the ring again each `HOLD` (`$A81C`); the
+    /// attack/use button held `HOLD` with a torch in hand lights it or puts it out, once a
+    /// hold (`$A88E`, latch `$A958`).
+    pub fn tick(&mut self, world: &mut World, now: f32) {
+        let Some(h) = self.hold.as_mut() else {
+            return;
+        };
+        if h.button.is_ring() && now - h.last >= HOLD {
+            h.last = now;
+            let (b, m) = (h.button, h.member);
+            self.mode = world.panel_press(m, b, self.mode);
+        } else if h.button == Button::AttackUse && !h.fired && now - h.since >= HOLD {
+            h.fired = true;
+            let torch = world
+                .slot_object(h.member, HAND)
+                .is_some_and(|o| o.item_kind() == Some(ItemKind::Torch));
+            if torch {
+                world.toggle_torch(h.member);
+            }
+        }
+    }
+
+    /// The ring button held (lit while held).
+    pub fn ring_held(&self) -> Option<Button> {
+        self.hold.map(|h| h.button).filter(|b| b.is_ring())
+    }
+
+    /// After a world click that gave an order in the mode: put/throw and examine drop back
+    /// to no mode (`Mode::stays`).
+    pub fn acted(&mut self) {
+        if self.mode.is_some_and(|m| !m.stays()) {
+            self.mode = None;
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------------------
+// The panels on the window
+
+/// A member with a panel: who, drawn as which art member, in which layout slot.
+#[derive(Clone, Copy, Debug)]
+pub struct Seat {
+    pub member: usize,
+    pub art: usize,
+    pub slot: usize,
+}
+
+/// The player panels: the art, the layout and one panel per seat.
+pub struct Panels {
+    pub art: Art,
+    pub layout: PartyLayout,
+    sprites: Sprites,
+    panels: Vec<(Seat, PlayerPanel)>,
+}
+
+impl Panels {
+    /// The panels for `seats`, if the bake has the art (else None: the game keeps its
+    /// stand-in alone).
+    pub fn new(
+        gpu: &Gpu,
+        dir: &Path,
+        format: ll_render::wgpu::TextureFormat,
+        seats: &[Seat],
+        layout: PartyLayout,
+    ) -> Result<Option<Panels>> {
+        let Some(art) = Art::load(dir) else {
+            return Ok(None);
+        };
+        let mut panels = Vec::new();
+        for &s in seats {
+            panels.push((s, PlayerPanel::new(gpu, dir, format)?));
+        }
+        let layout = PartyLayout(layout.0.min(art.layouts().saturating_sub(1)));
+        Ok(Some(Panels {
+            art,
+            layout,
+            sprites: Sprites::new(dir),
+            panels,
+        }))
+    }
+
+    /// Compose the panels for this frame; `leader` is the member whose parts light for its
+    /// control's mode.
+    pub fn update(
+        &mut self,
+        gpu: &Gpu,
+        world: &World,
+        controls: &[Control],
+        leader: usize,
+        size: (u32, u32),
+    ) {
+        for (seat, panel) in &mut self.panels {
+            let at = self.layout.origin(&self.art, seat.slot, size);
+            let (Some(at), Some(c)) = (at, controls.get(seat.member)) else {
+                panel.hide(gpu);
+                continue;
+            };
+            if seat.member >= world.party.len() {
+                panel.hide(gpu);
+                continue;
+            }
+            let s = Shown::of(world, seat.member, seat.art, seat.member == leader, c);
+            panel.update(gpu, &mut self.art, &mut self.sprites, world, &s, at);
+        }
+    }
+
+    pub fn draw(&self, gpu: &Gpu, view: &ll_render::wgpu::TextureView, w: u32, h: u32) {
+        for (_, p) in &self.panels {
+            p.draw(gpu, view, w, h);
+        }
+    }
+
+    /// Is window pixel `p` on a panel?
+    pub fn covers(&self, p: (f32, f32), size: (u32, u32)) -> bool {
+        self.panels.iter().any(|(_, q)| q.contains(p, size))
+    }
+
+    /// The member whose panel window pixel `p` is on, and the button there.
+    pub fn hit(&self, p: (f32, f32), size: (u32, u32)) -> Option<(usize, Option<Button>)> {
+        self.panels
+            .iter()
+            .find(|(_, q)| q.contains(p, size))
+            .map(|(s, q)| (s.member, q.button_at(&self.art, p, size)))
+    }
+
+    /// The window x left of which the panels may stand in the top-left corner (in any
+    /// layout): other panels start right of it.
+    pub fn left_edge(&self, (_, h): (u32, u32)) -> i32 {
+        let (pw, _) = self.art.size();
+        MARGIN + 2 * pw * scale(h) + MARGIN
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common;
+    use serde_json::json;
+
+    fn art() -> Option<Art> {
+        Art::load(&common::bake("shadowlands")?)
+    }
+
+    /// ui.md, Layouts: the bottom row keeps members 0 and 1 at the left, 2 and 3 at the
+    /// right, on the bottom edge; the corners layout puts them in the corners; distances in
+    /// retail pixels at 2 × the UI scale (D-V11).
+    #[test]
+    fn layouts_on_the_window() {
+        let Some(a) = art() else { return };
+        let o = |l, s, size| PartyLayout(l).origin(&a, s, size).unwrap();
+        let size = (1280, 800);
+        assert_eq!(o(0, 0, size), (8, 672));
+        assert_eq!(o(0, 1, size), (8 + 128, 672));
+        assert_eq!(o(0, 2, size), (1280 - 8 - 224, 672));
+        assert_eq!(o(0, 3, size), (1280 - 8 - 96, 672));
+        assert_eq!(o(1, 0, size), (8, 8));
+        assert_eq!(o(1, 1, size), (1176, 8));
+        assert_eq!(o(1, 2, size), (8, 672));
+        assert_eq!(o(1, 3, size), (1176, 672));
+        // UI scale 2 at 1440 rows: twice the distances and the panel
+        assert_eq!(o(0, 1, (2560, 1440)), (8 + 256, 1440 - 8 - 240));
+        assert_eq!(PartyLayout(1).next(&a), PartyLayout(0));
+    }
+
+    /// ui.md, Buttons: the zones on the figure (first match wins) and the parts each mode
+    /// lights; put/throw lights both arms.
+    #[test]
+    fn buttons_and_lit_parts() {
+        let Some(a) = art() else { return };
+        let at = |x, y| a.button_at(x, y);
+        assert_eq!(at(24, 5), Some(Button::Head));
+        assert_eq!(
+            at(5, 15),
+            Some(Button::RingForward),
+            "the arrow before the arm"
+        );
+        assert_eq!(at(5, 43), Some(Button::RingBack));
+        assert_eq!(at(10, 25), Some(Button::AttackUse));
+        assert_eq!(at(30, 25), Some(Button::Take));
+        assert_eq!(at(10, 50), Some(Button::Formation));
+        assert_eq!(at(30, 50), Some(Button::Walk));
+        assert_eq!(at(48, 30), None, "outside");
+        assert_eq!(a.lit_bits(Some(Mode::Walk), None), 1 << 6);
+        assert_eq!(a.lit_bits(Some(Mode::Examine), None), 1 << 0);
+        assert_eq!(a.lit_bits(Some(Mode::PutThrow), None), (1 << 3) | (1 << 4));
+        assert_eq!(a.lit_bits(None, Some(Button::RingBack)), 1 << 1);
+        assert_eq!(a.lit_bits(None, None), 0);
+    }
+
+    /// ui.md, Overlays: the damage numbers on their badges, leading zeros dropped; none
+    /// while out of sight for the dealt one; the HP bar's length.
+    #[test]
+    fn numbers_and_bar() {
+        let (Some(mut a), Some(w)) = (art(), common::wizard_in("....\n....", 0.5, 0.5)) else {
+            return;
+        };
+        let mut sprites = Sprites::new(&a.dir.clone());
+        let mut s = Shown::of(&w, 0, 1, true, &Control::default());
+        s.taken = Some(123);
+        s.dealt = Some(45);
+        s.hp = (10, 20);
+        let p = a.palette(0);
+        let num = a.colour("number", 1, p);
+        let c = compose(&mut a, &mut sprites, &w, &s, p);
+        let inked = |x0: i32, x1: i32, y0: i32| {
+            (2 * x0..2 * x1)
+                .flat_map(|x| (2 * y0..2 * (y0 + 6)).map(move |y| (x, y)))
+                .filter(|&(x, y)| c.pixel(x, y)[..3] == num)
+                .count()
+        };
+        assert!(inked(16, 34, 5) > 0, "123 at (16, 5)");
+        assert!(inked(3, 6, 23) == 0, "45 skips a zero: starts at x 6");
+        assert!(inked(6, 18, 23) > 0, "45 at (6, 23)");
+        let member = a.colour("member", 1, p);
+        assert_eq!(c.pixel(2 * 14, 2 * 56)[..3], member);
+        assert_eq!(c.pixel(2 * (14 + 15), 2 * 56)[..3], member, "16 of 32");
+        assert_ne!(c.pixel(2 * (14 + 16), 2 * 56)[..3], member);
+    }
+
+    /// The holds (`$A81C`, `$A88E`): a held ring button turns the ring again every 0.6 s;
+    /// the attack/use button held 0.6 s with a torch lights it, once a hold.
+    #[test]
+    fn holds() {
+        let Some(mut w) = common::wizard_in("....\n....", 0.5, 0.5) else {
+            return;
+        };
+        let a = common::give(&mut w, 0, "tsword", HAND, json!({}));
+        let mut c = Control::default();
+        c.press(&mut w, 0, Button::RingForward, 0.0);
+        assert_eq!(w.slot(0, 15), Some(a));
+        assert_eq!(c.ring_held(), Some(Button::RingForward));
+        c.tick(&mut w, 0.3);
+        assert_eq!(w.slot(0, 15), Some(a), "not yet");
+        c.tick(&mut w, 0.61);
+        assert_eq!(w.slot(0, 14), Some(a), "again");
+        c.release();
+        c.tick(&mut w, 2.0);
+        assert_eq!(w.slot(0, 14), Some(a), "released");
+        assert_eq!(c.ring_held(), None);
+        // the torch
+        w.rotate_ring(0, -2);
+        assert!(w.move_slot(0, HAND, 5));
+        let t = common::give(&mut w, 0, "ttorch", HAND, json!({"charges": 30}));
+        let lit = w.level.objects[t].lit;
+        c.press(&mut w, 0, Button::AttackUse, 10.0);
+        assert_eq!(c.mode, Some(Mode::AttackUse));
+        c.tick(&mut w, 10.5);
+        assert_eq!(w.level.objects[t].lit, lit, "a click doesn't light it");
+        c.tick(&mut w, 10.61);
+        for _ in 0..5 {
+            w.step();
+        }
+        assert_eq!(w.level.objects[t].lit, !lit, "held: toggled");
+        c.tick(&mut w, 11.3);
+        for _ in 0..5 {
+            w.step();
+        }
+        assert_eq!(w.level.objects[t].lit, !lit, "once a hold");
+    }
+}

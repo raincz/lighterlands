@@ -11,6 +11,5 @@ ll-render = { path = "../ll-render" }
 ll-input = { path = "../ll-input" }
 ll-import = { path = "../ll-import" }
 anyhow.workspace = true
-
-[dev-dependencies]
+serde.workspace = true
 serde_json.workspace = true

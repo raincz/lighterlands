@@ -134,6 +134,7 @@ impl World {
     pub fn damage_member(&mut self, m: usize, amount: u32) {
         if let Some(mb) = self.party.get_mut(m) {
             mb.damage_taken += amount as u64;
+            mb.recent_taken[0] = mb.recent_taken[0].saturating_add(amount);
             mb.pending = mb
                 .pending
                 .saturating_add(amount.min(i32::MAX as u32) as i32);

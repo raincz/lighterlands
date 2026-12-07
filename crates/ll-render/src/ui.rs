@@ -279,6 +279,15 @@ impl Canvas {
         c
     }
 
+    /// The RGBA pixel at (x, y) (transparent outside).
+    pub fn pixel(&self, x: i32, y: i32) -> [u8; 4] {
+        if x < 0 || y < 0 || x >= self.w || y >= self.h {
+            return [0; 4];
+        }
+        let i = ((y * self.w + x) * 4) as usize;
+        [self.px[i], self.px[i + 1], self.px[i + 2], self.px[i + 3]]
+    }
+
     pub fn put(&mut self, x: i32, y: i32, c: [u8; 3]) {
         if x >= 0 && y >= 0 && x < self.w && y < self.h {
             let i = ((y * self.w + x) * 4) as usize;
@@ -348,6 +357,12 @@ impl Canvas {
                 self.fill(x + px * s, y + py * s, s, s, c);
             }
         }
+    }
+
+    /// An original-resolution image with its top-left at (x, y), each of its pixels 2×2
+    /// panel pixels (an original pixel); alpha below half is left out.
+    pub fn image(&mut self, img: &Image, x: i32, y: i32) {
+        self.blit(img, x, y, 1);
     }
 
     /// An original-resolution image centred in the box (x, y, w, h): as large as the world

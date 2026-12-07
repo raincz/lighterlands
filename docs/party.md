@@ -350,7 +350,7 @@ The sliders map onto combat level 1–3, magic level 1–3, strength 5–20 and 
 |---|---|---|---|
 | 0 walk | `$13508` | walk to a point | floor click (modes 2/4); mode-6 click on a party member; formation |
 | 1 take | `$13518` | walk, then pick up (script 7/8/9) | mode 3, a carryable item |
-| 2 put down | `$1353E` | walk, then put the hand item down | mode 5, a point within one cell |
+| 2 put down | `$1353E` | walk, then put the hand item down | mode 5, a point near the leader (of the two distances, the larger + the smaller / 4 < `$100`, `$B4E4`–`$B506`) |
 | 3 operate | `$13562` | walk, then a use request without an item | mode 3, a lever or brick |
 | 4 use on | `$1358E` | walk, then a use request with the hand item | mode 6, an altar, fountain, lock or slot (interaction.md) |
 | 5 throw | `$135BA` | throw the hand item (movement.md) | mode 5, a point at least one cell away |
@@ -360,7 +360,7 @@ The sliders map onto combat level 1–3, magic level 1–3, strength 5–20 and 
 
 **Cursor modes** (table `$AB9C`): 0 idle, 1, 2/4 walk, 3 take/operate, 5 put/throw, 6 attack/use/cast, 7 member unavailable, 8 modal, 9 "button held", `$A` examine, `$B` inventory, `$C` ring rotation.
 
-**Panel buttons** (table `$A800`). Every press first wakes the leader and **cancels its pending action**: it clears the walk and action bits, bow mode and the arrived bit, and resets the script unless the leader is asleep (`$AA28`).
+**Panel buttons** (table `$A800`; they are zones on the member's panel figure, lit while their cursor mode is on: [ui.md](ui.md)). Every press first wakes the leader and **cancels its pending action**: it clears the walk and action bits, bow mode and the arrived bit, and resets the script unless the leader is asleep (`$AA28`).
 
 | Button | Effect |
 |---|---|

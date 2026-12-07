@@ -122,3 +122,47 @@ fn every_object_on_level_3() {
         "level 3 has signs ({read}) and levers ({operate})"
     );
 }
+
+/// A panel button forces a cursor mode (party.md, Commands and the leader; interaction.md,
+/// the pickers by mode): each mode offers only its own targets, and what retail's picker
+/// accepts even when the normal cursor holds back (an altar with a perfect sword, D-C11).
+#[test]
+fn forced_modes() {
+    use ll_input::mode_intent;
+    use ll_sim::panel::Mode;
+    let Some(mut w) = common::wizard_in("........\n........\n........", 0.5, 0.5) else {
+        return;
+    };
+    let p = json!({"hp": 200, "home": [0, 0], "range": [64, 64]});
+    let mon = w.place("monster5", at(3.5), at(1.5), p);
+    let food = w.place("tfood", at(2.5), at(2.5), json!({}));
+    let f = w.place("fountain", at(3.0), at(1.0), json!({}));
+    let a = w.place("altar", at(5.0), at(1.0), json!({}));
+    w.level.objects[a].charges = 1;
+    let sword = give(&mut w, 0, "tsword", HAND, json!({}));
+    let full = w.level.objects[sword].max_charges;
+    w.level.objects[sword].charges = full;
+    let mi = |w: &ll_sim::World, i, mode| mode_intent(w, 0, i, mode, None);
+    // take: items only
+    assert_eq!(mi(&w, food, Mode::Take), Some(Intent::Take(food)));
+    assert_eq!(mi(&w, mon, Mode::Take), None);
+    // attack/use: creatures, and an altar with whatever is in hand
+    assert_eq!(mi(&w, mon, Mode::AttackUse), Some(Intent::Attack(mon)));
+    assert_eq!(mi(&w, food, Mode::AttackUse), None);
+    assert_eq!(intent(&w, 0, a, None), None, "the normal cursor holds back");
+    assert_eq!(mi(&w, a, Mode::AttackUse), Some(Intent::Use(a)), "forced");
+    assert_eq!(
+        mi(&w, f, Mode::AttackUse),
+        None,
+        "a fountain refuses a sword"
+    );
+    // examine: the fountain and food on the floor
+    assert_eq!(mi(&w, f, Mode::Examine), Some(Intent::Drink(f)));
+    assert_eq!(mi(&w, food, Mode::Examine), Some(Intent::Drink(food)));
+    assert_eq!(mi(&w, mon, Mode::Examine), None);
+    // walking and putting are floor clicks
+    for m in [Mode::Walk, Mode::Formation, Mode::PutThrow] {
+        assert_eq!(mi(&w, food, m), None);
+        assert_eq!(mi(&w, mon, m), None);
+    }
+}

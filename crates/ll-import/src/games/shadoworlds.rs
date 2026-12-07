@@ -183,6 +183,9 @@ pub fn load(s: &Sources) -> Result<Pieces> {
         // the inventory screen's palette (`$1056A`: palettes `$46FF0` + 4 × 32)
         inventory_palette: 4,
         spell_icons: &super::SPELL_ICONS,
+        // its panel (a figure with head, arms and legs; cursor modes `$C32E`) is drawn by
+        // different code and isn't traced yet (docs/ui.md, Shadoworlds)
+        panel: None,
         provenance,
     })
 }

@@ -31,6 +31,8 @@ $1B4E   item_name_spells            [data] item-name entries ($FF,spell,name): F
 $1C1E   msg_dark                    [data] byte: message cell is dark -> box drawn in colour 7
 $1C20   show_message_id             show the text.dat message with id d0 (if found)
 $1E32   text_find                   find text id d0 in the text buffer $44020; d0 = -1 if absent
+$1F08   font_small                  [data] the panel's small font: 16 bytes per character code (6 row words, bit 15 leftmost; byte 12 = advance, 0 -> 6), ' '..'^' used
+$2520   text_small                  draw a NUL-terminated string in the small font at (d0, d1), colour d2, into screen buffer a1 (OR, transparent background)
 $2A22   wall_remove_process         drain $2A92: sfx 9, clear edge bits 3/7/5 (north) or 2/6/4 (west)
 $2A7C   wall_remove_queue           api_7e: queue cell*2|edge for removal (destroy)
 $2A92   wall_remove_list            [data] 6 long entries, negative = free
@@ -90,6 +92,7 @@ $4A3C   key_table                   [data] api_b6: $FF while raw key N is down (
 $4A9B   key_help                    [data] key_table+$5F (Help): ends game_load's $5DB-frame wait ($160A0)
 $4E88   blit_cut_line               16x8 blit: planes 0,1,3 set, plane 2 cleared (colour 11)
 $4F84   ciab_tod_replay             CIA-B TOD alarm: re-arms the alarm, calls jump table $4FEA unless $4FE8 (replay routine [inferred])
+$65CC   icon_blit16                 blit a 16x16 inventory icon (colour 0 transparent) into the screen at a0
 $985C   drop_nudge_entry            movem save + drop_nudge (called by monster_drop_item)
 $9860   drop_nudge                  push object a2 out of walls with four 0x20 probes (entry $985C saves regs)
 $98F4   party_step_check            walls + objects from index 4 (skips the party); Z=1 free, a1=blocker/-1
@@ -115,9 +118,17 @@ $A5FA   portrait_click              portrait hit test; button bit 1 ($119) -> le
 $A68A   leader_set_portrait         portrait click writes party_leader_num $358DE (other writers: $E832 inventory exit, $11DBA leader leaves level)
 $A6CE   portrait_inventory_open     open the inventory screen (UI mode $B, inv_shown_member) unless the member has HP 0, is dead or is away ($A6F6-$A710)
 $A792   portrait_click_copy         [data] unreferenced copy of the portrait-click code (decoded as data)
+$A7DA   panel_button_dispatch       run panel button d7 (hit test $12CFE) for the leader via panel_button_jt; wakes the leader first
 $A800   panel_button_jt             [data] 7 panel button handlers
+$A81E   panel_btn_rotate_fwd        panel button 0: highlight bit 2, cursor mode $C (auto-repeat), inv_rotate_fwd
+$A848   panel_btn_rotate_back       panel button 1: highlight bit 1, cursor mode $C, ring back ($13DC4)
+$A872   panel_btn_walk              panel button 2: highlight bit 6, mode 9 -> 2 on release (walk)
+$A88E   panel_btn_attack            panel button 3: highlight bit 3, mode 6; held > 30 calls with a torch in hand: light or put it out
 $A958   torch_hold_latch            [data] byte: one torch toggle per button hold
 $A95A   torch_hold_count            [data] word: interrupt calls the attack/use button is held; fires past 30 (~0.6 s)
+$A95C   panel_btn_take              panel button 4: in mode 6 with a hand item highlight bits 3+4, mode 9 -> 5 (put/throw); else bit 4, mode 3 (take)
+$A9B4   panel_btn_formation         panel button 5: highlight bit 5, mode 9 -> 4, formation-leader bit
+$A9DA   panel_btn_head              panel button 6: in mode 6 with an edible hand item ($25 b5) consume now ($10904), mode 0; else examine (mode $A, bit 0)
 $AA28   member_clear_actions        +0x14 &= $8D0A, +0x07 &= $FC, script 0 unless asleep
 $AABA   portrait_hit_test           portrait hit test -> $A5F2
 $AAEE   ui_mouse_handler            frame-interrupt UI handler; ignores clicks during leader scripts 3/5/$B/$10
@@ -192,6 +203,7 @@ $DB10   thrown_item_cancel          free the slot holding object a1 (api_8e)
 $DB4C   ui_disable                  clear UI enable byte $DCFA and the pointer sprites
 $DB8A   ui_enable                   set UI enable byte $DCFA
 $DC0E   mouse_buttons_sample        frame irq: ui_block+$119 = button levels (bit 1 left from CIA-A PRA b6, bit 0 right from POTGOR b10) every frame
+$DCDA   pointer_image_copy          copy the pointer image (ui_block +$10E: 16 lines x 8 bytes) into the two attached pointer sprites $22980/$229C4
 $DCFA   ui_block                    [data] api_4e: mouse x/y (+2/+4), buttons +$119/+$11A, cursor mode +$112
 $DE0C   ui_cursor_mode              [data] word: cursor mode 0..$C ($112 off $DCFA)
 $DE76   drawlist_build              draw-list builder, skips hidden objects
@@ -317,14 +329,19 @@ $1193A  weapon_cond_scale           scale weapon min/max by (+0x1E<<8)/+0x1F, ea
 $11994  party_hp_bars               draw the four portrait HP bars (+0x20 vs ctrl+0x50)
 $11B8E  portrait_layout_toggle      Esc: switch between the two portrait layouts ($11C12)
 $11BA4  party_portrait_layout       portrait positions into ctrl +0x54/+0x56/+0x58
+$11BF2  portrait_layouts            [data] two layouts x 4 panel origins: bottom row (0/64/192/256, 140), corners
 $11C14  object_icon_entry           movem save + object_icon
 $11C18  object_icon                 module +0x04: icon at module+v, or code at module-v that returns the icon (not a use handler)
 $11C7C  party_carry_level           carried items (and carried dead members) follow a level change
 $11D48  party_level_arrive          api_96: set +0x1B / away mask $3557C; new leader; all away -> switch level
 $11DBA  leader_set_left_level       writes leader number when the leader leaves the level
 $11DD8  leader_by_away_mask         [data] 16 bytes: first member not away for each away mask ($FF = none)
+$11E00  panel_leader_compose        if panel_highlight changed: rebuild the leader figure $34B5C from $22090, lit parts from $21AF0 through the masks $25A4C..
+$11FE8  panel_redraw                per main-loop pass (enabled by $35956): unavailable mask, leader figure, the 4 panels, overlays, HP bars
+$12106  panel_member_overlay        one member's panel overlays: name strip, light icon, hand icon, damage taken/dealt
 $12274  portrait_dmg_display        show damage taken ctrl+0x44 on the portrait, move to ctrl+0x48, clear ctrl+0x44
 $12308  portrait_damage_latch       ctrl+$48 = ctrl+$44 (damage taken, shown), clear +$44
+$123DC  panel_draw_m0               member 0's 48x60 panel image (skull / leader figure / figure / face / away), colour 15 -> 11; $12506/$12640/$1276C members 1-3 (-> 12/13/14)
 $12898  scroll_step_count           [data] word: view scroll counter 6..0
 $12980  view_scroll                 view scroll routine; runs steps 5..1 in its own loop ($129EE-$12A3E) without game ticks
 $129AC  scroll_light_recompute      inside the scroll routine: jsr light_reset / light_sources at every scroll start (the only light recompute for emitters that don't set light_dirty)
@@ -333,6 +350,7 @@ $12B3A  scroll_pace_flag            [data] interrupt-side scroll pacing (with $1
 $12C80  scroll_step_flag            [data] set by the frame interrupt to release the next scroll step
 $12CB2  ui_hit_zone                 find zone d7 in a (x,y) list at a0 with size d5 x d6, -1 none
 $12CDC  panel_zone_table            [data] runtime portrait/panel zone table; rewritten by Esc (bottom row <-> corners)
+$12CFE  panel_button_zones          [data] 7 panel button zones x,y,w,h inside a 48x60 panel (buttons 0-6), -1 ends
 $12D38  inv_slot_positions          [data] screen x,y per inventory slot (0 hand, 1-15 pack, then portrait hands/shields)
 $12D98  inv_content_zones           [data] 6 chest/book content zones 24-29; bit 7 of the first x word ends the zone table early (set at $E748 unless a chest/book is in hand)
 $12DB2  inv_formation_grid1_zones   [data] 16 x (x,y) 11x11 cells of formation grid 1
@@ -497,6 +515,7 @@ $180EA  light_update                if light_dirty: light_reset + light_sources
 $182AC  settle_tick_count           [data] word: ticks run by level_settle_ticks, cleared at $182BA, incremented at $182C4 (50 frames' worth: 30 on retail level 2, ~262 on a 10-object test level)
 $182AE  level_settle_ticks          run game ticks without drawing, with sfx_mute set, until 50 frames have passed
 $182DE  settle_tick                 one silent settling tick
+$18498  palette_set                 copy a 16-colour ST palette (doubled) into the copper's playfield colours $178C4 and the pointer sprites' colours $17904
 $184D4  wait_frame                  wait for the next frame interrupt
 $18554  frame_flip                  wait >= 3 frames since the last flip, swap buffers
 $1862E  rng_lfsr                    api_e2: x = x<<1, eor $1D872B41 if no carry
@@ -505,6 +524,16 @@ $18906  tplayer_module              [data] built-in type-0 module (box 0x40, cla
 $18C98  tplayer_script_tab          [data] tplayer anim script offsets (module +0x02 = $392); cast scripts $0C $18DCA, $0D $18DE5 (4-way jump), $0E $18E3D, $0F $18E4F
 $21A70  cut_sprite_west             16x8 diagonal base line for a cut west wall
 $21AB0  cut_sprite_north            16x8 diagonal base line for a cut north wall (inverted mask)
+$21AF0  panel_figure_lit            [data] 48x60 ST-interleaved: the panel figure fully lit (source of the highlighted parts)
+$22090  panel_figure                [data] 48x60 ST-interleaved: the panel figure (outline in colour 15, the member colour), arrows, ornaments, bar frame
+$22A04  pointer_sword               [data] pointer image: the sword (16 lines x 8 bytes, attached sprites)
+$22A84  pointer_hand                [data] pointer image: the gauntlet, shown while a click in the current cursor mode would act
+$24CC4  badge_taken                 [data] damage-taken badge mask: 11 rows x 4 words (48 px used), drawn in colour 11
+$24D1C  badge_dealt                 [data] damage-dealt badge mask: 14 rows x 2 words, drawn in colour 12
+$254AC  panel_skull                 [data] 48x60 ST-interleaved: dead member's panel
+$25A4C  panel_part_masks            [data] 1-bit masks (3 words a row) of the lit parts: head, take arm, walk leg, formation leg, attack arm, ring arrows
+$25D22  panel_light_icon            [data] 16x6, 4 plane words a row: the flame drawn at (32,5) while the member gives light (ctrl +$2A b0)
+$26C12  panel_away                  [data] 48x60 ST-interleaved: away emblem (member on another level)
 $271B2  name_keymap                 [data] raw key -> name character (0 = ignored); $27222 is an identical copy used while Shift is down
 $27222  name_keymap_shift           [data] Shift key map for name entry, byte-identical to $271B2
 $279FA  view_cell_class             [data] per-view-cell class: 0 beyond map, 1 edge ring, ...
@@ -539,6 +568,7 @@ $33F46  move_ref_pos                [data] mover position before the step ($FE8(
 $34B4C  map_flags                   [data] map plane: walls/light flags, 64 wide
 $34B50  map_slots                   [data] floor slot plane
 $34B54  map_walltex                 [data] wall texture per edge
+$34B5C  panel_leader_figure         [data] runtime 48x60 leader figure with the selected parts lit
 $35296  save_area                   [data] start of the saved block ($ED8A bytes, saved.dat)
 $3529A  formation_presets           [data] 5 x 32 bytes: grid 1 + grid 2 per preset (saved)
 $3533A  formation_preset_marks      [data] UI text with the 5 preset button colours
@@ -562,7 +592,9 @@ $358DD  party_dead_mask             [data] byte: bit n = member n dead (set at b
 $358DE  party_leader_num            [data] word: leader's member number
 $358E0  party_leader                [data] pointer to the controlled member
 $358E4  panel_highlight             [data] byte: panel button highlight bits
+$358E5  panel_highlight_shown       [data] byte: panel_highlight value the leader figure was last built for
 $358E6  thrown_slots                [data] 8 x 14 bytes: timer, vx, vy, object, thrower
+$35956  panel_redraw_enable         [data] byte: panel redraw on ($4380 level entry, after a scroll); off during a view scroll
 $35958  party_faces                 member portrait data (byte 4 of face 0 is read as thrown-item slot 7's avoid bits)
 $3595C  throw_slot7_avoid           slot 7 +$14 read past throw_slots: byte 4 of party_faces (member 0 portrait)
 $38BE0  creation_reroll             '?' box: re-roll all four sliders with a new total 125-175 (relocated, image address)

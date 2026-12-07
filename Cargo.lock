@@ -1077,6 +1077,7 @@ dependencies = [
  "ll-input",
  "ll-render",
  "ll-sim",
+ "serde",
  "serde_json",
 ]
 

@@ -1,7 +1,8 @@
-//! The game's panels over the view: the character panel (top left), the inventory panel
-//! (under it, toggled), the WIZARD panel (top right), the item on the cursor and the message
-//! plaque. Our own panels in the plaque style (`ll_render::ui`), not retail's screen art,
-//! laid out after retail's: the member panel's hand and shield boxes beside the stats, the
+//! The game's panels over the view: the character panel (top left, or right of the player
+//! panel's corner when the bake has one: `player_panel.rs`), the inventory panel (under it,
+//! toggled), the WIZARD panel (top right), the item on the cursor and the message plaque.
+//! Our own panels in the plaque style (`ll_render::ui`), not retail's screen art, laid out
+//! after retail's: the member panel's hand and shield boxes beside the stats, the
 //! inventory screen's ring of slots, worn shield, container boxes and sheet (party.md,
 //! Inventory; interaction.md, Containers). Items show as retail's 16×16 inventory icons
 //! (`ll_sim::icon`), or as their world sprite when their type has none.
@@ -54,6 +55,8 @@ pub struct View<'a> {
     /// A message (sign, inspection) in the middle of the view.
     pub message: Option<&'a [String]>,
     pub cursor: Option<(f32, f32)>,
+    /// The window x of the character and inventory panels' left edge.
+    pub left: i32,
 }
 
 type Rect = (i32, i32, i32, i32);
@@ -114,6 +117,7 @@ impl Hud {
         let hovered = v.cursor.and_then(|c| self.zone_at(c, size, zoom));
         let m = v.member.filter(|&m| m < world.party.len());
         self.shown = m.filter(|_| v.inventory);
+        self.sheet.anchor = Anchor::At(v.left, 8);
         if let Some(m) = m {
             let (c, z) = self.compose_sheet(world, m, v.held);
             self.sheet.set_canvas(gpu, Some(&c));
@@ -128,7 +132,7 @@ impl Hud {
                 self.inv.set_canvas(gpu, Some(&c));
                 self.inv_zones = z;
                 let below = self.sheet.rect(w, h, zoom).map_or(8.0, |r| r.1 + r.3 + 6.0);
-                self.inv.anchor = Anchor::At(8, below as i32);
+                self.inv.anchor = Anchor::At(v.left, below as i32);
             }
             None => {
                 self.inv.set_canvas(gpu, None);

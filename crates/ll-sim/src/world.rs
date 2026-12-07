@@ -682,6 +682,10 @@ impl World {
     /// the object loop, the use queue, the gates, then the members' pending damage.
     pub fn step(&mut self) {
         self.tick += 1;
+        for mb in &mut self.party {
+            mb.recent_taken = [0, mb.recent_taken[0]];
+            mb.recent_dealt = [0, mb.recent_dealt[0]];
+        }
         let carried: Vec<_> = self
             .members_here()
             .filter(|m| m.body.lit && !m.body.hidden)

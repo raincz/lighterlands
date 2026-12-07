@@ -5,6 +5,7 @@
 use ll_render::glam::Vec2;
 use ll_render::winit::keyboard::KeyCode;
 use ll_render::{Camera, DEFAULT_YAW, PITCH, S};
+use ll_sim::panel::Mode;
 use ll_sim::{CELL, World};
 use std::collections::HashSet;
 
@@ -121,7 +122,8 @@ pub enum Intent {
     Operate(usize),
     /// Use the hand item on the lock, slot, fountain or altar (`World::order_use`).
     Use(usize),
-    /// Drink at the fountain (`World::order_examine`).
+    /// Drink at the fountain, or (in the examine cursor) eat or drink the food or flask on
+    /// the floor (`World::order_examine`).
     Drink(usize),
 }
 
@@ -169,6 +171,56 @@ pub fn pick_intent(
         intent(world, m, i, holding).is_some()
     })?;
     intent(world, m, i, holding)
+}
+
+/// The intent of member `m`'s click on object `i` while a panel button forces cursor mode
+/// `mode` (party.md, Commands and the leader; interaction.md, From click to action: the
+/// pickers by mode). `holding`, the item on the cursor, is judged in the hand's place, as
+/// in `intent`. Unlike the normal cursor, a forced mode offers what retail's picker accepts,
+/// whether or not it would do anything (a use on an altar with a sword in perfect condition):
+/// forcing is the player's say.
+/// - take (3): an item is taken, a lever or brick pulled;
+/// - attack/use (6): a creature is attacked; an altar, or a lock, slot or fountain that
+///   takes the hand item (neither weapon nor spell item), gets it used;
+/// - examine (`$A`): a sign is read; a fountain, or food or a flask on the floor, examined;
+/// - walk, formation, put/throw: no object; the click is a floor point.
+pub fn mode_intent(
+    world: &World,
+    m: usize,
+    i: usize,
+    mode: Mode,
+    holding: Option<usize>,
+) -> Option<Intent> {
+    let o = world.level.objects.get(i)?;
+    if o.gone || o.hidden || o.carried {
+        return None;
+    }
+    let hand = holding.or_else(|| world.slot(m, ll_sim::items::HAND));
+    match mode {
+        Mode::Take if world.can_take(i) => Some(Intent::Take(i)),
+        Mode::Take if world.can_operate(i) => Some(Intent::Operate(i)),
+        Mode::AttackUse if o.attackable() => Some(Intent::Attack(i)),
+        Mode::AttackUse if world.use_accepts(i, hand) => Some(Intent::Use(i)),
+        Mode::Examine if world.message(i).is_some() => Some(Intent::Read(i)),
+        Mode::Examine if world.can_examine(i) => Some(Intent::Drink(i)),
+        _ => None,
+    }
+}
+
+/// The object under window pixel `cursor` that member `m` has an intent for in cursor mode
+/// `mode` (see `mode_intent`), and that intent.
+pub fn pick_mode_intent(
+    world: &World,
+    cam: &Camera,
+    (size, cursor): ((u32, u32), (f32, f32)),
+    m: usize,
+    mode: Mode,
+    holding: Option<usize>,
+) -> Option<Intent> {
+    let i = pick_where(world, cam, size, cursor, |i, _| {
+        mode_intent(world, m, i, mode, holding).is_some()
+    })?;
+    mode_intent(world, m, i, mode, holding)
 }
 
 impl Intent {

@@ -15,6 +15,7 @@ Reverse-engineering notes for Shadowlands (Teque London / Domark, 1992) and its 
 - [combat.md](combat.md): party combat (attack, to-hit, damage, weapons, bow, armour), damage and the FORCE pool, metabolism, death, bones, resurrection, experience and levels
 - [magic.md](magic.md): casting from scrolls and books, all 15 spells, the area effect, spell-effect objects, the altar
 - [party.md](party.md): the game tick and timing, light (levels, torches, day and night), the party records and template characters, food and sleep, inventory, commands, level changes, saving, winning
+- [ui.md](ui.md): the main screen's per-member panels: pieces, states, overlays, the body-part buttons and their zones, the pointer, the two layouts
 - [interaction.md](interaction.md): cursor pickers, using items on objects, locks, slots, light sensors, plates, doors, teleporters, altars, fountains, and the puzzles built from them
 - [movement.md](movement.md): movement and collision of monsters, party, projectiles and thrown items; walls, object scans, pits and teleporters
 - [symbols/shadowlands-amiga-skr.sym](symbols/shadowlands-amiga-skr.sym): shared address → name map for the Amiga SKR main program (`tools/amiga_listing.py` builds a labelled listing from it)
@@ -41,8 +42,9 @@ Reverse-engineering notes for Shadowlands (Teque London / Domark, 1992) and its 
 | `palettes.dat` | done: level table selects the palette; 3 engine light-remap tables baked as variants |
 | title, `CHARGEN.PAK`, `INVENT3.PAK` (full screens) | decoded, not yet baked |
 | `end.dat` (ending) | XOR-delta animation decoded (`tools/endanim.py`), not yet baked |
-| `faces.dat`/`PFACES.CRU` | 4 party portraits, 48×60 ST-interleaved; palette open |
-| `PORTS.DAT`, `FACES.CRU` (DOS only) | Amiga main-program UI art and tables split out by the DOS port; located, not catalogued |
+| `faces.dat`/`PFACES.CRU` | 4 party portraits, 48×60 ST-interleaved; baked (Amiga/ST `faces.dat`) as the panel's faces, in the level palettes |
+| `PORTS.DAT`, `FACES.CRU` (DOS only) | Amiga main-program UI art and tables split out by the DOS port; not traced (the panel is baked from the Amiga program) |
+| main-screen panel art (Amiga main) | done: figure, lit parts, skull, away emblem, badges, flame, small font, pointers ([ui.md](ui.md)); baked as `ui/panel.json` + `ui/panel/` |
 | `names.dat` | memory slack, nothing to import |
 | `*.obj` / `TYPES/*.OVR` | sprite frames done (all 61 types, facings); behaviour code open |
 | Amiga title music and effects | in the main program: a ProTracker module (rendered by the built-in renderer) and 21 sampled effects; baked to FLAC (sound.md) |

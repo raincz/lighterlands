@@ -34,7 +34,7 @@ Addresses refer to the Amiga SKR main program; `tlock+$C2` means offset `$C2` in
 | 3 take/operate | `$B1A0` | carryable items (module `+0x24` bit 8); levers and bricks (`+0x36` bit 2) unless animating | 1 take, or 3 operate |
 | 6 attack/use/cast | `$B284` | creatures (and, with a spell item, party members); **altar, fountain, lock, slot** (`+0x24` bit 9) | 4 use on, or attack/cast |
 | `$A` examine | `$B396` | signs and fountains (`+0x25` bit 4); food and flasks (`+0x25` bit 5) | 7 |
-| 5 put/throw | — | — | 2 put (within one cell) or 5 throw |
+| 5 put/throw | — | — | 2 put (near: of the two distances, the larger + the smaller / 4 < `$100`, `$B4E4`–`$B506`) or 5 throw |
 
 - **Common rules:** the pickers skip hidden, carried, other-level objects and the leader.
   - A wall-mounted object needs a click on its wall face; any other object needs a floor click.

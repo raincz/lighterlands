@@ -1,0 +1,193 @@
+//! The member panel's buttons (retail `panel_button_jt` `$A800`; ui.md, Buttons; party.md,
+//! Commands and the leader): what a press does to the member, and which cursor mode it
+//! leaves on. The cursor mode is the front end's state (it decides what a world click
+//! means); it hands the mode in and gets the new one back. Holding a button (the ring's
+//! repeat, the torch) is input timing, also the front end's.
+
+use crate::World;
+use crate::behaviour::ItemKind;
+use crate::items::HAND;
+use crate::sheet::Life;
+
+/// The seven buttons, in retail's order (`$A800`; their zones on the figure come from the
+/// bake, `ui/panel.json`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum Button {
+    /// 0, the upper arrow: rotate the ring forward (the hand goes to slot 15).
+    RingForward,
+    /// 1, the lower arrow: rotate the ring back (slot 15 becomes the hand).
+    RingBack,
+    /// 2, the right leg: the walk cursor.
+    Walk,
+    /// 3, the left arm: the attack/use cursor; held with a torch in hand, light it or put
+    /// it out.
+    AttackUse,
+    /// 4, the right arm: the take cursor; in the attack/use cursor with a hand item, the
+    /// put/throw cursor.
+    Take,
+    /// 5, the left leg: the walk-in-formation cursor.
+    Formation,
+    /// 6, the head: the examine cursor; in the attack/use cursor with something edible in
+    /// the hand, eat or drink it now.
+    Head,
+}
+
+impl Button {
+    pub const ALL: [Button; 7] = [
+        Button::RingForward,
+        Button::RingBack,
+        Button::Walk,
+        Button::AttackUse,
+        Button::Take,
+        Button::Formation,
+        Button::Head,
+    ];
+
+    /// The button a bake's `action` name stands for (`ui/panel.json` → `buttons`).
+    pub fn from_action(action: &str) -> Option<Button> {
+        Some(match action {
+            "rotate_ring_forward" => Button::RingForward,
+            "rotate_ring_back" => Button::RingBack,
+            "walk" => Button::Walk,
+            "attack_use" => Button::AttackUse,
+            "take" => Button::Take,
+            "walk_formation" => Button::Formation,
+            "examine" => Button::Head,
+            _ => return None,
+        })
+    }
+
+    /// A ring button: lit only while held, repeating while held.
+    pub fn is_ring(self) -> bool {
+        matches!(self, Button::RingForward | Button::RingBack)
+    }
+}
+
+/// A cursor mode a button turns on (party.md, cursor modes `$AB9C`): what a click on the
+/// world means while it is on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum Mode {
+    /// 2: walk to the clicked point.
+    Walk,
+    /// 4: walk in formation (the leader walks; the others keep their places).
+    Formation,
+    /// 3: take the clicked item, or pull the clicked lever or brick.
+    Take,
+    /// 5: put the hand item down near the member (`order_put_or_throw`), else throw it.
+    PutThrow,
+    /// 6: attack the clicked creature, or use the hand item on an altar, fountain, lock or
+    /// slot.
+    AttackUse,
+    /// `$A`: read a sign, drink at a fountain, eat or drink food or a flask on the floor.
+    Examine,
+}
+
+impl Mode {
+    /// The button whose part lights for this mode. Put/throw lights both arms: the take
+    /// button's part and the attack button's (`$A95C`).
+    pub fn button(self) -> Button {
+        match self {
+            Mode::Walk => Button::Walk,
+            Mode::Formation => Button::Formation,
+            Mode::Take | Mode::PutThrow => Button::Take,
+            Mode::AttackUse => Button::AttackUse,
+            Mode::Examine => Button::Head,
+        }
+    }
+
+    /// The mode stays on after a click that gave an order: walk, formation, take and
+    /// attack/use do (their handlers keep the mode, interaction.md "Walk and attack repeat
+    /// while held"; take and use return to their mode on release); put/throw and examine
+    /// drop back to no mode (`$B5AA`, `$ACDA`).
+    pub fn stays(self) -> bool {
+        !matches!(self, Mode::PutThrow | Mode::Examine)
+    }
+}
+
+impl World {
+    /// Before any panel button acts (`$AA28`): member `m` wakes and its pending action is
+    /// cancelled: no walk, no waiting order, no attack (after the swing under way, as a
+    /// walk order ends one, D-C6). An action already under way (an item script counting to
+    /// its event) finishes (deviations.md D-C13).
+    pub fn panel_cancel(&mut self, m: usize) {
+        if self.party.get(m).is_none() {
+            return;
+        }
+        self.end_attack_for_walk(m);
+        let mb = &mut self.party[m];
+        mb.asleep = false;
+        mb.target = None;
+        mb.heading = None;
+        mb.order = None;
+        mb.next = None;
+    }
+
+    /// Member `m` presses panel button `b` while cursor mode `mode` is on; the mode it
+    /// leaves on. A member that is dead (or dying, reviving) gets no button (retail's mode
+    /// 7, `$A68A`); any other press wakes it and cancels its pending action first
+    /// (`panel_cancel`). Then (`$A800`):
+    /// - the ring buttons rotate the ring one step, and leave no mode (`$ACF8`: on release
+    ///   the mode returns to 0);
+    /// - walk, formation and attack/use turn their mode on;
+    /// - take turns on put/throw in the attack/use mode with a hand item, else take;
+    /// - the head eats or drinks the hand item now in the attack/use mode when it is food
+    ///   or a flask (module `+0x25` bit 5), leaving no mode; else it turns on examine.
+    pub fn panel_press(&mut self, m: usize, b: Button, mode: Option<Mode>) -> Option<Mode> {
+        if !self.party.get(m).is_some_and(|mb| mb.life == Life::Alive) {
+            return None;
+        }
+        self.panel_cancel(m);
+        let hand = self.slot_object(m, HAND).and_then(|o| o.item_kind());
+        let attack = mode == Some(Mode::AttackUse);
+        match b {
+            Button::RingForward | Button::RingBack => {
+                self.rotate_ring(m, if b == Button::RingForward { 1 } else { -1 });
+                None
+            }
+            Button::Walk => Some(Mode::Walk),
+            Button::Formation => Some(Mode::Formation),
+            Button::AttackUse => Some(Mode::AttackUse),
+            Button::Take if attack && hand.is_some() => Some(Mode::PutThrow),
+            Button::Take => Some(Mode::Take),
+            Button::Head if attack && matches!(hand, Some(ItemKind::Food | ItemKind::Flask)) => {
+                self.consume(m, HAND);
+                None
+            }
+            Button::Head => Some(Mode::Examine),
+        }
+    }
+
+    /// The put/throw cursor's click at floor point (x, y) (mode 5, `ui_mode_put_throw`
+    /// `$B470`): a point near member `m` gets the hand item put down there (command 2), a
+    /// farther one gets it thrown (command 5). Near is retail's octagonal distance
+    /// max(|dx|, |dy|) + min(|dx|, |dy|) / 4 < `$100` (`$B4E4`–`$B506`, the throw path at
+    /// `$B5B8`) **[static]**. Retail also takes the click only on a visible cell (`$B4BA`,
+    /// map_slots bit 7) and has its own rules for a put against a wall (`$B50A`–`$B52C`);
+    /// neither is reproduced here.
+    pub fn order_put_or_throw(&mut self, m: usize, x: i32, y: i32) -> bool {
+        let Some(mb) = self.party.get(m) else {
+            return false;
+        };
+        let (dx, dy) = ((x - mb.body.x).abs(), (y - mb.body.y).abs());
+        let near = dx.max(dy) + dx.min(dy) / 4 < crate::CELL;
+        if near {
+            self.order_put(m, x, y)
+        } else {
+            self.order_throw(m, x, y)
+        }
+    }
+
+    /// Member `m` gives light (ctrl `+0x2A` bit 0, `$E2C0`; the panel's flame): a lit
+    /// emitter in slots 0–15, or a light of its own (the wizard's, standing in for the
+    /// LIGHT spell).
+    pub fn gives_light(&self, m: usize) -> bool {
+        let Some(mb) = self.party.get(m) else {
+            return false;
+        };
+        mb.powers.light
+            || (0..crate::items::RING).any(|s| {
+                self.slot_object(m, s)
+                    .is_some_and(|o| o.lit && o.glow.is_some())
+            })
+    }
+}

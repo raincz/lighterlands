@@ -37,7 +37,7 @@ pub const SLOTS: usize = 17;
 pub const HAND: usize = 0;
 pub const ARMOUR_SLOT: usize = 16;
 /// The ring of slots 0–15.
-const RING: usize = 16;
+pub const RING: usize = 16;
 
 /// A thrown item's flight (retail's thrown slot, `$358E6`: timer, velocity, thrower).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -326,7 +326,7 @@ impl World {
     }
 
     /// Member `m` is here and can act: alive, not falling, not in transit.
-    fn can_act(&self, m: usize) -> bool {
+    pub(crate) fn can_act(&self, m: usize) -> bool {
         self.party.get(m).is_some_and(|mb| {
             mb.level == self.level.index
                 && mb.life == Life::Alive

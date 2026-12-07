@@ -33,8 +33,8 @@ The status of every piece of original data, in one place. Details are in the lin
 | Title | Amiga disk 1 blocks 44–106 / `TITLE.CRU` | 128 B header (ST palette @+4) + 320×200 ST-interleaved | decoded; bake TODO |
 | Character generation screen | `CHARGEN.PAK` (DOS) | 320×200 ST-interleaved | decoded; bake TODO |
 | Inventory screen | `INVENT3.PAK` (DOS) | 320×200 ST-interleaved | decoded; bake TODO |
-| Party portraits | `faces.dat` / `PFACES.CRU` | 4 × 48×60 ST-interleaved | decoded; palette 0 gives natural colours (the earlier "green tint" was a palette-offset bug in a Python helper); bake TODO |
-| UI art (icons, panels, ornaments, masks) | Amiga main (`$24A44`–`$27000`, `$33954`–`$39154`); DOS `PORTS.DAT`, `FACES.CRU` | mixed widths, drawn by many routines (`$6578` 16 px, `$6906` 32 px, others) | located, **not catalogued**. The UI will likely be redesigned; individual pieces get extracted on demand by tracing their draw calls. |
+| Party portraits | `faces.dat` / `PFACES.CRU` | 4 × 48×60 ST-interleaved | **baked** from `faces.dat` (Amiga/ST data) as the panel's faces `ui/panel/face.mM.pP.png`: in each level palette, with the member's colour, as the main screen shows them ([ui.md](ui.md)); the quick-start party's in-game faces are these. DOS `PFACES.CRU` not read |
+| UI art (icons, panels, ornaments, masks) | Amiga main (`$24A44`–`$27000`, `$33954`–`$39154`); DOS `PORTS.DAT`, `FACES.CRU` | mixed widths, drawn by many routines (`$6578` 16 px, `$6906` 32 px, others) | the main screen's panel is **baked** (`ui/panel.json`, `ui/panel/`, `ui/font_small.png`; [ui.md](ui.md), pixel-exact against the emulator): figure `$22090`, lit figure `$21AF0`, part masks `$25A4C`, skull `$254AC`, away emblem `$26C12`, flame `$25D22`, badges `$24CC4`/`$24D1C`, small font `$1F08`, pointers `$22A04`/`$22A84`. The rest (inventory and creation screens' pieces, dialogs) is located, not catalogued; DOS `PORTS.DAT` not traced. |
 | Font | Amiga main: SKR `$3018` (file 0x2018), VF 0x1FF8; DOS `MAIN.EXE` 0x11108: identical bytes | 8×8, 1 bpp, glyphs '!'..'z' (0x21–0x7A, 8 bytes each); letters are one case (0x41–0x5A and 0x61–0x7A share the glyphs); made for half-width (640-mode) pixels | **baked** (`ui/font.png`) |
 | Ending | `end.dat` | XOR-delta animation, 66 frames, header 0x80 B/frame (ST palette @+4, name, x/y/w/h @+0x36), column-major RLE (`n>0` repeat, `n<0` literal) XORed into 4 planes | decoded (`tools/endanim.py`); Rust port and bake TODO |
 | `names.dat` | — | 512 B buffer saved from memory (slack) | nothing to import |
@@ -45,8 +45,8 @@ The ending's XOR-delta format (`fe db` header, frame count and size words, frame
 DOS `TUNE.CAL/.CRL`, `FX.CAL/.CRL` (Pack-Ice), `ADLIB.OVR`, `ROLAND.OVR`; the Amiga equivalents are inside the program and data disks. **Baked:** the Amiga title module and sampled effects of both games, prerendered to FLAC (`audio/`; [sound.md](sound.md), [importer.md](importer.md)).
 
 ## Remaining importer work for assets
-1. Bake the full screens (title, chargen, inventory), portraits and the ending animation (the same decoder covers the Shadoworlds ending, logo and intro).
+1. Bake the full screens (title, chargen, inventory) and the ending animation (the portraits are done) (the same decoder covers the Shadoworlds ending, logo and intro).
 2. Extract `tplayer` from the Amiga main program, so the Amiga copy alone is a complete source.
 3. ~~Export the monster animation scripts.~~ Done (`sprites.json` → `scripts`).
-4. UI art and font: on demand, once the new UI design says what's needed.
+4. UI art and font: the main-screen panel is done (ui.md); the inventory screen's art next, when its panel is built.
 5. ~~`gamedata/` layout plus hash-checked source detection.~~ Done (`gamedata/README.md`, importer.md).

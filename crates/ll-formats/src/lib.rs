@@ -66,7 +66,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// 32 = frames past a module's direction banks read with the facing's bank added, as retail
 /// draws them, and flagged `fixed` in sprites.json.
 /// 33 = the `light_sensor` component (`tlswitch`).
-pub const BAKE_FORMAT: u32 = 33;
+/// 34 = the main screen's per-member panel (`ui/panel.json`, `ui/panel/`, `ui/font_small.png`).
+pub const BAKE_FORMAT: u32 = 34;
 
 pub(crate) fn be32(d: &[u8], off: usize) -> Result<u32> {
     d.get(off..off + 4)

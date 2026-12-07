@@ -20,6 +20,10 @@
 //!   logic/NN.json           per-level puzzle gates (inputs → target action), by object index
 //!   text.json               in-game messages by id
 //!   ui/font.png             the 8×8 UI font, glyphs '!'..'z' in a row, white on transparent
+//!   ui/panel.json           the main screen's per-member panel: sizes, zones, buttons, layouts,
+//!                           file names and colours per palette (docs/ui.md, docs/importer.md)
+//!   ui/panel/NAME[.mM].pP.png  its pieces per member tint M and level palette P
+//!   ui/font_small.png       the panel's 6-row font, 8-wide cells from ' ', white on transparent
 //!   audio/                  music and effects as FLAC, with audio.json (see audio.rs)
 //!   bake.json               what was baked, from which source
 
@@ -950,6 +954,17 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
             "warning: no UI font for this source (ui/font.png); messages show without text"
         ),
     }
+    match &pc.panel {
+        Some(panel) => {
+            // the palettes the levels use: the panel is drawn in the level's palette
+            let used: std::collections::BTreeSet<usize> =
+                levels.iter().map(|l| l.extra[0] as usize).collect();
+            bake_panel(panel, &palettes, &used, out)?;
+        }
+        None => eprintln!(
+            "note: no main-screen panel art for this source (ui/panel.json); the game keeps its stand-in panel"
+        ),
+    }
     let msgs = text::messages(&pc.text)?;
     let tj: serde_json::Map<String, serde_json::Value> = msgs
         .iter()
@@ -1181,4 +1196,145 @@ fn rail_type(m: &module::Module, black: u8) -> RailType {
         profile,
         tube_px,
     }
+}
+
+/// The main screen's per-member panel (`games::PanelPieces`, docs/ui.md): every piece per level
+/// palette (and per member tint for the full-size images and faces), the small font, and
+/// `ui/panel.json`: the game's description plus file-name templates (`{m}` member, `{p}`
+/// palette) and the named colours as RGB per palette.
+fn bake_panel(
+    pc: &games::PanelPieces,
+    palettes: &[Vec<st::Rgb>],
+    used: &std::collections::BTreeSet<usize>,
+    out: &Path,
+) -> Result<()> {
+    let dir = out.join("ui/panel");
+    fs::create_dir_all(&dir)?;
+    let (w, h) = (pc.w, pc.h);
+    let opaque = |px: &[u8], pal: &[st::Rgb]| -> Vec<u8> {
+        px.iter()
+            .flat_map(|&i| {
+                let c = pal[i as usize];
+                [c[0], c[1], c[2], 255]
+            })
+            .collect()
+    };
+    let masked = |px: &[Option<u8>], pal: &[st::Rgb]| -> Vec<u8> {
+        px.iter()
+            .flat_map(|i| match i {
+                Some(i) => {
+                    let c = pal[*i as usize];
+                    [c[0], c[1], c[2], 255]
+                }
+                None => [0, 0, 0, 0],
+            })
+            .collect()
+    };
+    let mut images = serde_json::Map::new();
+    let mut colours = serde_json::Map::new();
+    for &p in used {
+        let pal = palettes
+            .get(p)
+            .with_context(|| format!("level palette {p} out of range"))?;
+        let mut full: Vec<(&str, &[u8], Option<usize>)> = pc
+            .images
+            .iter()
+            .map(|(n, px)| (*n, px.as_slice(), None))
+            .collect();
+        for (m, face) in pc.faces.iter().enumerate() {
+            full.push(("face", face, Some(m)));
+        }
+        for (name, px, only) in full {
+            for (m, tint) in pc.tints.iter().enumerate() {
+                if only.is_some_and(|o| o != m) {
+                    continue;
+                }
+                let t: Vec<u8> = px.iter().map(|&c| tint[c as usize & 15]).collect();
+                write_png(
+                    &dir.join(format!("{name}.m{m}.p{p}.png")),
+                    w as u32,
+                    h as u32,
+                    &opaque(&t, pal),
+                )?;
+            }
+            images.insert(
+                name.into(),
+                format!("ui/panel/{name}.m{{m}}.p{{p}}.png").into(),
+            );
+        }
+        for part in &pc.parts {
+            let rows = part.px.len() / w;
+            write_png(
+                &dir.join(format!("part_{}.p{p}.png", part.name)),
+                w as u32,
+                rows as u32,
+                &masked(&part.px, pal),
+            )?;
+        }
+        for (name, sw, px) in &pc.sprites {
+            write_png(
+                &dir.join(format!("{name}.p{p}.png")),
+                *sw as u32,
+                (px.len() / sw) as u32,
+                &masked(px, pal),
+            )?;
+            images.insert((*name).into(), format!("ui/panel/{name}.p{{p}}.png").into());
+        }
+        let named: serde_json::Map<String, serde_json::Value> = pc
+            .colours
+            .iter()
+            .map(|(n, idx)| {
+                let rgb: Vec<serde_json::Value> = idx
+                    .iter()
+                    .map(|&i| serde_json::json!(pal[i as usize]))
+                    .collect();
+                ((*n).to_string(), serde_json::Value::Array(rgb))
+            })
+            .collect();
+        colours.insert(p.to_string(), named.into());
+    }
+    let parts: Vec<serde_json::Value> = pc
+        .parts
+        .iter()
+        .map(|part| {
+            serde_json::json!({
+                "name": part.name,
+                "file": format!("ui/panel/part_{}.p{{p}}.png", part.name),
+                "x": 0, "y": part.y, "w": w, "h": part.px.len() / w,
+            })
+        })
+        .collect();
+    let mut j = pc.layout.clone();
+    let o = j.as_object_mut().context("panel layout is not an object")?;
+    o.insert("size".into(), serde_json::json!([w, h]));
+    o.insert("members".into(), serde_json::json!(pc.tints.len()));
+    o.insert("palettes".into(), serde_json::json!(used));
+    o.insert("images".into(), images.into());
+    o.insert("parts".into(), parts.into());
+    o.insert("colours".into(), colours.into());
+    if let Some((first, glyphs)) = &pc.font {
+        // 8-wide cells (the glyphs use the left 6 columns at most; checked)
+        let n = glyphs.len();
+        let mut rgba = vec![0u8; n * 8 * 6 * 4];
+        for (g, rows) in glyphs.iter().enumerate() {
+            for (y, bits) in rows.iter().enumerate() {
+                for x in 0..8 {
+                    if bits & (0x8000 >> x) != 0 {
+                        let i = (y * n * 8 + g * 8 + x) * 4;
+                        rgba[i..i + 4].copy_from_slice(&[255, 255, 255, 255]);
+                    }
+                }
+            }
+        }
+        write_png(&out.join("ui/font_small.png"), (n * 8) as u32, 6, &rgba)?;
+        o.insert(
+            "font".into(),
+            serde_json::json!({
+                "file": "ui/font_small.png", "first": first, "count": n,
+                "cell": [8, 6], "advance": 6,
+            }),
+        );
+    }
+    fs::write(out.join("ui/panel.json"), serde_json::to_string_pretty(&j)?)?;
+    Ok(())
 }

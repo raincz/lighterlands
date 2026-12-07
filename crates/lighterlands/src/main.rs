@@ -3,7 +3,8 @@
 //! running world. Development controls live in the editor, `ll-editor`.
 //!
 //!   Q / E   rotate        wheel / Z / X   zoom        R   reset the view
-//!   click   read a sign   Esc             close (message, cursor item, inventory, tool) / quit
+//!   click   read a sign   Esc             close (message, cursor item, inventory, panel
+//!                                         cursor, tool) / quit
 //!   without --wizard:  WASD / arrows move the view
 //!   with --wizard (design.md, Wizard mode): one fixed character with special powers, the
 //!   view follows it
@@ -16,10 +17,27 @@
 //!       obstacle)
 //!     Shift+click     throw the item on the cursor, else the hand item, toward that point
 //!     Ctrl+click      shoot the bow in the hand at that point
-//!     the character panel (top left): name, HP (the wizard's may go below 0), FORCE, food
-//!     and water, the hand and the worn shield; click it (or press I) to open or close
-//!     the inventory: the ring of slots 0-15 (0 is the hand), the worn shield, the boxes of
-//!     a chest or book in the hand, the sheet, and EAT / LIGHT / SLEEP buttons
+//!     the player panel (bottom left; Tab switches to the corners layout): retail's figure
+//!     (ui.md); its body parts are buttons, for the wizard as for the leader:
+//!       arrows      rotate the ring of slots (held: again every 0.6 s)
+//!       right leg   walk cursor: a click walks there
+//!       left leg    walk-in-formation cursor (one member: as walk)
+//!       left arm    attack/use cursor: a creature is attacked, an altar, lock, slot or
+//!                   fountain gets the hand item, the floor is walked to (a bow shoots);
+//!                   held 0.6 s with a torch in hand: light it or put it out
+//!       right arm   take cursor: an item is taken, a lever or brick pulled; in the
+//!                   attack/use cursor with a hand item: put/throw cursor (near, the
+//!                   larger distance + the smaller / 4 under a cell: put down; farther:
+//!                   thrown; then no cursor)
+//!       head        examine cursor: read, drink at a fountain, eat or drink food on the
+//!                   floor (then no cursor); in the attack/use cursor with food or a flask
+//!                   in hand: eat or drink it now
+//!       with no part lit the normal cursor (above) acts; right click: the inventory
+//!     the character panel (top, right of the player panel): name, HP (the wizard's may go
+//!     below 0), FORCE, food and water, the hand and the worn shield; click it (or press I)
+//!     to open or close the inventory: the ring of slots 0-15 (0 is the hand), the worn
+//!     shield, the boxes of a chest or book in the hand, the sheet, and EAT / LIGHT / SLEEP
+//!     buttons
 //!     an item on the cursor: click a slot (panel or inventory) to pick its item up, another
 //!       slot to swap them, the same slot to put it back; then
 //!       click the character    eat or drink it
@@ -44,28 +62,41 @@
 //!                    dies as from a blow, playing its death and dropping what it carries
 //!
 //! usage: lighterlands [--game shadowlands|shadoworlds] [--data <BAKE_DIR>] [--level N]
-//!                     [--wizard [--at X,Y] [--tool N] [--inventory]] [--size WxH]
+//!                     [--wizard [--at X,Y] [--tool N] [--inventory] [--press B]
+//!                     [--layout L]] [--size WxH]
 //!                     [--shot out.png [--ticks N]]
 //!   --game G: play game G (sl/sw for short; default shadowlands), baked or updated first
 //!             from gamedata/G/ when needed (gamedata/README.md); --data opens a bake as it is
 //!   --level N: start on level N (a developer switch until there is a party and saving)
 //!   --wizard: play the wizard; --at X,Y puts it there (in cells; default: the free spot
 //!             nearest the level's centre); --tool N starts with tool N selected;
-//!             --inventory starts with the inventory open
+//!             --inventory starts with the inventory open; --press B presses player panel
+//!             button B (0-6, retail's order) at start (repeatable, in order); --layout L
+//!             starts in panel layout L (0 bottom row, 1 corners)
 //!   --shot: render one frame headless after N ticks and exit
 
 mod cursor;
 mod hud;
+mod player_panel;
+
+/// The simulation tests' helpers (a wizard on a synthetic level, items to give), for the
+/// front end's own tests.
+#[cfg(test)]
+#[path = "../../ll-sim/tests/common/mod.rs"]
+mod common;
 
 use anyhow::{Context, Result, bail};
 use hud::{Hud, View, Zone};
-use ll_input::{CameraControl, Intent, pick, pick_any, pick_intent, pick_where};
+use ll_input::{CameraControl, Intent, pick, pick_any, pick_intent, pick_mode_intent, pick_where};
 use ll_render::glam::Vec2;
 use ll_render::surface::WindowSurface;
 use ll_render::winit;
 use ll_render::{Camera, Renderer, ui};
 use ll_sim::items::HAND;
+use ll_sim::panel::{Button, Mode};
 use ll_sim::{CELL, Game, TICK_HZ, World};
+use player_panel::{Control, Panels, PartyLayout, Seat};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -78,6 +109,10 @@ struct Args {
     tool: Option<usize>,
     /// Start with the inventory open.
     inventory: bool,
+    /// Player panel buttons pressed at start, in order (retail's numbers, 0–6).
+    press: Vec<usize>,
+    /// The player panels' layout at start.
+    layout: usize,
     size: (u32, u32),
     shot: Option<PathBuf>,
     ticks: u64,
@@ -91,6 +126,8 @@ fn parse_args() -> Result<Args> {
         at: None,
         tool: None,
         inventory: false,
+        press: Vec::new(),
+        layout: 0,
         size: (1280, 800),
         shot: None,
         ticks: 0,
@@ -116,6 +153,12 @@ fn parse_args() -> Result<Args> {
             "--shot" => a.shot = Some(PathBuf::from(v()?)),
             "--wizard" => a.wizard = true,
             "--inventory" => a.inventory = true,
+            "--press" => {
+                let n: usize = v()?.parse()?;
+                anyhow::ensure!(n < Button::ALL.len(), "--press 0-{}", Button::ALL.len() - 1);
+                a.press.push(n);
+            }
+            "--layout" => a.layout = v()?.parse()?,
             "--tool" => {
                 let n: usize = v()?.parse()?;
                 anyhow::ensure!((1..=TOOLS.len()).contains(&n), "--tool 1-{}", TOOLS.len());
@@ -183,6 +226,14 @@ fn main() -> Result<()> {
         world.spawn_wizard(level, x, y);
     }
     if let Some(out) = &args.shot {
+        // the presses before the ticks, as a player's would come
+        let mut controls = vec![Control::default(); world.party.len()];
+        if !world.party.is_empty() {
+            for &b in &args.press {
+                controls[ME].press(&mut world, ME, Button::ALL[b], 0.0);
+                controls[ME].release();
+            }
+        }
         for _ in 0..args.ticks {
             world.step();
         }
@@ -193,7 +244,10 @@ fn main() -> Result<()> {
         let px = ll_render::capture(&gpu, args.size, |view| {
             r.render(&gpu, &world, &cam, view, w, h, 0.0)?;
             if !world.party.is_empty() {
-                let mut hud = Hud::new(&gpu, &args.data, ll_render::COLOR_FORMAT)?;
+                let fmt = ll_render::COLOR_FORMAT;
+                let mut panels =
+                    Panels::new(&gpu, &args.data, fmt, &SEATS, PartyLayout(args.layout))?;
+                let mut hud = Hud::new(&gpu, &args.data, fmt)?;
                 let lines = menu_lines(&world.party[0]);
                 let v = View {
                     member: Some(0),
@@ -202,7 +256,12 @@ fn main() -> Result<()> {
                     menu: Some((&lines, menu_style(args.tool))),
                     message: None,
                     cursor: None,
+                    left: panels.as_ref().map_or(8, |p| p.left_edge(args.size)),
                 };
+                if let Some(p) = &mut panels {
+                    p.update(&gpu, &world, &controls, ME, args.size);
+                    p.draw(&gpu, view, w, h);
+                }
                 hud.update(&gpu, &world, &v, args.size, cam.zoom);
                 hud.draw(&gpu, view, w, h, cam.zoom);
             }
@@ -238,6 +297,10 @@ fn main() -> Result<()> {
         inventory,
         held: None,
         held_item: None,
+        panel_input: vec![Control::default(); if app_wizard { 1 } else { 0 }],
+        leader: ME,
+        pointers: HashMap::new(),
+        pointer: None,
         shift: false,
         ctrl: false,
         display: event_loop.owned_display_handle(),
@@ -280,6 +343,18 @@ struct App {
     /// The object on the cursor, so `held` follows it when the inventory shifts (a put or
     /// throw rotates the ring, a take replaces the hand).
     held_item: Option<usize>,
+    /// Each member's player panel input: its cursor mode and the button held. Only the
+    /// leader's mode is ever set: retail has one cursor mode, reset when the leader changes
+    /// (`$A67E`).
+    panel_input: Vec<Control>,
+    /// The member the cursor modes and the world clicks act for (retail's `party_leader`,
+    /// set by a click on a member's panel, `$A68A`). With the wizard alone, always it.
+    leader: usize,
+    /// The retail pointers made into window cursors: by gauntlet (else sword), palette and
+    /// size.
+    pointers: HashMap<(bool, u16, u32), winit::window::CustomCursor>,
+    /// The pointer shown.
+    pointer: Option<Pointer>,
     /// Shift is held (throw; the DAMAGE tool kills).
     shift: bool,
     /// Ctrl is held (shoot).
@@ -292,6 +367,20 @@ struct WindowState {
     renderer: Renderer,
     /// The panels: character, inventory, WIZARD, cursor item, message.
     hud: Hud,
+    /// The player panels (None when the bake has no panel art: Shadoworlds).
+    panels: Option<Panels>,
+}
+
+/// The window's pointer.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Pointer {
+    /// The system's arrow (no player panel art, or no wizard).
+    Arrow,
+    /// The tools' crosshair.
+    Crosshair,
+    /// Retail's pointer: the sword, or the gauntlet (`true`) while a click would act
+    /// (ui.md, The pointer), in the level's palette, at the UI scale.
+    Retail(bool, u16, u32),
 }
 
 /// The wizard's cursor tools, in panel order (key = position + 1).
@@ -316,13 +405,39 @@ const TOOL_DAMAGE: u32 = 25;
 /// The member the player controls (the wizard; the party comes later).
 const ME: usize = 0;
 
+/// The panels shown: the wizard's, drawn as retail's member 1 (the quick-start WARRIOR the
+/// wizard's sheet is: green, the warrior's face), in the place of retail's member 0 (the
+/// left of the bottom row, the top left of the corners).
+const SEATS: [Seat; 1] = [Seat {
+    member: ME,
+    art: 1,
+    slot: 0,
+}];
+
 impl App {
     fn init(&mut self, el: &ActiveEventLoop) -> Result<()> {
         let title = format!("Lighterlands: {}", self.world.data.game.title());
         let win = WindowSurface::new(el, &self.display, &title, self.args.size)?;
         let renderer = Renderer::new(&win.gpu, &self.args.data, win.format())?;
         let hud = Hud::new(&win.gpu, &self.args.data, win.format())?;
-        self.state = Some(WindowState { win, renderer, hud });
+        let panels = if self.wizard() {
+            let layout = PartyLayout(self.args.layout);
+            Panels::new(&win.gpu, &self.args.data, win.format(), &SEATS, layout)?
+        } else {
+            None
+        };
+        if let Some(c) = self.panel_input.get_mut(ME) {
+            for &b in &self.args.press {
+                c.press(&mut self.world, ME, Button::ALL[b], 0.0);
+                c.release();
+            }
+        }
+        self.state = Some(WindowState {
+            win,
+            renderer,
+            hud,
+            panels,
+        });
         Ok(())
     }
 
@@ -342,6 +457,18 @@ impl App {
             } else if self.key_walking {
                 self.key_walking = false;
                 self.world.order_stop(ME);
+            }
+        }
+        // the panel buttons held (the ring's repeat, the torch), not while a message stops
+        // the world; a member that died loses its cursor mode (`$101C4`)
+        let now = self.start.elapsed().as_secs_f32();
+        let paused = self.shown.is_some();
+        for (m, c) in self.panel_input.iter_mut().enumerate() {
+            if !paused {
+                c.tick(&mut self.world, now);
+            }
+            if self.world.party.get(m).is_none_or(|mb| !mb.alive()) {
+                c.mode = None;
             }
         }
         // the world runs at a fixed tick, and stops while a message is up
@@ -365,6 +492,8 @@ impl App {
         if let Some(p) = drawn {
             if self.follow_level != self.world.level.index {
                 self.follow_level = self.world.level.index;
+                // level entry clears the cursor mode and its lit part (`$17FB8`)
+                self.set_mode(None);
                 self.follow.look_at(p);
                 self.cam.focus = p;
             }
@@ -414,20 +543,45 @@ impl App {
     /// Select a tool, or go back to the normal cursor when it is already selected.
     fn toggle_tool(&mut self, t: Tool) {
         self.tool = if self.tool == Some(t) { None } else { Some(t) };
-        if let Some(s) = &self.state {
-            s.win.window.set_cursor(if self.tool.is_some() {
-                winit::window::CursorIcon::Crosshair
-            } else {
-                winit::window::CursorIcon::Default
-            });
+        if self.tool.is_some() {
+            self.set_mode(None);
         }
+    }
+
+    /// The cursor mode the leader's panel buttons turned on.
+    fn mode(&self) -> Option<Mode> {
+        self.panel_input.get(self.leader).and_then(|c| c.mode)
+    }
+
+    fn set_mode(&mut self, mode: Option<Mode>) {
+        if let Some(c) = self.panel_input.get_mut(self.leader) {
+            c.mode = mode;
+        }
+    }
+
+    /// Open or close the inventory; opening clears the cursor mode and its lit part (retail
+    /// opens the inventory screen: `$A72A`, `$A730`).
+    fn set_inventory(&mut self, open: bool) {
+        self.inventory = open;
+        if open {
+            self.set_mode(None);
+        }
+    }
+
+    /// Is window pixel `p` on any panel (the stand-ins or the player panels)?
+    fn on_panel(&self, p: (f32, f32)) -> bool {
+        let Some(st) = &self.state else {
+            return false;
+        };
+        let size = st.win.size();
+        st.hud.covers(p, size, self.cam.zoom)
+            || st.panels.as_ref().is_some_and(|q| q.covers(p, size))
     }
 
     /// The window size and the cursor, when the cursor is on the world (not on a panel).
     fn world_cursor(&self) -> Option<((u32, u32), (f32, f32))> {
         let (st, c) = (self.state.as_ref()?, self.cursor?);
-        let size = st.win.size();
-        (!st.hud.covers(c, size, self.cam.zoom)).then_some((size, c))
+        (!self.on_panel(c)).then_some((st.win.size(), c))
     }
 
     /// What a click with the normal cursor would do to the object under it.
@@ -437,7 +591,10 @@ impl App {
             return None;
         }
         let holding = self.held.and_then(|s| self.world.slot(ME, s));
-        pick_intent(&self.world, &self.cam, size, c, ME, holding)
+        match self.mode() {
+            Some(m) => pick_mode_intent(&self.world, &self.cam, (size, c), ME, m, holding),
+            None => pick_intent(&self.world, &self.cam, size, c, ME, holding),
+        }
     }
 
     /// The object the cursor is on, as the current tool (or the normal cursor) sees it.
@@ -482,7 +639,12 @@ impl App {
             self.panel_click(z);
             return;
         }
-        if st.hud.covers(c, size, self.cam.zoom) {
+        let hit = st.panels.as_ref().and_then(|p| p.hit(c, size));
+        if let Some((m, b)) = hit {
+            self.player_panel_click(m, b);
+            return;
+        }
+        if self.on_panel(c) {
             return;
         }
         let ground = ll_input::ground_point(&self.cam, size, c);
@@ -535,6 +697,12 @@ impl App {
             self.world.order_shoot(ME, x, y);
             return;
         }
+        if let Some(mode) = self.mode() {
+            if self.forced_click(mode, x, y) {
+                self.panel_input[self.leader].acted();
+            }
+            return;
+        }
         match self.intent() {
             Some(Intent::Read(i)) => self.shown = self.world.message(i).map(<[String]>::to_vec),
             Some(Intent::Attack(i)) => {
@@ -561,6 +729,161 @@ impl App {
             }
             None => self.world.order_walk(ME, x, y),
         }
+    }
+
+    /// A world click at floor point (x, y) in the cursor mode a panel button forced
+    /// (party.md, Commands and the leader; interaction.md, From click to action): only that
+    /// mode's own action. Whether it gave an order.
+    fn forced_click(&mut self, mode: Mode, x: i32, y: i32) -> bool {
+        let intent = self.intent();
+        let me = self.leader;
+        let w = &mut self.world;
+        match (mode, intent) {
+            // one member: a formation walk is a walk (the leader walks, nobody follows)
+            (Mode::Walk | Mode::Formation, _) => {
+                w.order_walk(me, x, y);
+                true
+            }
+            (Mode::Take, Some(Intent::Take(i))) => w.order_take(me, i),
+            (Mode::Take, Some(Intent::Operate(i))) => w.order_operate(me, i),
+            (Mode::AttackUse, Some(Intent::Attack(i))) => w.order_attack(me, i),
+            (Mode::AttackUse, Some(Intent::Use(i))) => {
+                (self.bring_to_hand() || self.world.slot(me, HAND).is_none())
+                    && self.world.order_use(me, i)
+            }
+            // command 6 at a floor point: the bow shoots there, anything else walks there
+            // (the attack with no target, `ui_cmd_attack`; interaction.md, O12)
+            (Mode::AttackUse, _) => {
+                if !w.order_shoot(me, x, y) {
+                    w.order_walk(me, x, y);
+                }
+                true
+            }
+            (Mode::PutThrow, _) => self.bring_to_hand() && self.world.order_put_or_throw(me, x, y),
+            (Mode::Examine, Some(Intent::Read(i))) => {
+                self.shown = w.message(i).map(<[String]>::to_vec);
+                true
+            }
+            (Mode::Examine, Some(Intent::Drink(i))) => w.order_examine(me, i),
+            _ => false,
+        }
+    }
+
+    /// A left click on member `m`'s player panel, on button `b`: that member becomes the
+    /// leader (with the wizard alone, it is) and presses the button (ui.md, Buttons:
+    /// `$A68A`, `$A7DA`). A press leaves the tools.
+    fn player_panel_click(&mut self, m: usize, b: Option<Button>) {
+        if m >= self.panel_input.len() {
+            return;
+        }
+        if m != self.leader {
+            // retail has one cursor mode, reset to 0 on a leader change (`$A67E`): the old
+            // leader's goes, the new one starts with none
+            self.set_mode(None);
+            self.leader = m;
+            self.set_mode(None);
+        }
+        let (Some(b), Some(c)) = (b, self.panel_input.get_mut(m)) else {
+            return;
+        };
+        let now = self.start.elapsed().as_secs_f32();
+        c.press(&mut self.world, m, b, now);
+        self.tool = None;
+    }
+
+    /// Would a left click on the world act now (retail's gauntlet, ui.md, The pointer)? In
+    /// the walk, attack/use and examine cursors, over any floor point of the map (retail:
+    /// a visible one, and for walk not a wall, `$B03E`, `$B048`, `$ADA2`, `$AC56`; D-C11);
+    /// in put/throw, with an item to put; else over what the cursor would act on.
+    fn pointer_target(&self) -> bool {
+        let Some((size, c)) = self.world_cursor() else {
+            return false;
+        };
+        let on_map = || {
+            let g = ll_input::ground_point(&self.cam, size, c);
+            let (cx, cy) = (g.x.floor() as i32, g.y.floor() as i32);
+            self.world
+                .level
+                .tile(cx, cy)
+                .is_some_and(|t| t.floor.is_some())
+        };
+        match self.mode() {
+            Some(Mode::Walk | Mode::Formation | Mode::AttackUse | Mode::Examine) => on_map(),
+            Some(Mode::PutThrow) => {
+                self.held.is_some() || self.world.slot(self.leader, HAND).is_some()
+            }
+            _ => self.hovered().is_some(),
+        }
+    }
+
+    /// Set the window's pointer for this frame: the tools' crosshair; with player panel art
+    /// and the wizard, retail's sword or gauntlet in the level's palette, each of its
+    /// pixels 2 × the UI scale square, its hotspot the bake's (made into window cursors
+    /// once); else the system's arrow.
+    fn update_pointer(&mut self, el: &ActiveEventLoop) {
+        let target = self.pointer_target();
+        let pal = self.world.data.levels[self.world.level.index].palette;
+        let (wizard, tool) = (self.wizard(), self.tool.is_some());
+        let Some(st) = &mut self.state else { return };
+        let scale = ui::ui_scale(st.win.size().1) as u32;
+        let mut want = if tool {
+            Pointer::Crosshair
+        } else if wizard && st.panels.is_some() {
+            Pointer::Retail(target, pal, scale)
+        } else {
+            Pointer::Arrow
+        };
+        if self.pointer == Some(want) {
+            return;
+        }
+        if let Pointer::Retail(t, p, s) = want
+            && !self.pointers.contains_key(&(t, p, s))
+        {
+            let made = st
+                .panels
+                .as_mut()
+                .and_then(|q| q.art.pointer(t, p))
+                .and_then(|(img, (hx, hy))| {
+                    let f = 2 * s;
+                    let (w, h) = (img.w * f, img.h * f);
+                    let mut rgba = vec![0u8; (w * h * 4) as usize];
+                    for y in 0..h {
+                        for x in 0..w {
+                            let i = (((y / f) * img.w + x / f) * 4) as usize;
+                            let o = ((y * w + x) * 4) as usize;
+                            rgba[o..o + 4].copy_from_slice(&img.rgba[i..i + 4]);
+                        }
+                    }
+                    let hot = (hx as u32 * f, hy as u32 * f);
+                    let src = winit::window::CustomCursor::from_rgba(
+                        rgba,
+                        w as u16,
+                        h as u16,
+                        hot.0 as u16,
+                        hot.1 as u16,
+                    );
+                    src.ok().map(|src| el.create_custom_cursor(src))
+                });
+            match made {
+                Some(c) => {
+                    self.pointers.insert((t, p, s), c);
+                }
+                None => want = Pointer::Arrow,
+            }
+        }
+        match want {
+            Pointer::Arrow => st.win.window.set_cursor(winit::window::CursorIcon::Default),
+            Pointer::Crosshair => st
+                .win
+                .window
+                .set_cursor(winit::window::CursorIcon::Crosshair),
+            Pointer::Retail(t, p, s) => {
+                if let Some(c) = self.pointers.get(&(t, p, s)) {
+                    st.win.window.set_cursor(c.clone());
+                }
+            }
+        }
+        self.pointer = Some(want);
     }
 
     /// Put the item on the cursor into the hand (`cursor::bring_to_hand`).
@@ -594,7 +917,7 @@ impl App {
                 Some(s) => {
                     w.consume(ME, s);
                 }
-                None => self.inventory = !self.inventory,
+                None => self.set_inventory(!self.inventory),
             },
             Zone::Rotate(n) => {
                 w.rotate_ring(ME, n);
@@ -623,6 +946,10 @@ impl App {
             self.inventory = false;
             return true;
         }
+        if self.mode().is_some() {
+            self.set_mode(None);
+            return true;
+        }
         if let Some(t) = self.tool {
             self.toggle_tool(t);
             return true;
@@ -648,9 +975,14 @@ impl App {
                 }
             }
             KeyCode::KeyR => ll_input::reset_view(&mut self.cam),
+            KeyCode::Tab if !repeat => {
+                if let Some(p) = self.state.as_mut().and_then(|s| s.panels.as_mut()) {
+                    p.layout = p.layout.next(&p.art);
+                }
+            }
             KeyCode::Comma if wizard => self.change_step(-1),
             KeyCode::Period if wizard => self.change_step(1),
-            KeyCode::KeyI if wizard && !repeat => self.inventory = !self.inventory,
+            KeyCode::KeyI if wizard && !repeat => self.set_inventory(!self.inventory),
             KeyCode::KeyF if wizard && !repeat => self.panel_click(Zone::Eat),
             KeyCode::KeyT if wizard && !repeat => self.panel_click(Zone::Torch),
             KeyCode::BracketLeft if wizard => self.panel_click(Zone::Rotate(-1)),
@@ -707,12 +1039,29 @@ impl ApplicationHandler for App {
                 ..
             } => self.click(),
             WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } => {
+                for c in &mut self.panel_input {
+                    c.release();
+                }
+            }
+            WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: MouseButton::Right,
                 ..
             } => {
-                // right click: put the cursor item back
+                // right click: on a player panel, open or close the inventory (retail opens
+                // that member's inventory screen, clearing the lit part: `$A730`); anywhere,
+                // put the cursor item back
                 self.held = None;
+                let on_player_panel = self.state.as_ref().zip(self.cursor).is_some_and(|(s, c)| {
+                    s.panels.as_ref().is_some_and(|p| p.covers(c, s.win.size()))
+                });
+                if on_player_panel {
+                    self.set_inventory(!self.inventory);
+                }
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let d = match delta {
@@ -723,6 +1072,7 @@ impl ApplicationHandler for App {
             }
             WindowEvent::RedrawRequested => {
                 self.update();
+                self.update_pointer(el);
                 self.cam.highlight = if self.wizard() || self.tool.is_some() {
                     self.hovered()
                 } else {
@@ -742,8 +1092,14 @@ impl ApplicationHandler for App {
                     }),
                     message: self.shown.as_deref(),
                     cursor: self.cursor,
+                    left: 8,
                 };
                 let Some(s) = &mut self.state else { return };
+                let mut v = v;
+                let size = s.win.size();
+                if let Some(p) = &mut s.panels {
+                    v.left = p.left_edge(size);
+                }
                 let Some(frame) = s.win.frame() else { return };
                 let view = frame.texture.create_view(&Default::default());
                 let (w, h) = s.win.size();
@@ -752,6 +1108,16 @@ impl ApplicationHandler for App {
                         .render(&s.win.gpu, &self.world, &self.cam, &view, w, h, time)
                 {
                     eprintln!("render: {e:#}");
+                }
+                if let Some(p) = &mut s.panels {
+                    p.update(
+                        &s.win.gpu,
+                        &self.world,
+                        &self.panel_input,
+                        self.leader,
+                        (w, h),
+                    );
+                    p.draw(&s.win.gpu, &view, w, h);
                 }
                 s.hud
                     .update(&s.win.gpu, &self.world, &v, (w, h), self.cam.zoom);

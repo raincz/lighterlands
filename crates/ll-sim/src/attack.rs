@@ -399,6 +399,7 @@ impl World {
         let mb = &mut self.party[m];
         mb.hits += 1;
         mb.damage_dealt += d as u64;
+        mb.recent_dealt[0] = mb.recent_dealt[0].saturating_add(d as u32);
         mb.sheet.combat_xp = mb.sheet.combat_xp.saturating_add(per_damage * d);
         self.damage_monster(i, d as u32); // sfx $11
     }

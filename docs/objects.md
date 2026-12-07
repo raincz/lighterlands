@@ -137,7 +137,7 @@ Every carryable type (module class bit 8) has 16×16 inventory icons in its modu
 
 **Format** (the blit `sub_6578` `$6578` → `$65CC`, called with d7 = 16 rows): 16 px wide, 16 rows, each row 4 plane words (plane 0 first), 128 bytes per icon: the sprites' own pixel layout at width 16. The blitter's first pass ORs the four planes into a mask (`$65D8`–`$6648`: A, B, C at +0, +2, +4, modulo 6, minterm `$FE`, then plane 3), so colour 0 is transparent. The pixel bytes are the same in the Amiga and DOS modules.
 
-**Palette:** the inventory screen fades in `PALETTES.DAT` entry 4 (`$E7A4`: `move.l #$4AEA0, $14CC4`, the palettes loaded at `$4AE20`, + 4 × 32), whatever the level's palette; no level uses entry 4. Shadoworlds the same (`$1056A`: `$47070` = `$46FF0` + 4 × 32). The main screen's hand box draws on the game screen, in the level's palette. Confirmed in the emulator (`tools/retail_cases/ICONS.py`): the copper palette with the inventory open is entry 4.
+**Palette:** the inventory screen fades in `PALETTES.DAT` entry 4 (`$E7A4`: `move.l #$4AEA0, $14CC4`, the palettes loaded at `$4AE20`, + 4 × 32), whatever the level's palette; no level uses entry 4. Shadoworlds the same (`$1056A`: `$47070` = `$46FF0` + 4 × 32). The main screen's hand box (on the panel figure's left hand, [ui.md](ui.md)) draws on the game screen, in the level's palette (confirmed in the emulator, `tools/retail_cases/PANEL.py`). Confirmed in the emulator (`tools/retail_cases/ICONS.py`): the copper palette with the inventory open is entry 4.
 
 **The handlers** (Shadowlands Amiga; `icon k` = the k-th icon from the first `lea` target):
 | Type | Rule | Code |
