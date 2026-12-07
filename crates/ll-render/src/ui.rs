@@ -18,6 +18,10 @@ use wgpu::util::DeviceExt;
 pub struct Overlay {
     /// Where the panel goes on screen.
     pub anchor: Anchor,
+    /// Screen pixels per panel pixel; None: `ui_scale` of the window's height. A panel that
+    /// doesn't fit the window at its scale is drawn at the largest whole scale that fits
+    /// (at least 1, or the given scale if below 1).
+    pub scale: Option<f32>,
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     rect: wgpu::Buffer,
@@ -45,10 +49,17 @@ pub enum Style {
     #[allow(dead_code)]
     Scroll,
     /// A menu on a plaque: lines left-aligned, the selected one inverted (dark band, light
-    /// text), a thin rule under line `rule_after` (to set a header apart from the entries).
+    /// text), a thin rule under each line whose bit is set in `rules` (to set a header apart
+    /// from the entries), the lines whose bit is set in `dim` greyed (drawn in the bevel's
+    /// dark colour: inert entries, notes; a greyed line selected is drawn in the face colour on
+    /// the dark band). Lines past 63 take no rule or dimming. With `title`, the first line is
+    /// a heading: drawn on a slightly darker band (`PLAQUE_TITLE`) so it doesn't read as an
+    /// entry.
     Menu {
         selected: Option<usize>,
-        rule_after: Option<usize>,
+        rules: u64,
+        dim: u64,
+        title: bool,
     },
 }
 
@@ -77,6 +88,8 @@ const LINE: i32 = 20;
 pub const PLAQUE: [u8; 3] = [214, 112, 34];
 pub const PLAQUE_LIGHT: [u8; 3] = [250, 176, 96];
 pub const PLAQUE_DARK: [u8; 3] = [130, 58, 14];
+/// A menu heading's band: a shade darker than the face.
+pub const PLAQUE_TITLE: [u8; 3] = [192, 98, 28];
 pub const PLAQUE_INK: [u8; 3] = [32, 16, 8];
 
 const PARCHMENT: [u8; 3] = [226, 206, 158];
@@ -433,8 +446,11 @@ fn compose_menu(
     font: Option<&Image>,
     lines: &[String],
     selected: Option<usize>,
-    rule_after: Option<usize>,
+    rules: u64,
+    dim: u64,
+    title: bool,
 ) -> (u32, u32, Vec<u8>) {
+    let bit = |mask: u64, r: usize| r < 64 && mask & (1 << r) != 0;
     let cols = lines
         .iter()
         .map(|l| l.chars().count())
@@ -455,6 +471,14 @@ fn compose_menu(
     for (r, line) in padded.iter().enumerate() {
         let y0 = BY + MY + r as i32 * LINE;
         let sel = selected == Some(r);
+        if title && r == 0 {
+            // from the top bevel down to the rule under the heading
+            for y in BY..y0 + 17 {
+                for x in BX..w - BX {
+                    put(x, y, PLAQUE_TITLE);
+                }
+            }
+        }
         if sel {
             for y in y0 - 3..y0 + LINE - 3 {
                 for x in BX..w - BX {
@@ -462,13 +486,23 @@ fn compose_menu(
                 }
             }
         }
-        if rule_after == Some(r) {
+        if bit(rules, r) {
             for x in BX + 2..w - BX - 2 {
                 put(x, y0 + 17, PLAQUE_DARK);
             }
         }
         if let Some(f) = font {
-            let ink = if sel { PLAQUE_LIGHT } else { PLAQUE_INK };
+            // a greyed line selected (an inert setting) keeps looking greyed: the face
+            // colour on the dark band, not the light
+            let ink = if sel && bit(dim, r) {
+                PLAQUE
+            } else if sel {
+                PLAQUE_LIGHT
+            } else if bit(dim, r) {
+                PLAQUE_DARK
+            } else {
+                PLAQUE_INK
+            };
             draw_text(
                 f,
                 std::slice::from_ref(line),
@@ -551,6 +585,7 @@ impl Overlay {
         }
         Ok(Overlay {
             anchor: Anchor::Center,
+            scale: None,
             pipeline,
             layout,
             rect,
@@ -577,8 +612,10 @@ impl Overlay {
             Style::Scroll => compose_scroll(self.font.as_ref(), lines),
             Style::Menu {
                 selected,
-                rule_after,
-            } => compose_menu(self.font.as_ref(), lines, selected, rule_after),
+                rules,
+                dim,
+                title,
+            } => compose_menu(self.font.as_ref(), lines, selected, rules, dim, title),
         };
         self.upload(gpu, w, h, &px, lines.to_vec(), Some(style));
     }
@@ -656,9 +693,11 @@ impl Overlay {
         });
     }
 
-    /// Draw over the finished frame, at its anchor. One panel pixel is `ui_scale` screen
-    /// pixels, whatever the camera zoom (`zoom` is ignored), a whole number so the font stays
-    /// crisp, shrunk only if the window can't fit the panel.
+    /// Draw over the finished frame, at its anchor. One panel pixel is `scale` (else
+    /// `ui_scale`) screen pixels, whatever the camera zoom (`zoom` is ignored): a whole number
+    /// for text panels so the font stays crisp (a canvas of 2×2 retail pixels may take a half
+    /// step: each retail pixel stays a whole number of screen pixels), shrunk only if the
+    /// window can't fit the panel.
     pub fn draw(&self, gpu: &Gpu, target: &wgpu::TextureView, w: u32, h: u32, zoom: f32) {
         let (Some(Panel { group, .. }), Some((x, y, s))) = (&self.panel, self.layout(w, h, zoom))
         else {
@@ -697,7 +736,8 @@ impl Overlay {
     fn layout(&self, w: u32, h: u32, _zoom: f32) -> Option<(f32, f32, f32)> {
         let (pw, ph) = self.panel.as_ref()?.size;
         let fit = (w as f32 / pw as f32).min(h as f32 / ph as f32).floor();
-        let s = ui_scale(h).min(fit).max(1.0);
+        let base = self.scale.unwrap_or_else(|| ui_scale(h));
+        let s = base.min(fit).max(base.min(1.0));
         let (dw, dh) = (pw as f32 * s, ph as f32 * s);
         let (x, y) = match self.anchor {
             Anchor::Center => (

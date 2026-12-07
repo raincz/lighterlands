@@ -9,20 +9,23 @@
 //! - `Shown` is what one member's panel shows, read from the world (`Shown::of`).
 //! - `PlayerPanel` composes one member's panel from `Art` and a `Shown`, and says which
 //!   button a window pixel is on. It knows nothing of where it stands.
-//! - `PartyLayout` places panel slots on the window: retail's two layouts (Esc on retail,
-//!   Tab here, D-C12), each origin anchored to the window edge it is nearest to.
+//! - `PartyLayout` places panel slots on the window: retail's two layouts (Esc on retail;
+//!   here Tab or the menu's portrait layout, D-C12), each origin anchored to the window
+//!   edge it is nearest to.
 //! - `Control` is one member's input state: the cursor mode its buttons turned on, and the
 //!   hold of a button (the ring's repeat, the torch).
 //! - `Panels` holds them for the members shown: now the wizard alone; the party's four are
 //!   four entries.
 //!
 //! Panel pixels are the retail screen's, drawn 2×2 into a `Canvas` (an original pixel, as
-//! the world draws at zoom 2), at the fixed UI scale (`ui::ui_scale`), whatever the zoom.
+//! the world draws at zoom 2), shown at the player panel scale (`Panels::scale`: screen
+//! pixels per retail pixel, the settings' Auto or a choice, `settings.rs`), whatever the
+//! zoom.
 
 use anyhow::Result;
 use ll_render::Gpu;
 use ll_render::assets::{Image, load_png};
-use ll_render::ui::{self, Anchor, Canvas, Overlay, Sprites};
+use ll_render::ui::{Anchor, Canvas, Overlay, Sprites};
 use ll_sim::World;
 use ll_sim::behaviour::ItemKind;
 use ll_sim::items::HAND;
@@ -268,6 +271,26 @@ impl Art {
     pub fn layouts(&self) -> usize {
         self.spec.layouts.len()
     }
+
+    /// The panels' bounding box over all layouts, in retail pixels (left, top, right,
+    /// bottom).
+    fn bounds(&self) -> Option<(i32, i32, i32, i32)> {
+        let (pw, ph) = self.size();
+        let all = self.spec.layouts.iter().flat_map(|l| l.origins.iter());
+        let x0 = all.clone().map(|o| o[0]).min()?;
+        let y0 = all.clone().map(|o| o[1]).min()?;
+        let x1 = all.clone().map(|o| o[0] + pw).max()?;
+        let y1 = all.map(|o| o[1] + ph).max()?;
+        Some((x0, y0, x1, y1))
+    }
+
+    /// The bounding box's width and height in retail pixels (the Auto scale keeps it inside
+    /// the window: `settings::auto_panel_scale`).
+    pub fn span(&self) -> (u32, u32) {
+        self.bounds().map_or((0, 0), |(x0, y0, x1, y1)| {
+            ((x1 - x0) as u32, (y1 - y0) as u32)
+        })
+    }
 }
 
 // ----------------------------------------------------------------------------------------
@@ -373,7 +396,9 @@ impl PlayerPanel {
         })
     }
 
-    /// Show `s` with its top-left at window pixel `at`.
+    /// Show `s` with its top-left at window pixel `at`, `scale` screen pixels per retail
+    /// pixel.
+    #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
         gpu: &Gpu,
@@ -382,8 +407,11 @@ impl PlayerPanel {
         world: &World,
         s: &Shown,
         at: (i32, i32),
+        scale: u32,
     ) {
         self.overlay.anchor = Anchor::At(at.0, at.1);
+        // the canvas has 2×2 pixels per retail pixel
+        self.overlay.scale = Some(scale as f32 / 2.0);
         let p = art.palette(world.data.levels[world.level.index].palette);
         if self.shown.as_ref() == Some(s) && self.palette == p {
             return;
@@ -577,35 +605,23 @@ fn hand_icon(c: &mut Canvas, sprites: &mut Sprites, world: &World, i: usize, r: 
 pub struct PartyLayout(pub usize);
 
 impl PartyLayout {
-    /// The next layout (retail's Esc toggles between the two).
-    pub fn next(self, art: &Art) -> PartyLayout {
-        PartyLayout((self.0 + 1) % art.layouts().max(1))
-    }
-
     /// The top-left window pixel of panel slot `slot`, for a window of `size`. The retail
     /// screen is wider than the panels use; each origin keeps its distance to the edge of
     /// the panels' bounding box (over all layouts) it is nearer to, horizontally and
-    /// vertically, in panel pixels at the UI scale, plus `MARGIN`: so the bottom row keeps
-    /// members 0 and 1 at the left, 2 and 3 at the right, all on the bottom edge, and the
-    /// corners layout fills the window's corners (deviations.md D-V11).
-    pub fn origin(self, art: &Art, slot: usize, (w, h): (u32, u32)) -> Option<(i32, i32)> {
-        let all: Vec<[i32; 2]> = art
-            .spec
-            .layouts
-            .iter()
-            .flat_map(|l| l.origins.iter().copied())
-            .collect();
+    /// vertically, in retail pixels at `scale` screen pixels each, plus `MARGIN`: so the
+    /// bottom row keeps members 0 and 1 at the left, 2 and 3 at the right, all on the bottom
+    /// edge, and the corners layout fills the window's corners (deviations.md D-V11).
+    pub fn origin(
+        self,
+        art: &Art,
+        slot: usize,
+        (w, h): (u32, u32),
+        scale: u32,
+    ) -> Option<(i32, i32)> {
         let [ox, oy] = *art.spec.layouts.get(self.0)?.origins.get(slot)?;
         let (pw, ph) = art.size();
-        let (x0, y0) = (
-            all.iter().map(|o| o[0]).min()?,
-            all.iter().map(|o| o[1]).min()?,
-        );
-        let (x1, y1) = (
-            all.iter().map(|o| o[0] + pw).max()?,
-            all.iter().map(|o| o[1] + ph).max()?,
-        );
-        let s = 2 * scale(h);
+        let (x0, y0, x1, y1) = art.bounds()?;
+        let s = scale as i32;
         let x = if 2 * ox + pw < x0 + x1 {
             MARGIN + (ox - x0) * s
         } else {
@@ -618,11 +634,6 @@ impl PartyLayout {
         };
         Some((x, y))
     }
-}
-
-/// The UI scale as a whole number (`ui::ui_scale`).
-fn scale(window_h: u32) -> i32 {
-    ui::ui_scale(window_h) as i32
 }
 
 // ----------------------------------------------------------------------------------------
@@ -712,10 +723,12 @@ pub struct Seat {
     pub slot: usize,
 }
 
-/// The player panels: the art, the layout and one panel per seat.
+/// The player panels: the art, the layout, the scale and one panel per seat.
 pub struct Panels {
     pub art: Art,
     pub layout: PartyLayout,
+    /// Screen pixels per retail pixel (the settings' player panel scale, `settings.rs`).
+    pub scale: u32,
     sprites: Sprites,
     panels: Vec<(Seat, PlayerPanel)>,
 }
@@ -741,6 +754,7 @@ impl Panels {
         Ok(Some(Panels {
             art,
             layout,
+            scale: 2,
             sprites: Sprites::new(dir),
             panels,
         }))
@@ -757,7 +771,7 @@ impl Panels {
         size: (u32, u32),
     ) {
         for (seat, panel) in &mut self.panels {
-            let at = self.layout.origin(&self.art, seat.slot, size);
+            let at = self.layout.origin(&self.art, seat.slot, size, self.scale);
             let (Some(at), Some(c)) = (at, controls.get(seat.member)) else {
                 panel.hide(gpu);
                 continue;
@@ -767,7 +781,8 @@ impl Panels {
                 continue;
             }
             let s = Shown::of(world, seat.member, seat.art, seat.member == leader, c);
-            panel.update(gpu, &mut self.art, &mut self.sprites, world, &s, at);
+            let sc = self.scale;
+            panel.update(gpu, &mut self.art, &mut self.sprites, world, &s, at, sc);
         }
     }
 
@@ -792,9 +807,9 @@ impl Panels {
 
     /// The window x left of which the panels may stand in the top-left corner (in any
     /// layout): other panels start right of it.
-    pub fn left_edge(&self, (_, h): (u32, u32)) -> i32 {
+    pub fn left_edge(&self) -> i32 {
         let (pw, _) = self.art.size();
-        MARGIN + 2 * pw * scale(h) + MARGIN
+        MARGIN + pw * self.scale as i32 + MARGIN
     }
 }
 
@@ -810,11 +825,12 @@ mod tests {
 
     /// ui.md, Layouts: the bottom row keeps members 0 and 1 at the left, 2 and 3 at the
     /// right, on the bottom edge; the corners layout puts them in the corners; distances in
-    /// retail pixels at 2 × the UI scale (D-V11).
+    /// retail pixels at the player panel scale (D-V11).
     #[test]
     fn layouts_on_the_window() {
         let Some(a) = art() else { return };
-        let o = |l, s, size| PartyLayout(l).origin(&a, s, size).unwrap();
+        assert_eq!(a.span(), (304, 184));
+        let o = |l, s, size| PartyLayout(l).origin(&a, s, size, 2).unwrap();
         let size = (1280, 800);
         assert_eq!(o(0, 0, size), (8, 672));
         assert_eq!(o(0, 1, size), (8 + 128, 672));
@@ -824,9 +840,13 @@ mod tests {
         assert_eq!(o(1, 1, size), (1176, 8));
         assert_eq!(o(1, 2, size), (8, 672));
         assert_eq!(o(1, 3, size), (1176, 672));
-        // UI scale 2 at 1440 rows: twice the distances and the panel
-        assert_eq!(o(0, 1, (2560, 1440)), (8 + 256, 1440 - 8 - 240));
-        assert_eq!(PartyLayout(1).next(&a), PartyLayout(0));
+        // scale 4: twice the distances and the panel
+        let o4 = PartyLayout(0).origin(&a, 1, (2560, 1440), 4);
+        assert_eq!(o4, Some((8 + 256, 1440 - 8 - 240)));
+        // scale 3 (Auto at 1920×1080): 144×180 panels
+        let o3 = PartyLayout(0).origin(&a, 3, (1920, 1080), 3);
+        assert_eq!(o3, Some((1920 - 8 - 144, 1080 - 8 - 180)));
+        assert_eq!(a.layouts(), 2);
     }
 
     /// ui.md, Buttons: the zones on the figure (first match wins) and the parts each mode

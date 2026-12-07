@@ -111,6 +111,20 @@ impl Hud {
         })
     }
 
+    /// Draw every panel at `scale` screen pixels per panel pixel (the plaque scale,
+    /// `settings::Scales`).
+    pub fn set_scale(&mut self, scale: u32) {
+        for o in [
+            &mut self.sheet,
+            &mut self.inv,
+            &mut self.menu,
+            &mut self.held,
+            &mut self.message,
+        ] {
+            o.scale = Some(scale as f32);
+        }
+    }
+
     /// Compose the panels for this frame (a panel is uploaded only when it changed).
     pub fn update(&mut self, gpu: &Gpu, world: &World, v: &View, size: (u32, u32), zoom: f32) {
         let (w, h) = size;

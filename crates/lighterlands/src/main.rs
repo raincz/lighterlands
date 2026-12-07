@@ -4,7 +4,14 @@
 //!
 //!   Q / E   rotate        wheel / Z / X   zoom        R   reset the view
 //!   click   read a sign   Esc             close (message, cursor item, inventory, panel
-//!                                         cursor, tool) / quit
+//!                                         cursor, tool), one per press
+//!   P       pause: the game menu (P again resumes)
+//!   Alt+Enter  fullscreen / window, anywhere (the menu's window mode, saved)
+//!   the game menu (`menu.rs`; the world is paused while it is open): Resume, Save game,
+//!   Load game, Exit to main menu (those three not yet), Options (display, sound,
+//!   interface, enhancements; kept in the settings file, `settings.rs`), Quit
+//!   (asks first); hover or up / down select, click or Enter activate, left / right (or a
+//!   click on < / >) step a setting, Esc goes back a page, P resumes
 //!   without --wizard:  WASD / arrows move the view
 //!   with --wizard (design.md, Wizard mode): one fixed character with special powers, the
 //!   view follows it
@@ -17,7 +24,8 @@
 //!       obstacle)
 //!     Shift+click     throw the item on the cursor, else the hand item, toward that point
 //!     Ctrl+click      shoot the bow in the hand at that point
-//!     the player panel (bottom left; Tab switches to the corners layout): retail's figure
+//!     the player panel (bottom left; Tab switches to the corners layout, as the menu's
+//!     portrait layout does): retail's figure
 //!     (ui.md); its body parts are buttons, for the wizard as for the leader:
 //!       arrows      rotate the ring of slots (held: again every 0.6 s)
 //!       right leg   walk cursor: a click walks there
@@ -63,7 +71,7 @@
 //!
 //! usage: lighterlands [--game shadowlands|shadoworlds] [--data <BAKE_DIR>] [--level N]
 //!                     [--wizard [--at X,Y] [--tool N] [--inventory] [--press B]
-//!                     [--layout L]] [--size WxH]
+//!                     [--layout L]] [--size WxH] [--set KEY=VALUE]... [--menu PAGE]
 //!                     [--shot out.png [--ticks N]]
 //!   --game G: play game G (sl/sw for short; default shadowlands), baked or updated first
 //!             from gamedata/G/ when needed (gamedata/README.md); --data opens a bake as it is
@@ -73,11 +81,19 @@
 //!             --inventory starts with the inventory open; --press B presses player panel
 //!             button B (0-6, retail's order) at start (repeatable, in order); --layout L
 //!             starts in panel layout L (0 bottom row, 1 corners)
-//!   --shot: render one frame headless after N ticks and exit
+//!   --size WxH: a window of this size for this run (over the settings' mode and size)
+//!   --set KEY=VALUE: a setting for this run only, as the settings file writes it
+//!             (e.g. --set player_panel_scale=3, --set plaque_scale=auto)
+//!   --menu PAGE: start with the game menu open at PAGE (main, quit, options, display,
+//!             sound, interface, enhancements)
+//!   --shot: render one frame headless after N ticks and exit; it neither reads nor writes
+//!             the settings file (defaults and the flags above only)
 
 mod cursor;
 mod hud;
+mod menu;
 mod player_panel;
+mod settings;
 
 /// The simulation tests' helpers (a wizard on a synthetic level, items to give), for the
 /// front end's own tests.
@@ -95,11 +111,14 @@ use ll_render::{Camera, Renderer, ui};
 use ll_sim::items::HAND;
 use ll_sim::panel::{Button, Mode};
 use ll_sim::{CELL, Game, TICK_HZ, World};
+use menu::{Menu, MenuLayer, Outcome, Page};
 use player_panel::{Control, Panels, PartyLayout, Seat};
+use settings::{Id, Scales, Settings};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Instant;
 
+#[derive(Default)]
 struct Args {
     data: PathBuf,
     level: Option<usize>,
@@ -111,27 +130,20 @@ struct Args {
     inventory: bool,
     /// Player panel buttons pressed at start, in order (retail's numbers, 0–6).
     press: Vec<usize>,
-    /// The player panels' layout at start.
-    layout: usize,
-    size: (u32, u32),
+    /// The player panels' layout at start (else the settings').
+    layout: Option<usize>,
+    /// The window's size (else the settings').
+    size: Option<(u32, u32)>,
+    /// Settings for this run only (`--set`), as (key, value).
+    set: Vec<(String, String)>,
+    /// The game menu open at start, at this page.
+    menu: Option<Page>,
     shot: Option<PathBuf>,
     ticks: u64,
 }
 
 fn parse_args() -> Result<Args> {
-    let mut a = Args {
-        data: PathBuf::new(),
-        level: None,
-        wizard: false,
-        at: None,
-        tool: None,
-        inventory: false,
-        press: Vec::new(),
-        layout: 0,
-        size: (1280, 800),
-        shot: None,
-        ticks: 0,
-    };
+    let mut a = Args::default();
     let (mut game, mut data) = (Game::Shadowlands, None);
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
@@ -148,7 +160,19 @@ fn parse_args() -> Result<Args> {
             "--size" => {
                 let s = v()?;
                 let (w, h) = s.split_once('x').context("--size WxH")?;
-                a.size = (w.parse()?, h.parse()?);
+                a.size = Some((w.parse()?, h.parse()?));
+            }
+            "--set" => {
+                let s = v()?;
+                let (k, val) = s.split_once('=').context("--set KEY=VALUE")?;
+                Settings::default()
+                    .set_by_key(k.trim(), val.trim())
+                    .map_err(anyhow::Error::msg)?;
+                a.set.push((k.trim().to_string(), val.trim().to_string()));
+            }
+            "--menu" => {
+                let p = v()?;
+                a.menu = Some(Page::parse(&p).with_context(|| format!("unknown menu page {p:?}"))?);
             }
             "--shot" => a.shot = Some(PathBuf::from(v()?)),
             "--wizard" => a.wizard = true,
@@ -158,7 +182,7 @@ fn parse_args() -> Result<Args> {
                 anyhow::ensure!(n < Button::ALL.len(), "--press 0-{}", Button::ALL.len() - 1);
                 a.press.push(n);
             }
-            "--layout" => a.layout = v()?.parse()?,
+            "--layout" => a.layout = Some(v()?.parse()?),
             "--tool" => {
                 let n: usize = v()?.parse()?;
                 anyhow::ensure!((1..=TOOLS.len()).contains(&n), "--tool 1-{}", TOOLS.len());
@@ -205,6 +229,24 @@ fn initial_camera(world: &World) -> Camera {
     cam
 }
 
+/// The settings for this run: `file`'s, with the flags' over them (`--set`, `--layout`,
+/// `--size`: windowed).
+fn session_settings(args: &Args, file: &Settings) -> Settings {
+    let mut s = *file;
+    for (k, v) in &args.set {
+        // checked when parsed
+        let _ = s.set_by_key(k, v);
+    }
+    if let Some(l) = args.layout {
+        s.set(Id::Layout, l);
+    }
+    // a size asks for a window: it wins over a fullscreen in the file, for this run
+    if args.size.is_some() {
+        s.set(Id::WindowMode, 0);
+    }
+    s
+}
+
 fn main() -> Result<()> {
     let args = parse_args()?;
     let data = ll_render::load_data(&args.data)?;
@@ -225,6 +267,15 @@ fn main() -> Result<()> {
         };
         world.spawn_wizard(level, x, y);
     }
+    // the settings: the file's, then the flags for this run; a shot reads no file, so its
+    // picture doesn't depend on the user's settings
+    let path = if args.shot.is_some() {
+        None
+    } else {
+        settings::config_path()
+    };
+    let saved = path.as_deref().map(Settings::load).unwrap_or_default();
+    let session = session_settings(&args, &saved);
     if let Some(out) = &args.shot {
         // the presses before the ticks, as a player's would come
         let mut controls = vec![Control::default(); world.party.len()];
@@ -239,16 +290,33 @@ fn main() -> Result<()> {
         }
         let gpu = ll_render::headless_gpu()?;
         let mut r = Renderer::new(&gpu, &args.data, ll_render::COLOR_FORMAT)?;
-        let cam = initial_camera(&world);
-        let (w, h) = args.size;
-        let px = ll_render::capture(&gpu, args.size, |view| {
+        let mut cam = initial_camera(&world);
+        if !session.smooth_motion() {
+            cam.tick_alpha = 1.0;
+        }
+        let size = args.size.unwrap_or(session.window_size());
+        let (w, h) = size;
+        let fmt = ll_render::COLOR_FORMAT;
+        let mut menu = Menu::default();
+        if let Some(p) = args.menu {
+            menu.open_at(p);
+        }
+        let px = ll_render::capture(&gpu, size, |view| {
             r.render(&gpu, &world, &cam, view, w, h, 0.0)?;
+            let mut panels = None;
             if !world.party.is_empty() {
-                let fmt = ll_render::COLOR_FORMAT;
-                let mut panels =
-                    Panels::new(&gpu, &args.data, fmt, &SEATS, PartyLayout(args.layout))?;
+                panels = Panels::new(&gpu, &args.data, fmt, &SEATS, PartyLayout(0))?;
+            }
+            let span = panels.as_ref().map_or((0, 0), |p| p.art.span());
+            let sc = Scales::of(&session, size, span);
+            if !world.party.is_empty() {
                 let mut hud = Hud::new(&gpu, &args.data, fmt)?;
+                hud.set_scale(sc.plaque);
                 let lines = menu_lines(&world.party[0]);
+                if let Some(p) = &mut panels {
+                    p.layout = PartyLayout(session.layout().min(p.art.layouts().saturating_sub(1)));
+                    p.scale = sc.panel;
+                }
                 let v = View {
                     member: Some(0),
                     inventory: args.inventory,
@@ -256,18 +324,23 @@ fn main() -> Result<()> {
                     menu: Some((&lines, menu_style(args.tool))),
                     message: None,
                     cursor: None,
-                    left: panels.as_ref().map_or(8, |p| p.left_edge(args.size)),
+                    left: panels.as_ref().map_or(8, |p| p.left_edge()),
                 };
                 if let Some(p) = &mut panels {
-                    p.update(&gpu, &world, &controls, ME, args.size);
+                    p.update(&gpu, &world, &controls, ME, size);
                     p.draw(&gpu, view, w, h);
                 }
-                hud.update(&gpu, &world, &v, args.size, cam.zoom);
+                hud.update(&gpu, &world, &v, size, cam.zoom);
                 hud.draw(&gpu, view, w, h, cam.zoom);
+            }
+            if menu.is_open() {
+                let mut layer = MenuLayer::new(&gpu, &args.data, fmt)?;
+                layer.update(&gpu, &menu, &session, &sc);
+                layer.draw(&gpu, view, w, h);
             }
             Ok(())
         })?;
-        ll_render::save_png(out, &px, args.size)?;
+        ll_render::save_png(out, &px, size)?;
         eprintln!("wrote {}", out.display());
         return Ok(());
     }
@@ -275,6 +348,10 @@ fn main() -> Result<()> {
     let app_wizard = !world.party.is_empty();
     let args_tool = args.tool.filter(|_| app_wizard).map(|k| TOOLS[k].0);
     let inventory = args.inventory && app_wizard;
+    let mut menu = Menu::default();
+    if let Some(p) = args.menu {
+        menu.open_at(p);
+    }
     let mut app = App {
         cam: initial_camera(&world),
         follow: ll_input::CameraFollow::new(initial_camera(&world).focus),
@@ -289,6 +366,7 @@ fn main() -> Result<()> {
         },
         last: Instant::now(),
         start: Instant::now(),
+        clock: 0.0,
         acc: 0.0,
         cursor: None,
         key_walking: false,
@@ -303,7 +381,12 @@ fn main() -> Result<()> {
         pointer: None,
         shift: false,
         ctrl: false,
+        alt: false,
         display: event_loop.owned_display_handle(),
+        menu,
+        settings: session,
+        saved,
+        settings_path: path,
     };
     event_loop.run_app(&mut app)?;
     Ok(())
@@ -326,7 +409,11 @@ struct App {
     state: Option<WindowState>,
     controls: CameraControl,
     last: Instant,
+    /// Wall time since start (the renderer's ambient animation).
     start: Instant,
+    /// Play time in seconds: stands still while the world is paused (a message, the game
+    /// menu), so a held panel button's hold doesn't run on through a pause.
+    clock: f32,
     acc: f32,
     cursor: Option<(f32, f32)>,
     /// The wizard is walking because WASD / arrows are held.
@@ -359,7 +446,18 @@ struct App {
     shift: bool,
     /// Ctrl is held (shoot).
     ctrl: bool,
+    /// Alt is held (Alt+Enter: fullscreen).
+    alt: bool,
     display: winit::event_loop::OwnedDisplayHandle,
+    /// The game menu (`menu.rs`): a modal layer over everything; the world waits while it
+    /// is open.
+    menu: Menu,
+    /// The settings in use: the file's with this run's flags over them.
+    settings: Settings,
+    /// The settings as in the file: a change in the menu goes into both, and is written.
+    saved: Settings,
+    /// The settings file (None in a shot, or with no home directory: nothing is written).
+    settings_path: Option<PathBuf>,
 }
 
 struct WindowState {
@@ -369,6 +467,8 @@ struct WindowState {
     hud: Hud,
     /// The player panels (None when the bake has no panel art: Shadoworlds).
     panels: Option<Panels>,
+    /// The game menu's overlay.
+    menu: MenuLayer,
 }
 
 /// The window's pointer.
@@ -379,7 +479,7 @@ enum Pointer {
     /// The tools' crosshair.
     Crosshair,
     /// Retail's pointer: the sword, or the gauntlet (`true`) while a click would act
-    /// (ui.md, The pointer), in the level's palette, at the UI scale.
+    /// (ui.md, The pointer), in the level's palette, at the player panel scale.
     Retail(bool, u16, u32),
 }
 
@@ -417,11 +517,13 @@ const SEATS: [Seat; 1] = [Seat {
 impl App {
     fn init(&mut self, el: &ActiveEventLoop) -> Result<()> {
         let title = format!("Lighterlands: {}", self.world.data.game.title());
-        let win = WindowSurface::new(el, &self.display, &title, self.args.size)?;
+        let size = self.args.size.unwrap_or(self.settings.window_size());
+        let win = WindowSurface::new(el, &self.display, &title, size)?;
         let renderer = Renderer::new(&win.gpu, &self.args.data, win.format())?;
         let hud = Hud::new(&win.gpu, &self.args.data, win.format())?;
+        let menu = MenuLayer::new(&win.gpu, &self.args.data, win.format())?;
         let panels = if self.wizard() {
-            let layout = PartyLayout(self.args.layout);
+            let layout = PartyLayout(self.settings.layout());
             Panels::new(&win.gpu, &self.args.data, win.format(), &SEATS, layout)?
         } else {
             None
@@ -437,8 +539,90 @@ impl App {
             renderer,
             hud,
             panels,
+            menu,
         });
+        if self.settings.fullscreen() {
+            self.apply_window();
+        }
         Ok(())
+    }
+
+    /// Is the world paused (a message up, the game menu open)?
+    fn paused(&self) -> bool {
+        self.shown.is_some() || self.menu.is_open()
+    }
+
+    /// The scales in effect for the window now (`settings::Scales`).
+    fn scales(&self) -> Scales {
+        let size = self.state.as_ref().map_or((1280, 800), |s| s.win.size());
+        let span = self
+            .state
+            .as_ref()
+            .and_then(|s| s.panels.as_ref())
+            .map_or((0, 0), |p| p.art.span());
+        Scales::of(&self.settings, size, span)
+    }
+
+    /// Open the game menu: held keys and panel buttons let go (the world waits).
+    fn open_menu(&mut self) {
+        self.menu.open();
+        self.controls.held.clear();
+        for c in &mut self.panel_input {
+            c.release();
+        }
+    }
+
+    /// What a menu input did: quit, or a setting changed (kept in the file too, and
+    /// applied).
+    fn menu_outcome(&mut self, el: &ActiveEventLoop, o: Outcome) {
+        match o {
+            Outcome::Quit => el.exit(),
+            Outcome::Changed(id) => self.setting_changed(id),
+            Outcome::None | Outcome::Closed => {}
+        }
+    }
+
+    /// Setting `id` changed in the menu (or by Tab): write it to the file and apply it.
+    /// The scales and smooth movement are read every frame.
+    fn setting_changed(&mut self, id: Id) {
+        self.saved.set(id, self.settings.get(id));
+        if let Some(p) = &self.settings_path {
+            self.saved.save(p);
+        }
+        if matches!(id, Id::WindowMode | Id::WindowSize) {
+            // a size chosen in the menu replaces the run's --size
+            if id == Id::WindowSize {
+                self.args.size = None;
+            }
+            self.apply_window();
+        }
+    }
+
+    /// The window as the settings say: borderless fullscreen on its monitor, or a window of
+    /// the chosen size (the run's --size until a size is chosen in the menu).
+    fn apply_window(&mut self) {
+        let Some(st) = &mut self.state else { return };
+        let w = &st.win.window;
+        if self.settings.fullscreen() {
+            // name the monitor: winit's X11 `Borderless(None)` (and `current_monitor`) use a
+            // cached monitor that a drag to another one doesn't update
+            let m = monitor_under(w).or_else(|| w.current_monitor());
+            w.set_fullscreen(Some(winit::window::Fullscreen::Borderless(m)));
+        } else {
+            w.set_fullscreen(None);
+            // A size the display can't hold makes the window manager maximize the window
+            // (X11), and a maximized window ignores later sizes: un-maximize first, and ask
+            // for no more than the display (logical pixels; decorations not counted).
+            w.set_maximized(false);
+            let (mut x, mut y) = self.args.size.unwrap_or(self.settings.window_size());
+            if let Some(m) = monitor_under(w).or_else(|| w.current_monitor()) {
+                let d = m.size().to_logical::<u32>(m.scale_factor());
+                (x, y) = (x.min(d.width), y.min(d.height));
+            }
+            if let Some(sz) = w.request_inner_size(winit::dpi::LogicalSize::new(x, y)) {
+                st.win.resize(sz.width, sz.height);
+            }
+        }
     }
 
     fn update(&mut self) {
@@ -446,6 +630,12 @@ impl App {
         let dt = (now - self.last).as_secs_f32().min(0.25);
         self.last = now;
         let width = self.state.as_ref().map_or(1280, |s| s.win.config.width) as f32;
+        // the world waits while a message is up or the game menu is open: no ticks, and
+        // the play clock (the panel buttons' holds) stands still; the view may settle
+        let paused = self.paused();
+        if !paused {
+            self.clock += dt;
+        }
         self.controls
             .update(&mut self.cam, &self.world, dt, width, false);
         // the wizard walks in the held keys' direction (renewed each frame: the view may turn)
@@ -459,10 +649,9 @@ impl App {
                 self.world.order_stop(ME);
             }
         }
-        // the panel buttons held (the ring's repeat, the torch), not while a message stops
-        // the world; a member that died loses its cursor mode (`$101C4`)
-        let now = self.start.elapsed().as_secs_f32();
-        let paused = self.shown.is_some();
+        // the panel buttons held (the ring's repeat, the torch), not while the world waits;
+        // a member that died loses its cursor mode (`$101C4`)
+        let now = self.clock;
         for (m, c) in self.panel_input.iter_mut().enumerate() {
             if !paused {
                 c.tick(&mut self.world, now);
@@ -471,8 +660,8 @@ impl App {
                 c.mode = None;
             }
         }
-        // the world runs at a fixed tick, and stops while a message is up
-        if self.shown.is_none() {
+        // the world runs at a fixed tick
+        if !paused {
             self.acc += dt;
             let step = 1.0 / TICK_HZ;
             while self.acc >= step {
@@ -484,7 +673,12 @@ impl App {
         // the wizard is drawn between its last two tick positions, and the view follows that
         // drawn position, smoothly every frame (`CameraFollow`); on another level it is
         // there at once
-        self.cam.tick_alpha = (self.acc * TICK_HZ).clamp(0.0, 1.0);
+        // (the improvement can be turned off: retail draws them at their tick positions)
+        self.cam.tick_alpha = if self.settings.smooth_motion() {
+            (self.acc * TICK_HZ).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
         let drawn = self.world.members_here().next().map(|m| {
             let (x, y) = ll_render::drawn_at(m, self.cam.tick_alpha);
             Vec2::new(x as f32 / CELL as f32, y as f32 / CELL as f32)
@@ -786,8 +980,7 @@ impl App {
         let (Some(b), Some(c)) = (b, self.panel_input.get_mut(m)) else {
             return;
         };
-        let now = self.start.elapsed().as_secs_f32();
-        c.press(&mut self.world, m, b, now);
+        c.press(&mut self.world, m, b, self.clock);
         self.tool = None;
     }
 
@@ -818,14 +1011,14 @@ impl App {
 
     /// Set the window's pointer for this frame: the tools' crosshair; with player panel art
     /// and the wizard, retail's sword or gauntlet in the level's palette, each of its
-    /// pixels 2 × the UI scale square, its hotspot the bake's (made into window cursors
-    /// once); else the system's arrow.
+    /// pixels the player panel scale square (a retail pixel), its hotspot the bake's (made
+    /// into window cursors once); else the system's arrow. Over the game menu the sword.
     fn update_pointer(&mut self, el: &ActiveEventLoop) {
-        let target = self.pointer_target();
+        let target = !self.menu.is_open() && self.pointer_target();
         let pal = self.world.data.levels[self.world.level.index].palette;
-        let (wizard, tool) = (self.wizard(), self.tool.is_some());
+        let (wizard, tool) = (self.wizard(), self.tool.is_some() && !self.menu.is_open());
+        let scale = self.scales().panel;
         let Some(st) = &mut self.state else { return };
-        let scale = ui::ui_scale(st.win.size().1) as u32;
         let mut want = if tool {
             Pointer::Crosshair
         } else if wizard && st.panels.is_some() {
@@ -844,7 +1037,7 @@ impl App {
                 .as_mut()
                 .and_then(|q| q.art.pointer(t, p))
                 .and_then(|(img, (hx, hy))| {
-                    let f = 2 * s;
+                    let f = s;
                     let (w, h) = (img.w * f, img.h * f);
                     let mut rgba = vec![0u8; (w * h * 4) as usize];
                     for y in 0..h {
@@ -957,7 +1150,32 @@ impl App {
         false
     }
 
-    fn key(&mut self, el: &ActiveEventLoop, code: KeyCode, repeat: bool) {
+    /// A key while the game menu is open: it takes them all. A held key repeats only the
+    /// moves (up, down, left, right): a held Esc or Enter acts once.
+    fn menu_key(&mut self, el: &ActiveEventLoop, code: KeyCode, repeat: bool) {
+        use menu::Key;
+        let k = match code {
+            KeyCode::ArrowUp | KeyCode::KeyW => Key::Up,
+            KeyCode::ArrowDown | KeyCode::KeyS => Key::Down,
+            KeyCode::ArrowLeft | KeyCode::KeyA => Key::Left,
+            KeyCode::ArrowRight | KeyCode::KeyD => Key::Right,
+            KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => Key::Enter,
+            KeyCode::Escape | KeyCode::Backspace => Key::Back,
+            KeyCode::KeyP if !repeat => {
+                // P again resumes, from any page
+                self.menu.close();
+                return;
+            }
+            _ => return,
+        };
+        if repeat && matches!(k, Key::Enter | Key::Back) {
+            return;
+        }
+        let o = self.menu.key(k, &mut self.settings);
+        self.menu_outcome(el, o);
+    }
+
+    fn key(&mut self, code: KeyCode, repeat: bool) {
         let tool_key = [
             KeyCode::Digit1,
             KeyCode::Digit2,
@@ -969,15 +1187,17 @@ impl App {
         let wizard = self.wizard();
         match code {
             KeyCode::Enter | KeyCode::NumpadEnter if self.shown.is_some() => self.shown = None,
-            KeyCode::Escape => {
-                if !self.escape() {
-                    el.exit();
-                }
+            // Esc closes what is open, one thing per press; P pauses into the game menu (D-C14)
+            KeyCode::Escape if !repeat => {
+                self.escape();
             }
+            KeyCode::KeyP if !repeat => self.open_menu(),
             KeyCode::KeyR => ll_input::reset_view(&mut self.cam),
             KeyCode::Tab if !repeat => {
-                if let Some(p) = self.state.as_mut().and_then(|s| s.panels.as_mut()) {
-                    p.layout = p.layout.next(&p.art);
+                let has_panels = self.state.as_ref().is_some_and(|s| s.panels.is_some());
+                if has_panels {
+                    self.settings.cycle(Id::Layout, 1);
+                    self.setting_changed(Id::Layout);
                 }
             }
             KeyCode::Comma if wizard => self.change_step(-1),
@@ -993,6 +1213,20 @@ impl App {
             _ => {}
         }
     }
+}
+
+/// The monitor under the window's centre, from the window's real position (winit's
+/// `current_monitor` on X11 is a cached guess that goes stale when the window is dragged
+/// to another monitor).
+fn monitor_under(w: &winit::window::Window) -> Option<winit::monitor::MonitorHandle> {
+    let p = w.outer_position().ok()?;
+    let sz = w.outer_size();
+    let c = (p.x + sz.width as i32 / 2, p.y + sz.height as i32 / 2);
+    w.available_monitors().find(|m| {
+        let (mp, ms) = (m.position(), m.size());
+        (mp.x..mp.x + ms.width as i32).contains(&c.0)
+            && (mp.y..mp.y + ms.height as i32).contains(&c.1)
+    })
 }
 
 impl ApplicationHandler for App {
@@ -1018,20 +1252,60 @@ impl ApplicationHandler for App {
                     return;
                 };
                 match event.state {
+                    // Alt+Enter toggles fullscreen anywhere, menu open or not (saved like
+                    // the menu's window mode)
+                    ElementState::Pressed
+                        if self.alt && matches!(code, KeyCode::Enter | KeyCode::NumpadEnter) =>
+                    {
+                        if !event.repeat {
+                            self.settings.cycle(Id::WindowMode, 1);
+                            self.setting_changed(Id::WindowMode);
+                        }
+                    }
+                    ElementState::Pressed if self.menu.is_open() => {
+                        self.menu_key(el, code, event.repeat)
+                    }
                     ElementState::Pressed => {
-                        self.key(el, code, event.repeat);
-                        self.controls.press(code);
+                        self.key(code, event.repeat);
+                        // (P may just have opened the menu)
+                        if !self.menu.is_open() {
+                            self.controls.press(code);
+                        }
                     }
                     ElementState::Released => self.controls.release(code),
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                self.cursor = Some((position.x as f32, position.y as f32));
+                let p = (position.x as f32, position.y as f32);
+                self.cursor = Some(p);
+                if let Some(s) = &self.state
+                    && self.menu.is_open()
+                    && let Some((line, _)) = s.menu.at(p, s.win.size())
+                {
+                    self.menu.hover(line);
+                }
             }
             WindowEvent::CursorLeft { .. } => self.cursor = None,
             WindowEvent::ModifiersChanged(m) => {
                 self.shift = m.state().shift_key();
                 self.ctrl = m.state().control_key();
+                self.alt = m.state().alt_key();
+            }
+            // the game menu takes every click; outside it, nothing happens
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                ..
+            } if self.menu.is_open() => {
+                let hit = self
+                    .state
+                    .as_ref()
+                    .zip(self.cursor)
+                    .and_then(|(s, c)| s.menu.at(c, s.win.size()));
+                if let Some((line, col)) = hit {
+                    let sc = self.scales();
+                    let o = self.menu.click(line, col, &mut self.settings, &sc);
+                    self.menu_outcome(el, o);
+                }
             }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
@@ -1063,6 +1337,7 @@ impl ApplicationHandler for App {
                     self.set_inventory(!self.inventory);
                 }
             }
+            WindowEvent::MouseWheel { .. } if self.menu.is_open() => {}
             WindowEvent::MouseWheel { delta, .. } => {
                 let d = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y,
@@ -1073,7 +1348,9 @@ impl ApplicationHandler for App {
             WindowEvent::RedrawRequested => {
                 self.update();
                 self.update_pointer(el);
-                self.cam.highlight = if self.wizard() || self.tool.is_some() {
+                self.cam.highlight = if self.menu.is_open() {
+                    None
+                } else if self.wizard() || self.tool.is_some() {
                     self.hovered()
                 } else {
                     None
@@ -1094,12 +1371,16 @@ impl ApplicationHandler for App {
                     cursor: self.cursor,
                     left: 8,
                 };
+                let sc = self.scales();
                 let Some(s) = &mut self.state else { return };
                 let mut v = v;
-                let size = s.win.size();
+                s.hud.set_scale(sc.plaque);
                 if let Some(p) = &mut s.panels {
-                    v.left = p.left_edge(size);
+                    p.scale = sc.panel;
+                    p.layout = PartyLayout(self.settings.layout().min(p.art.layouts().max(1) - 1));
+                    v.left = p.left_edge();
                 }
+                s.menu.update(&s.win.gpu, &self.menu, &self.settings, &sc);
                 let Some(frame) = s.win.frame() else { return };
                 let view = frame.texture.create_view(&Default::default());
                 let (w, h) = s.win.size();
@@ -1122,6 +1403,7 @@ impl ApplicationHandler for App {
                 s.hud
                     .update(&s.win.gpu, &self.world, &v, (w, h), self.cam.zoom);
                 s.hud.draw(&s.win.gpu, &view, w, h, self.cam.zoom);
+                s.menu.draw(&s.win.gpu, &view, w, h);
                 s.win.present(frame);
             }
             _ => {}
@@ -1167,7 +1449,9 @@ fn menu_lines(m: &ll_sim::party::Member) -> Vec<String> {
 fn menu_style(tool: Option<usize>) -> ui::Style {
     ui::Style::Menu {
         selected: tool.map(|k| k + HEADER),
-        rule_after: Some(HEADER - 1),
+        rules: 1 << (HEADER - 1),
+        dim: 0,
+        title: false,
     }
 }
 
@@ -1200,5 +1484,27 @@ mod tests {
                 "6.25", "12.5", "18.75", "25", "31.25", "37.5", "43.75", "50"
             ]
         );
+    }
+
+    /// The run's flags over the file's settings; --size asks for a window, over a
+    /// fullscreen in the file.
+    #[test]
+    fn flags_over_file() {
+        let mut file = Settings::default();
+        file.set(Id::WindowMode, 1);
+        let a = Args {
+            layout: Some(1),
+            set: vec![("plaque_scale".into(), "2".into())],
+            ..Args::default()
+        };
+        let s = session_settings(&a, &file);
+        assert!(s.fullscreen());
+        assert_eq!(s.layout(), 1);
+        assert_eq!(s.get(Id::PlaqueScale), 2);
+        let a = Args {
+            size: Some((1024, 600)),
+            ..Args::default()
+        };
+        assert!(!session_settings(&a, &file).fullscreen());
     }
 }
