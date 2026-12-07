@@ -70,6 +70,11 @@ pub struct Pieces {
     /// What the original draws on the map's edge ring and beyond (docs/levels.md). It shows
     /// as endless ground around the level, or as the sky when it's a sky tile.
     pub beyond: Beyond,
+    /// Wall tiles that are free-standing objects with the ground painted around them
+    /// (docs/levels.md, Painted backdrops): (`wallsc.huf` index, the backdrop's source colour
+    /// indices). The bake makes those colours transparent where they connect to the face's
+    /// border, so only the object stands on the edge.
+    pub wall_backdrops: &'static [(u8, &'static [u8])],
     /// The game's world behaviours per archetype (`behaviour` with the profile's departures).
     pub behaviour: fn(&str) -> serde_json::Value,
     /// What a carryable type (module class bit 8) is to the party (`ll_sim::behaviour::ItemKind`,

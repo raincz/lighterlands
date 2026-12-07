@@ -124,6 +124,9 @@ pub fn load(s: &Sources) -> Result<Pieces> {
         audio,
         sky_floor_tiles: &[],
         beyond: beyond_tile(s, &mut provenance).map_or(Beyond::None, Beyond::Program),
+        // level 1's gravestones (cells 48,8 and 26,17): grass greens 2, 4, 7 and the grave
+        // mound's browns 9, 12 around the stone; its black (8) outline and opening stay
+        wall_backdrops: &[(27, &[2, 4, 7, 9, 12])],
         behaviour: super::behaviour,
         item_kind,
         start_level: 0,

@@ -160,6 +160,8 @@ pub fn load(s: &Sources) -> Result<Pieces> {
         // each level names its beyond tile (the program's own, a starfield left over from
         // Shadowlands' engine, is converted at startup but never drawn)
         beyond: Beyond::LevelFloorTile,
+        // every wall tile is a whole face (stations, rock, hedges, ice)
+        wall_backdrops: &[],
         // a new game starts in the tutorial corridor, file 12 (shadoworlds-mechanics.md)
         behaviour,
         // the first 62 type slots follow Shadowlands' table (same names and class flags);

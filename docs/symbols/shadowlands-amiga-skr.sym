@@ -96,6 +96,7 @@ $453E   disk_busy_flag              [data] byte: set while game_load ($16056..$1
 $45CC   module_load                 type module loader
 $4A3C   key_table                   [data] api_b6: $FF while raw key N is down (keyboard interrupt $16620)
 $4A9B   key_help                    [data] key_table+$5F (Help): ends game_load's $5DB-frame wait ($160A0)
+$4DBC   blit_wall_tile              wall tile blit, 4 planes: BLTCON0 $0FB8 (D = B ? C : A), A = tile, B = fixed shape mask ($21630 west / $216D0 north), not colour 0
 $4E88   blit_cut_line               16x8 blit: planes 0,1,3 set, plane 2 cleared (colour 11)
 $4F84   ciab_tod_replay             CIA-B TOD alarm: re-arms the alarm, calls jump table $4FEA unless $4FE8 (replay routine [inferred])
 $65CC   icon_blit16                 blit a 16x16 inventory icon (colour 0 transparent) into the screen at a0
@@ -529,6 +530,8 @@ $1862E  rng_lfsr                    api_e2: x = x<<1, eor $1D872B41 if no carry
 $18702  module_ptrs                 [data] runtime module pointer per type
 $18906  tplayer_module              [data] built-in type-0 module (box 0x40, class 0x8000)
 $18C98  tplayer_script_tab          [data] tplayer anim script offsets (module +0x02 = $392); cast scripts $0C $18DCA, $0D $18DE5 (4-way jump), $0E $18E3D, $0F $18E4F
+$21630  wall_mask_west              [data] wall blit shape mask, 40 rows x 4 bytes (1 = keep screen)
+$216D0  wall_mask_north             [data] wall blit shape mask, north (mirrored) face
 $21A70  cut_sprite_west             16x8 diagonal base line for a cut west wall
 $21AB0  cut_sprite_north            16x8 diagonal base line for a cut north wall (inverted mask)
 $21AF0  panel_figure_lit            [data] 48x60 ST-interleaved: the panel figure fully lit (source of the highlighted parts)

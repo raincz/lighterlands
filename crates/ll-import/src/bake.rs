@@ -81,6 +81,90 @@ fn unshear_wall(px: &[u8], w: usize) -> (Vec<u8>, usize) {
     (out, fh)
 }
 
+/// Cut a painted backdrop out of an unsheared wall face (docs/levels.md, Painted backdrops):
+/// pixels of the `backdrop` colours that connect (4-neighbours, through backdrop colours) to the
+/// face's border or its transparent corner become colour 0; then specks of at most two
+/// pixels left standing alone in the cut-out (8-neighbours) go too. Colours inside the
+/// object's silhouette survive even when they are backdrop colours: only the connected
+/// surround is cut.
+fn cut_backdrop(px: &mut [u8], w: usize, backdrop: &[u8]) {
+    let h = px.len() / w;
+    let open = |v: u8| v == 0 || backdrop.contains(&v);
+    let mut cut = vec![false; px.len()];
+    let mut stack: Vec<usize> = (0..px.len())
+        .filter(|&i| {
+            let (x, y) = (i % w, i / w);
+            (x == 0 || y == 0 || x + 1 == w || y + 1 == h || px[i] == 0) && open(px[i])
+        })
+        .collect();
+    while let Some(i) = stack.pop() {
+        if cut[i] {
+            continue;
+        }
+        cut[i] = true;
+        let (x, y) = (i % w, i / w);
+        let mut push = |nx: usize, ny: usize| {
+            let j = ny * w + nx;
+            if !cut[j] && open(px[j]) {
+                stack.push(j);
+            }
+        };
+        if x > 0 {
+            push(x - 1, y);
+        }
+        if x + 1 < w {
+            push(x + 1, y);
+        }
+        if y > 0 {
+            push(x, y - 1);
+        }
+        if y + 1 < h {
+            push(x, y + 1);
+        }
+    }
+    // the specks: small 8-connected islands of kept pixels
+    let mut seen = cut.clone();
+    for start in 0..px.len() {
+        if seen[start] {
+            continue;
+        }
+        let mut island = vec![];
+        let mut stack = vec![start];
+        seen[start] = true;
+        while let Some(i) = stack.pop() {
+            island.push(i);
+            let (x, y) = ((i % w) as isize, (i / w) as isize);
+            for (dx, dy) in [
+                (-1, -1),
+                (0, -1),
+                (1, -1),
+                (-1, 0),
+                (1, 0),
+                (-1, 1),
+                (0, 1),
+                (1, 1),
+            ] {
+                let (nx, ny) = (x + dx, y + dy);
+                if nx >= 0 && ny >= 0 && (nx as usize) < w && (ny as usize) < h {
+                    let j = ny as usize * w + nx as usize;
+                    if !seen[j] {
+                        seen[j] = true;
+                        stack.push(j);
+                    }
+                }
+            }
+        }
+        if island.len() <= 2 {
+            island.iter().for_each(|&i| cut[i] = true);
+        }
+    }
+    for (p, c) in px.iter_mut().zip(cut) {
+        if c {
+            *p = 0;
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct LevelJson<'a> {
     /// Palette used to bake this level's tiles (the `P` in tile file names).
@@ -225,7 +309,11 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
         for (i, p) in pairs {
             let px = arc.decode_pixels(i)?;
             let (px, h) = if kind == "wall" {
-                unshear_wall(&px, w)
+                let (mut face, h) = unshear_wall(&px, w);
+                if let Some((_, colours)) = pc.wall_backdrops.iter().find(|b| b.0 as usize == i) {
+                    cut_backdrop(&mut face, w, colours);
+                }
+                (face, h)
             } else {
                 (px.clone(), px.len() / w)
             };
@@ -1385,4 +1473,33 @@ fn bake_panel(
     }
     fs::write(out.join("ui/panel.json"), serde_json::to_string_pretty(&j)?)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cut_backdrop;
+
+    #[test]
+    fn backdrop_cut_keeps_the_silhouette() {
+        // 6×5: backdrop 4 around a stone of 5 with an outline 8; a 4 inside the stone and a
+        // lone speck of 5 in the backdrop
+        #[rustfmt::skip]
+        let mut px = vec![
+            0, 4, 4, 4, 4, 4,
+            4, 8, 8, 8, 4, 5,
+            4, 8, 4, 8, 4, 4,
+            4, 8, 5, 8, 4, 4,
+            4, 4, 4, 4, 4, 4,
+        ];
+        cut_backdrop(&mut px, 6, &[4]);
+        #[rustfmt::skip]
+        let want = vec![
+            0, 0, 0, 0, 0, 0,
+            0, 8, 8, 8, 0, 0,
+            0, 8, 4, 8, 0, 0,
+            0, 8, 5, 8, 0, 0,
+            0, 0, 0, 0, 0, 0,
+        ];
+        assert_eq!(px, want);
+    }
 }
