@@ -337,6 +337,133 @@ fn no_blows_through_a_wall() {
     }
 }
 
+/// Run an attack order on frozen creature `i` until the first swing starts; its tick, else a
+/// description of where the member got stuck.
+fn first_swing(w: &mut World, i: usize, max: u32) -> Result<u32, String> {
+    assert!(w.order_attack(0, i));
+    common::run_until(w, max, |w| w.swinging(0)).ok_or_else(|| {
+        let (b, o) = (&w.party[0].body, &w.level.objects[i]);
+        format!(
+            "stuck at ({:#x}, {:#x}) facing {}, the monster at ({:#x}, {:#x})",
+            b.x, b.y, b.facing, o.x, o.y
+        )
+    })
+}
+
+/// D-C15: with a step above retail's 0x20 (the wizard's step sizes), a step into the creature
+/// used to be refused whole, leaving the boxes up to a step apart, out of reach, until the
+/// creature moved closer (a third to two thirds of approaches in an open room). The step is
+/// now cut short where the boxes touch, so the member swings, from all eight headings and
+/// off the lattice.
+#[test]
+fn a_big_step_reaches_the_monster() {
+    for step in [0x30, 0x40, 0x50, 0x60, 0x80] {
+        for (dx, dy) in [
+            (0, -2),
+            (3, -2),
+            (3, 0),
+            (3, 2),
+            (0, 2),
+            (-3, 2),
+            (-3, 0),
+            (-3, -2),
+        ] {
+            for off in [0, 0x08, 0x14] {
+                let Some(mut w) = common::wizard_in(ROOM, 12.5, 4.5) else {
+                    return;
+                };
+                give(&mut w, 0, "tsword", HAND, json!({"charges": 99, "max": 99}));
+                let i = monster(&mut w, "monster5", 12.5, 4.5, json!({"hp": 500}));
+                w.level.objects[i].frozen = true;
+                let mb = &mut w.party[0];
+                mb.step = step;
+                mb.body.x = at(12.5) + dx * CELL + off - 0x4c;
+                mb.body.y = at(4.5) + dy * CELL + off + 0x38;
+                let t = first_swing(&mut w, i, 150);
+                assert!(
+                    t.is_ok(),
+                    "step {step:#x} from ({dx}, {dy}) +{off:#x}: {t:?}"
+                );
+                assert!(w.in_melee_reach(0, i));
+            }
+        }
+    }
+}
+
+/// Square pillars (one rock cell each) to approach monsters past.
+const PILLARS: &str = "
+##############
+#............#
+#..#...#..#..#
+#............#
+#....#.#.....#
+#............#
+#..#...#..#..#
+#............#
+##############
+";
+
+/// D-C15, at retail's step: a walk whose diagonal step is blocked by a pillar's corner
+/// beside the creature, or whose straight step is blocked by a pillar the creature stands
+/// past, used to press on there for good, a step short of reach. Retail's detour would get it
+/// round (`$10DA0`, movement.md); ours steps along each axis toward the creature instead, so
+/// it swings soon after.
+#[test]
+fn past_a_pillar_beside_the_monster() {
+    // (member, monster) in position units; the member's first move is blocked by a pillar
+    for (start, at_) in [
+        ((0x680, 0x380), (0x3c8, 0x140)), // north-west, the diagonal on (3,2)'s corner
+        ((0x680, 0x380), (0xb60, 0x648)), // south-east, the diagonal on (10,6)'s corner
+        ((0x690, 0x380), (0x8d8, 0x2b0)), // north, straight into (7,2)
+    ] {
+        let Some(mut w) = common::wizard_in(PILLARS, 0.0, 0.0) else {
+            return;
+        };
+        give(&mut w, 0, "tsword", HAND, json!({"charges": 99, "max": 99}));
+        (w.party[0].body.x, w.party[0].body.y) = start;
+        let i = w.place(
+            "monster5",
+            at_.0,
+            at_.1,
+            json!({"hp": 500, "home": [0, 0], "range": [64, 64]}),
+        );
+        w.level.objects[i].frozen = true;
+        let t = first_swing(&mut w, i, 150);
+        assert!(t.is_ok(), "from {start:x?} to {at_:x?}: {t:?}");
+        common::run_until(&mut w, 20, |w| w.party[0].blows == 1).expect("its blow");
+    }
+}
+
+/// D-C15 keeps the wall rule (design.md "No probe exploits"): a monster just across a wall
+/// with no way round is never hit, whether the member comes straight at it or slanting (its
+/// steps along the wall don't get it through), at retail's step or a big one.
+#[test]
+fn no_way_through_a_wall() {
+    for step in [0x20, 0x40, 0x80] {
+        for from in [(10.5, 4.5), (10.25, 1.5), (9.75, 7.25)] {
+            let Some(mut w) = common::wizard_in(ROOM, from.0, from.1) else {
+                return;
+            };
+            let width = w.level.width;
+            for y in 1..8 {
+                w.level.tiles[(y * width + 13) as usize].block_west = true;
+            }
+            w.level.walls_version += 1;
+            give(&mut w, 0, "tsword", HAND, json!({"charges": 99, "max": 99}));
+            w.party[0].step = step;
+            let i = monster(&mut w, "monster5", 13.3125, 4.5, json!({"hp": 500}));
+            w.level.objects[i].frozen = true;
+            assert!(w.order_attack(0, i));
+            for _ in 0..300 {
+                w.step();
+                assert!(w.party[0].body.x <= at(13.0) - 0x40, "on its side");
+            }
+            assert_eq!(w.party[0].blows, 0, "step {step:#x} from {from:?}");
+            assert!(w.party[0].attack.is_some(), "the order stands");
+        }
+    }
+}
+
 /// combat.md "Ranged attacks", C10 (tools/retail_cases/C10.py): combat 1, magic 2, a
 /// 15-charge bow against a still monster of defence 0. The first arrow comes 7 ticks after
 /// the order, then one every 25; each shot costs 1–3 charges (the last clamped to leave 1),

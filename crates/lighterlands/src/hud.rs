@@ -12,9 +12,7 @@
 
 use anyhow::Result;
 use ll_render::Gpu;
-use ll_render::ui::{
-    self, Anchor, Canvas, Font, Overlay, PLAQUE_DARK, PLAQUE_INK, PLAQUE_LIGHT, Signs, Sprites,
-};
+use ll_render::ui::{self, Anchor, Canvas, Font, Overlay, PLAQUE_DARK, PLAQUE_INK, Signs, Sprites};
 use ll_sim::World;
 use ll_sim::behaviour::ItemKind;
 use ll_sim::items::{ARMOUR_SLOT, HAND};
@@ -536,8 +534,8 @@ impl Hud {
     /// A box with the item in member `m`'s slot `s`, for the cursor.
     fn item_box(&mut self, world: &World, m: usize, s: usize) -> Option<Canvas> {
         let i = world.slot(m, s)?;
+        // just the item, no box: it is being moved, not shown in a slot
         let mut c = Canvas::new(BOX as u32, BOX as u32);
-        c.sunken(0, 0, BOX, BOX, PLAQUE_LIGHT);
         self.draw_item(&mut c, world, i, (0, 0, BOX, BOX));
         Some(c)
     }

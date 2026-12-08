@@ -120,6 +120,7 @@ Addresses refer to the Amiga SKR main program; `tmissile+$126` means offset `$12
 - the creature is alerted (`monster_alert`; this happens on any bump, attack order or not). It goes to chase (state 5) on the member and to melee (state 7) on its next AI tick;
 - the member faces it, and the walk stops.
 - `monster_alert` also writes `$0100` to the member's script. On a bump this is harmless: the blocked walk sets the member idle in the same tick, and with an attack order it only restarts the walk cycle before the approach goes on. Confirmed in the emulator (M8, tools/retail_cases/M8.py).
+- A creature bump with an attack order takes no detour: `party_bump_creature` returns at `$10CEC`, before `$10C6C` and its call of `party_detour`. Every other blocked step does go there: a wall, furniture, or a creature without an attack order. So the leader on its way to a creature detours round a pillar's corner or a table (movement.md, Detour), trying the direct cardinal toward it each tick; its stop at the creature itself leaves the boxes less than a step apart (Reach gap, below). Code reading (`$10B4C`–`$10CEC`, `$10DA0`); not run in the emulator for this. We step along an axis toward the creature instead of the random detour (deviations.md D-C15).
 
 **Arrival** (`$10550`):
 1. The facing is rounded to a cardinal.

@@ -22,10 +22,12 @@
 //! and only from where it touches it with no wall between: no reach slab picking the first
 //! creature in table order, no swings at air, no sidesteps, no retarget on a bump (D-C1,
 //! D-C2); any creature can be attacked (D-C4); an order for a swinging member waits for the
-//! swing's end, and a walk ends the attack (D-C5, D-C6); swings always play in full (D-F1).
+//! swing's end, and a walk ends the attack (D-C5, D-C6); swings always play in full (D-F1); a
+//! walk blocked short of the creature steps on toward it instead of retail's random detour
+//! (D-C15).
 
 use crate::behaviour::ItemKind;
-use crate::collision;
+use crate::collision::{self, Mover};
 use crate::combat::{Flight, missile_facing, vec_toward};
 use crate::items::{Act, HAND};
 use crate::monster::dir4;
@@ -309,6 +311,68 @@ impl World {
         let to = (snap(o.x), snap(o.y));
         self.party[m].target = Some(to);
         false
+    }
+
+    /// A melee attack walk whose step from `from` to `to` was blocked: where the member can
+    /// step instead to get on toward its creature (D-C15), if anywhere. In turn: the step cut
+    /// short where it would run into the creature (a step size above retail's 0x20 would
+    /// otherwise stop it more than a reach away), then a step of `step` along each axis
+    /// toward the creature's walk target (its position on the lattice), the one with more of
+    /// the way left first (retail's detour also tries the direct cardinal first, `$10DA0`):
+    /// past a wall corner or an obstacle beside the creature. Each is cut short before the
+    /// creature the same way and must pass the step check; the facing stays. Every move
+    /// brings the member nearer on one axis and no farther on the other, so it can't go
+    /// back and forth.
+    pub(crate) fn attack_closer(
+        &mut self,
+        m: usize,
+        from: (i32, i32),
+        to: (i32, i32),
+        step: i32,
+    ) -> Option<(i32, i32)> {
+        let a = self.party[m].attack?;
+        let i = a.target.filter(|_| !a.bow && a.level == self.level.index)?;
+        let o = self.level.objects.get(i).filter(|o| o.attackable())?;
+        let (o_pos, oh) = ((o.x, o.y), collision::half_extents(o));
+        let (tx, ty) = (snap(o.x) - from.0, snap(o.y) - from.1);
+        let half = collision::half_extents(&self.party[m].body);
+        // a move cut short where it would overlap the creature: each axis on which the boxes
+        // are apart moves at most to touching, so they can't overlap
+        let gap = |d: i32, c: i32, h: i32, oh: i32| (c - d).abs() - h - oh;
+        let (gx, gy) = (
+            gap(from.0, o_pos.0, half.0, oh.0),
+            gap(from.1, o_pos.1, half.1, oh.1),
+        );
+        let cut = |(mx, my): (i32, i32)| {
+            if !collision::overlap((from.0 + mx, from.1 + my), half, o_pos, oh) {
+                return (mx, my);
+            }
+            if gx <= 0 && gy <= 0 {
+                return (0, 0); // touching on both axes: in reach already
+            }
+            let limit = |mv: i32, g: i32| {
+                if g > 0 {
+                    mv.signum() * mv.abs().min(g)
+                } else {
+                    mv
+                }
+            };
+            (limit(mx, gx), limit(my, gy))
+        };
+        let x_part = cut((tx.signum() * step.min(tx.abs()), 0));
+        let y_part = cut((0, ty.signum() * step.min(ty.abs())));
+        let mut moves = vec![cut((to.0 - from.0, to.1 - from.1))];
+        if tx.abs() >= ty.abs() {
+            moves.extend([x_part, y_part]);
+        } else {
+            moves.extend([y_part, x_part]);
+        }
+        moves.into_iter().filter(|&mv| mv != (0, 0)).find_map(|mv| {
+            let p = (from.0 + mv.0, from.1 + mv.1);
+            collision::step_check(&mut self.level, &[], Mover::Member, p, from, half)
+                .is_none()
+                .then_some(p)
+        })
     }
 
     /// Start the order that waited for the swing's end.

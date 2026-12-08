@@ -549,6 +549,12 @@ impl World {
                 {
                     self.monster_alert(i, m);
                 }
+                // an attack walk gets on toward its creature where it can (D-C15)
+                if let Some(p) = self.attack_closer(m, (x, y), to, step) {
+                    let mb = &mut self.party[m];
+                    mb.body.x = p.0;
+                    mb.body.y = p.1;
+                }
             }
         }
     }
