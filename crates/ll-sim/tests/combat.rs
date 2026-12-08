@@ -548,10 +548,10 @@ fn a_wall_alongside_doesnt_block_the_reach() {
     .expect("it bites along the wall");
 }
 
-/// D-M10: a member off retail's lattice (the wizard at a step of 32.4 %: 83 units) used to
-/// leave a chasing monster blocked a few units short of contact, out of its reach slab, so
-/// it went melee → nobody in reach → chase → blocked, for ever. The monster now closes the
-/// gap when its chase step is blocked by the member, and bites from every side.
+/// D-M10, D-F5: a member off retail's lattice (the wizard at a step of 32.4 %: 83 units)
+/// used to leave a chasing monster blocked a few units short of contact, out of its reach
+/// slab, so it went melee → nobody in reach → chase → blocked, for ever. A blocked monster is
+/// now in reach (the boxes less than 0x20 apart), and bites from every side.
 #[test]
 fn off_lattice_members_get_bitten() {
     let mut stuck = Vec::new();

@@ -24,7 +24,7 @@
 //! D-C2); any creature can be attacked (D-C4); an order for a swinging member waits for the
 //! swing's end, and a walk ends the attack (D-C5, D-C6); swings always play in full (D-F1); a
 //! walk blocked short of the creature steps on toward it instead of retail's random detour
-//! (D-C15).
+//! (D-C15). Reach is one rule for members and monsters, symmetric (`bodies_in_reach`, D-F5).
 
 use crate::behaviour::ItemKind;
 use crate::collision::{self, Mover};
@@ -46,8 +46,9 @@ const PUNCH_SCRIPT: u8 = 0x12;
 const BOW_STEP_TICKS: u32 = 3;
 const BOW_SHOT_LEAD: u32 = 6;
 
-/// How close the member must be to the creature it attacks: the gap between their boxes, on
-/// each axis, below one retail step (`$10C94`), so it can't step any closer (D-C1).
+/// Melee reach, for members and monsters alike (D-C1, D-F5): the gap between two boxes, on
+/// each axis, below one retail party step (`$10C94`, 0x20). A gap only on the axis between
+/// them is a body beside the other; a gap on both is a diagonal neighbour.
 pub const REACH: i32 = 0x20;
 
 /// An attack under way (retail record `+0x15` bit 4 with ctrl `+4` the target; `+0x07` bit 0
@@ -110,6 +111,22 @@ enum Wield {
     Bow,
     /// Anything else: no attack.
     Other,
+}
+
+/// Are two bodies (centres `a`, `b`; half-extents `ah`, `bh`) in melee reach of each other?
+/// Their boxes are less than `REACH` apart on both axes (beside, or diagonal neighbours) and
+/// no wall stands between their centres (D-M4). The one test for members and monsters, and
+/// symmetric: if A reaches B, B reaches A (D-F5).
+pub(crate) fn bodies_in_reach(
+    lvl: &Level,
+    a: (i32, i32),
+    ah: (i32, i32),
+    b: (i32, i32),
+    bh: (i32, i32),
+) -> bool {
+    (a.0 - b.0).abs() - ah.0 - bh.0 < REACH
+        && (a.1 - b.1).abs() - ah.1 - bh.1 < REACH
+        && clear_between(lvl, a, b)
 }
 
 /// Is there no wall between two points? An axis-aligned thin slab between them, or, off an
@@ -381,25 +398,21 @@ impl World {
         self.restart_order(m, next);
     }
 
-    /// Is creature `i` in member `m`'s melee reach? Their boxes are less than `REACH` apart
-    /// on both axes and no wall stands between their centres (D-C1; design.md "No probe
-    /// exploits").
+    /// Is creature `i` in member `m`'s melee reach? `bodies_in_reach` (D-C1, D-F5; design.md
+    /// "No probe exploits").
     pub fn in_melee_reach(&self, m: usize, i: usize) -> bool {
         let (Some(mb), Some(o)) = (self.party.get(m), self.level.objects.get(i)) else {
             return false;
         };
-        if mb.level != self.level.index || !o.attackable() {
-            return false;
-        }
-        let (bh, oh) = (
-            collision::half_extents(&mb.body),
-            collision::half_extents(o),
-        );
-        let gap_x = (o.x - mb.body.x).abs() - bh.0 - oh.0;
-        let gap_y = (o.y - mb.body.y).abs() - bh.1 - oh.1;
-        gap_x < REACH
-            && gap_y < REACH
-            && clear_between(&self.level, (mb.body.x, mb.body.y), (o.x, o.y))
+        mb.level == self.level.index
+            && o.attackable()
+            && bodies_in_reach(
+                &self.level,
+                (mb.body.x, mb.body.y),
+                collision::half_extents(&mb.body),
+                (o.x, o.y),
+                collision::half_extents(o),
+            )
     }
 
     /// Arrival in reach (`$10550`): face the creature (a cardinal), alert it as the walk's

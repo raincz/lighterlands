@@ -9,8 +9,9 @@
 //! `World::monster_fire`).
 //!
 //! Departures (docs/deviations.md): an alert resets a leftover script (D-M5) and undoes the
-//! pursuit speed-up (D-M8); melee keeps its target while it is in reach (D-M3); a wall
-//! touching the reach probe means nobody is in reach (D-M4).
+//! pursuit speed-up (D-M8); melee keeps its target while it is in reach (D-M3); reach is the
+//! party's own, symmetric test, not retail's front slab, and a chase blocked by anything with
+//! its target in reach starts melee (D-F5); a wall between means nobody is in reach (D-M4).
 
 use crate::collision::{self, Avoids, Blocker, Mover};
 use crate::data::Scripts;
@@ -334,29 +335,6 @@ impl World {
 
     /// `monster_bumped_party` `$15586`: a step blocked by a living member targets it (state
     /// 5). Whether it was.
-    /// A chase step blocked by member `m`: move up to touch it along the facing, at most a
-    /// step and only where the box stays clear of walls. In retail members and monsters
-    /// stand on lattices of 16-unit multiples, so a blocked approach always ends touching and
-    /// the reach slab (one unit outside the front face) finds the member. A member off that
-    /// lattice (the wizard's step sizes, free movement) would leave a gap of a few units:
-    /// melee would find nobody in reach, go back to the chase and be blocked again, for ever
-    /// (deviations.md D-M10).
-    fn close_to_contact(&mut self, i: usize, m: usize) {
-        let o = &self.level.objects[i];
-        let b = &self.party[m].body;
-        let ((hx, hy), (mx, my)) = (collision::half_extents(o), collision::half_extents(b));
-        let (dx, dy) = (b.x - o.x, b.y - o.y);
-        let (nx, ny) = match o.facing & 6 {
-            2 | 6 => (o.x + dx.signum() * (dx.abs() - hx - mx).clamp(0, 0x10), o.y),
-            _ => (o.x, o.y + dy.signum() * (dy.abs() - hy - my).clamp(0, 0x10)),
-        };
-        if (nx, ny) != (o.x, o.y) && collision::wall_free(&self.level, nx, ny, hx, hy) {
-            let o = &mut self.level.objects[i];
-            o.x = nx;
-            o.y = ny;
-        }
-    }
-
     fn bumped_member(&mut self, i: usize, b: Blocker) -> bool {
         let Blocker::Member(m) = b else { return false };
         if !self.party[m].alive() {
@@ -409,7 +387,7 @@ impl World {
     /// With the ranged flag, a target 4+ cells away gets a ranged roll when its cooldown has
     /// run out. Within half a cell: melee. Otherwise a greedy cardinal step, along x until
     /// within a quarter cell, then along y; a step blocked by a living member targets it for
-    /// melee, any other block gives up (D-K2).
+    /// melee, any other block gives up (D-K2), unless the target is in reach: melee (D-F5).
     fn monster_chase(&mut self, i: usize, scripts: Option<&Scripts>) {
         let Some(m) = self.valid_target(i) else {
             ai(&mut self.level.objects[i]).drop_target();
@@ -458,10 +436,9 @@ impl World {
         match self.monster_step_zone(i, true) {
             Ok(()) => run_script(&mut self.level.objects[i], scripts, &mut self.rng),
             Err(b) => {
-                if self.bumped_member(i, b) {
-                    if let Blocker::Member(m) = b {
-                        self.close_to_contact(i, m);
-                    }
+                if self.bumped_member(i, b) || self.in_reach(i, m) {
+                    // blocked by a member (retail), or by anything with the target in reach,
+                    // beside or diagonal, which a step along one axis might never bump (D-F5)
                     self.enter_melee(i);
                 } else {
                     let a = ai(&mut self.level.objects[i]);
@@ -639,41 +616,42 @@ impl World {
         line_of_sight(&self.level, o.cell(), b.cell(), o.monster.as_ref()?.sight)
     }
 
-    /// The reach probe (`melee_reach` `$11514`): a 1-unit slab just outside monster `i`'s
-    /// front face; member `m` is in reach when its box touches it and no wall stands between
-    /// their centres (D-M4). Dying and hidden members, and members elsewhere,
+    /// Is member `m` in monster `i`'s melee reach? Retail probes a 1-unit slab just outside
+    /// the front face (`melee_reach` `$11514`); ours is the party's own test,
+    /// `bodies_in_reach`, so a member that reaches the monster is reached by it (D-F5), with
+    /// no reach through a wall (D-M4). Dying and hidden members, and members elsewhere,
     /// aren't.
     pub fn in_reach(&self, i: usize, m: usize) -> bool {
         let o = &self.level.objects[i];
-        let (hx, hy) = collision::half_extents(o);
-        let (centre, half) = match o.facing & 6 {
-            0 => ((o.x, o.y - hy - 1), (hx, 1)),
-            2 => ((o.x + hx, o.y), (1, hy)),
-            4 => ((o.x, o.y + hy), (hx, 1)),
-            _ => ((o.x - hx - 1, o.y), (1, hy)),
-        };
         let Some(mb) = self.party.get(m) else {
             return false;
         };
         let b = &mb.body;
-        let (mx, my) = collision::half_extents(b);
         mb.level == self.level.index
             && mb.alive()
             && !b.hidden
-            && (b.x - centre.0).abs() <= mx + half.0
-            && (b.y - centre.1).abs() <= my + half.1
-            // D-M4: a wall between the two means nobody is in reach (retail's probe instead
-            // skips member 0 when its slab touches any wall, and goes stale)
-            && crate::attack::clear_between(&self.level, (o.x, o.y), (b.x, b.y))
+            && crate::attack::bodies_in_reach(
+                &self.level,
+                (o.x, o.y),
+                collision::half_extents(o),
+                (b.x, b.y),
+                collision::half_extents(b),
+            )
     }
 
     /// The melee reach search (`melee_reach_party` `$1150C`): retail takes the lowest-index
-    /// member in reach; the monster keeps its target while it is in reach (D-M3).
+    /// member in reach of its front slab; ours keeps the target while it is in reach (D-M3),
+    /// else takes the lowest-index member in reach in front (the way it faces, `dir4`).
     fn reach_search(&self, i: usize) -> Option<usize> {
-        let target = self.level.objects[i].monster.as_ref()?.target;
+        let o = &self.level.objects[i];
+        let target = o.monster.as_ref()?.target;
+        let in_front = |m: usize| {
+            let b = &self.party[m].body;
+            dir4(b.x - o.x, b.y - o.y) == o.facing & 6
+        };
         target
             .filter(|&m| self.in_reach(i, m))
-            .or_else(|| (0..self.party.len().min(4)).find(|&m| self.in_reach(i, m)))
+            .or_else(|| (0..self.party.len().min(4)).find(|&m| self.in_reach(i, m) && in_front(m)))
     }
 
     /// One AI step of monster `i` (`monster_step_zone` `$15316`): for a light-bound monster

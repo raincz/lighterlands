@@ -464,6 +464,207 @@ fn no_way_through_a_wall() {
     }
 }
 
+/// A room with corridor mouths to the south: one cell wide (x 4) for small monsters, two
+/// wide (x 10–11) for full-cell ones.
+const MOUTHS: &str = "
+####################
+#..................#
+#..................#
+#..................#
+#..................#
+####.#####..########
+####.#####..########
+####.#####..########
+####.#####..########
+####################
+";
+
+/// Member 0 attacks creature `i` (chasing it, territory the whole map) until both have
+/// struck: the ticks of the member's first blow and the monster's, else what happened.
+fn both_strike(w: &mut World, i: usize, max: u32) -> Result<(u32, u32), String> {
+    let a = w.level.objects[i].monster.as_mut().unwrap();
+    a.state = CHASE;
+    a.target = Some(0);
+    assert!(w.order_attack(0, i));
+    let (mut ours, mut theirs) = (None, None);
+    for t in 0..max {
+        w.step();
+        ours = ours.or((w.party[0].blows > 0).then_some(t));
+        theirs = theirs.or((w.level.objects[i].monster.as_ref().unwrap().blows > 0).then_some(t));
+        if let (Some(a), Some(b)) = (ours, theirs) {
+            return Ok((a, b));
+        }
+    }
+    let (b, o) = (&w.party[0].body, &w.level.objects[i]);
+    Err(format!(
+        "member blow {ours:?}, monster blow {theirs:?}: member ({:#x}, {:#x}), monster ({:#x}, \
+         {:#x}) state {}",
+        b.x,
+        b.y,
+        o.x,
+        o.y,
+        o.monster.as_ref().unwrap().state
+    ))
+}
+
+/// D-F5 (the user's report, 2026-12-08: a Minotaur walked toward a spot it could hit from,
+/// but never got there while the member hit it): a member next to a monster in a corridor
+/// mouth, beside it or diagonal, off the lattice after a big step, was in its own reach, but
+/// the monster's chase step along one axis was blocked by the wall (not the member), so it
+/// gave up, looked, chased and gave up again; retail's front slab, one unit thick, also missed
+/// a member a few units off. Reach is now one symmetric rule and a blocked chase with the
+/// target in reach starts melee: from every side and step, small and full-cell monsters
+/// strike back within 60 ticks of the member's first blow (before: 312 of 7680 approaches in
+/// this room waited 140–170 ticks or for good).
+#[test]
+fn the_monster_strikes_back() {
+    let mut late = Vec::new();
+    for (ty, mon) in [
+        ("monster7", (0x480, 0x580)),
+        ("monster7", (0x480, 0x5c0)),
+        ("monster4", (0xb00, 0x580)),
+        ("monster4", (0xb00, 0x5c0)),
+    ] {
+        for step in [0x20, 0x40, 0x80] {
+            for sx in (0x180..0x12c0).step_by(0x90) {
+                for sy in [0x140, 0x250, 0x3a8] {
+                    let Some(mut w) = common::wizard_in(MOUTHS, 0.0, 0.0) else {
+                        return;
+                    };
+                    (w.party[0].body.x, w.party[0].body.y) = (sx, sy);
+                    w.party[0].step = step;
+                    give(&mut w, 0, "tsword", HAND, json!({"charges": 99, "max": 99}));
+                    let i = w.place(
+                        ty,
+                        mon.0,
+                        mon.1,
+                        json!({"hp": 30000, "home": [0, 0], "range": [64, 64], "aggression": 5}),
+                    );
+                    match both_strike(&mut w, i, 600) {
+                        Ok((a, b)) if b <= a + 60 => {}
+                        r => late.push(format!(
+                            "{ty} step {step:#x} from ({sx:#x}, {sy:#x}): {r:?}"
+                        )),
+                    }
+                }
+            }
+        }
+    }
+    assert!(late.is_empty(), "{} late: {late:#?}", late.len());
+}
+
+/// D-F5 in an open room: from eight headings, off the lattice, at every step size, a small
+/// and a full-cell monster and the member both strike.
+#[test]
+fn both_reach_from_every_side() {
+    for ty in ["monster7", "monster4"] {
+        for step in [0x20, 0x30, 0x60] {
+            for (dx, dy) in [
+                (0, -3),
+                (3, -3),
+                (3, 0),
+                (3, 3),
+                (0, 3),
+                (-3, 3),
+                (-3, 0),
+                (-3, -3),
+            ] {
+                for off in [(0, 0), (0x1f, 0x11), (-0x24, 0x0c)] {
+                    let Some(mut w) = common::wizard_in(ROOM, 0.0, 0.0) else {
+                        return;
+                    };
+                    w.party[0].body.x = at(12.5) + dx * 0xa0 + off.0;
+                    w.party[0].body.y = at(4.5) + dy * 0x60 + off.1;
+                    w.party[0].step = step;
+                    give(&mut w, 0, "tsword", HAND, json!({"charges": 99, "max": 99}));
+                    let i = monster(&mut w, ty, 12.5, 4.5, json!({"hp": 30000, "aggression": 5}));
+                    let r = both_strike(&mut w, i, 400);
+                    assert!(
+                        r.as_ref().is_ok_and(|&(a, b)| b <= a + 60),
+                        "{ty} step {step:#x} from ({dx}, {dy}) {off:x?}: {r:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// D-F5 is symmetric: wherever a member and a monster stand, the member reaches the monster
+/// exactly when the monster reaches the member, walls included (D-M4), whatever the
+/// monster's facing; and reach is the boxes less than 0x20 apart on both axes.
+#[test]
+fn reach_is_symmetric() {
+    let Some(mut w) = common::wizard_in(ROOM, 0.0, 0.0) else {
+        return;
+    };
+    let width = w.level.width;
+    for y in 1..4 {
+        w.level.tiles[(y * width + 13) as usize].block_west = true;
+    }
+    w.level.walls_version += 1;
+    for ty in ["monster7", "monster4"] {
+        let i = monster(&mut w, ty, 13.0, 3.5, json!({"hp": 500}));
+        let oh = ll_sim::collision::half_extents(&w.level.objects[i]);
+        let (mut reached, mut walled) = (0, 0);
+        for facing in [0, 2, 4, 6] {
+            w.level.objects[i].facing = facing;
+            for x in (at(10.0)..at(16.0)).step_by(0x0d) {
+                for y in (at(1.5)..at(6.0)).step_by(0x0b) {
+                    w.party[0].body.x = x;
+                    w.party[0].body.y = y;
+                    let o = &w.level.objects[i];
+                    let gap = ((o.x - x).abs() - 0x40 - oh.0, (o.y - y).abs() - 0x40 - oh.1);
+                    let ours = w.in_melee_reach(0, i);
+                    assert_eq!(ours, w.in_reach(i, 0), "{ty} f{facing} at ({x:#x}, {y:#x})");
+                    let near = gap.0 < 0x20 && gap.1 < 0x20;
+                    assert!(!ours || near, "{ty}: {gap:x?}");
+                    reached += ours as u32;
+                    walled += (near && !ours) as u32;
+                }
+            }
+        }
+        assert!(
+            reached > 0 && walled > 0,
+            "{ty}: {reached} in reach, {walled} walled off"
+        );
+    }
+}
+
+/// D-F5 keeps the wall rule (D-M4): a member and a chasing monster just across a wall, their
+/// boxes less than 0x20 apart, never strike each other.
+#[test]
+fn no_blows_either_way_through_a_wall() {
+    for ty in ["monster7", "monster4"] {
+        for dy in [0.0, 0.4, 1.1] {
+            let Some(mut w) = common::wizard_in(ROOM, 12.75, 4.5 + dy) else {
+                return;
+            };
+            let width = w.level.width;
+            for y in 1..8 {
+                w.level.tiles[(y * width + 13) as usize].block_west = true;
+            }
+            w.level.walls_version += 1;
+            give(&mut w, 0, "tsword", HAND, json!({"charges": 99, "max": 99}));
+            let half = if ty == "monster4" { 0.5 } else { 0.25 };
+            let i = monster(
+                &mut w,
+                ty,
+                13.0 + half + 0.0625,
+                4.5,
+                json!({"hp": 500, "aggression": 9}),
+            );
+            assert!(both_strike(&mut w, i, 400).is_err());
+            assert_eq!(w.party[0].blows, 0, "{ty} {dy}");
+            assert_eq!(
+                w.level.objects[i].monster.as_ref().unwrap().blows,
+                0,
+                "{ty} {dy}"
+            );
+            assert!(w.party[0].body.x <= at(13.0) - 0x40, "on its side");
+        }
+    }
+}
+
 /// combat.md "Ranged attacks", C10 (tools/retail_cases/C10.py): combat 1, magic 2, a
 /// 15-charge bow against a still monster of defence 0. The first arrow comes 7 ticks after
 /// the order, then one every 25; each shot costs 1–3 charges (the last clamped to leave 1),

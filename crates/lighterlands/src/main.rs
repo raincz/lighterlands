@@ -1765,7 +1765,7 @@ fn menu_style(tool: Option<usize>, magic: bool) -> ui::Style {
 }
 
 /// The wizard's step size, in position units: whole multiples of 16, the lattice monsters
-/// move on (6.25 % of a cell), so the wizard never stands between their positions (D-M10),
+/// move on (6.25 % of a cell), so the wizard never stands between their positions (D-F5),
 /// diagonals included (a step moves the full amount on each axis). From 16 to half a cell:
 /// a longer step could carry its box past a wall edge between two ticks.
 const STEP_INC: i32 = 0x10;

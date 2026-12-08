@@ -592,10 +592,11 @@ fn melee_cadence() {
     }
 }
 
-/// monsters.md, State 7 reach probe (`$11514`) with D-M3 and D-M4: the probe is a 1-unit
-/// slab outside the monster's front face; a member whose box touches it is in reach. The
-/// monster keeps its target while it is in reach (retail re-picks the lowest index), and a
-/// wall touching the slab means nobody is in reach (retail's stale-reach quirk).
+/// monsters.md, State 7 reach probe (`$11514`) with D-M3, D-M4 and D-F5: retail's probe is a
+/// 1-unit slab outside the monster's front face; ours is the party's reach (boxes less than
+/// 0x20 apart), so both members touching the front are in reach. The monster keeps its
+/// target while it is in reach (retail re-picks the lowest index), and a wall between means
+/// nobody is in reach (retail's stale-reach quirk).
 #[test]
 fn reach_keeps_the_target_and_stops_at_walls() {
     let Some(mut w) = common::wizard_in(ROOM, 6.0, 4.25) else {
@@ -605,7 +606,7 @@ fn reach_keeps_the_target_and_stops_at_walls() {
     let i = monster(&mut w, "monster7", 5.5, 4.5, 2, json!({}));
     assert!(
         w.in_reach(i, 0) && w.in_reach(i, other),
-        "both touch the slab"
+        "both touch its front"
     );
     let a = ai(&mut w, i);
     a.state = MELEE;
@@ -616,7 +617,7 @@ fn reach_keeps_the_target_and_stops_at_walls() {
     assert_eq!(w.level.objects[i].anim.script, 2, "swinging");
     w.party.truncate(1);
 
-    // a wall on the east edge of the monster's cell, touching its slab
+    // a wall on the east edge of the monster's cell, between it and the member
     w.level.objects[i].x = at(5.75);
     w.move_member_to(0, 0, at(6.25), at(4.5));
     assert!(w.in_reach(i, 0), "no wall: in reach");
