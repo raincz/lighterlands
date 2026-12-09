@@ -27,10 +27,12 @@
 //! sheet fits its quarter of the window, `settings::Scales::of`), placed by `place`.
 //!
 //! Items move by the cursor (D-C11): a click (or a press) picks an item up, a click on
-//! another slot (or the release of a drag over it) puts it there, swapping. Another member's
-//! sheet takes it too (`World::give`, D-C17) while that member is in giving reach of the
-//! item's owner (`World::can_give`, D-C16); a sheet out of reach of the member whose item is
-//! on the cursor (with none, of the leader) is dimmed, live, and refuses drops.
+//! another slot (or the release of a drag over it) puts it there, swapping. The boxes of a
+//! chest or book in the hand act as slots (`World::move_item`), taking only what their
+//! container holds. Another member's sheet takes it too (`World::give`, D-C17) while that
+//! member is in giving reach of the item's owner (`World::can_give`, D-C16); a sheet out of
+//! reach of the member whose item is on the cursor (with none, of the leader) is dimmed,
+//! live, and refuses drops.
 
 use crate::player_panel::{self, MARGIN, OUTER_ALPHA, Rect4};
 use ll_render::Gpu;
@@ -38,7 +40,7 @@ use ll_render::assets::{Image, load_png};
 use ll_render::ui::{Anchor, Canvas, Font, Overlay, Sprites};
 use ll_sim::World;
 use ll_sim::behaviour::ItemKind;
-use ll_sim::items::{ARMOUR_SLOT, HAND};
+use ll_sim::items::{ARMOUR_SLOT, HAND, Place};
 use ll_sim::sheet::Life;
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -301,8 +303,8 @@ pub fn place(
 
 /// What the sheets show besides the world: the front end's state.
 pub struct Input {
-    /// The item on the cursor: its owner and slot.
-    pub held: Option<(usize, usize)>,
+    /// The item on the cursor: its owner and place.
+    pub held: Option<(usize, Place)>,
     pub cursor: Option<(f32, f32)>,
     /// The member whose giving reach decides which sheets are dimmed: the owner of the item
     /// on the cursor, else the leader.
@@ -613,7 +615,7 @@ impl Draw<'_> {
         self.frames();
         let mb = &world.party[m];
         let here = mb.level == world.level.index;
-        let held = input.held.filter(|&(hm, _)| hm == m).map(|(_, s)| s);
+        let held = input.held.filter(|&(hm, _)| hm == m).map(|(_, p)| p);
         // a drop target lights while an item is on the cursor, unless the sheet refuses it
         let lit = |t: Target| input.held.is_some() && !dimmed && hovered == Some(t);
         // the pack, the hand, the worn shield
@@ -716,7 +718,7 @@ impl Draw<'_> {
         let (mx, my) = self.p(MOUTH_AT);
         let eating = input
             .held
-            .is_some_and(|(hm, s)| crate::cursor::edible(world, hm, s))
+            .is_some_and(|(hm, p)| crate::cursor::edible(world, hm, p))
             && hovered == Some(Target::Mouth);
         let mouth = if eating { "mouth_eating" } else { "mouth" };
         let mw = if self.piece(mouth, mx, my) {
@@ -873,7 +875,7 @@ impl Draw<'_> {
         s: usize,
         (x, y): (i32, i32),
         frame: &str,
-        held: Option<usize>,
+        held: Option<Place>,
         lit: bool,
         here: bool,
     ) {
@@ -888,7 +890,7 @@ impl Draw<'_> {
             corners(&mut self.c, x - 1, y - 1, 18, 18, ink);
         }
         if let Some(i) = world.slot(m, s).filter(|_| here) {
-            self.item(world, m, i, (x, y), held == Some(s));
+            self.item(world, m, i, (x, y), held == Some(Place::Slot(s)));
         }
         self.zones.push(((x, y, 16, 16), Target::Slot(s)));
     }
@@ -918,29 +920,26 @@ impl Draw<'_> {
         }
     }
 
-    /// The six boxes of a chest or book in the hand (only those open, interaction.md); a
+    /// The six boxes of a chest or book in the hand (only those open, interaction.md), which
+    /// act as slots (`cursor::place_click`): each box's item (faded while on the cursor); a
     /// book's current page's frame in the high colour (a drop target's lit frame over it).
     fn containers(
         &mut self,
         world: &World,
         m: usize,
-        held: Option<usize>,
+        held: Option<Place>,
         lit: &dyn Fn(Target) -> bool,
         here: bool,
     ) {
-        let hand = world.slot_object(m, HAND).filter(|_| here);
-        let kind = hand.and_then(|o| o.item_kind());
-        if !matches!(kind, Some(ItemKind::Chest | ItemKind::Book)) {
+        let Some(c) = world.open_container(m).filter(|_| here) else {
             return;
-        }
-        let _ = held;
-        let page = hand
-            .filter(|_| kind == Some(ItemKind::Book))
+        };
+        // an empty book has no current page
+        let page = world
+            .book_page(c)
+            .and_then(|_| world.level.objects.get(c))
+            .filter(|o| o.item_kind() == Some(ItemKind::Book))
             .map(|o| o.page as usize);
-        let inside = world
-            .slot(m, HAND)
-            .map(|i| world.contents(i).to_vec())
-            .unwrap_or_default();
         let n = world
             .rules
             .rules()
@@ -964,8 +963,8 @@ impl Draw<'_> {
                 let ink = if on { self.ink.label } else { self.ink.rope };
                 corners(&mut self.c, x - 1, y - 1, 18, 18, ink);
             }
-            if let Some(&i) = inside.get(k) {
-                self.item(world, m, i, (x, y), false);
+            if let Some(i) = world.content(c, k) {
+                self.item(world, m, i, (x, y), held == Some(Place::Content(k)));
             }
             self.zones.push(((x, y, 16, 16), Target::Content(k)));
         }
@@ -977,7 +976,7 @@ impl Draw<'_> {
         &mut self,
         world: &World,
         m: usize,
-        held: Option<usize>,
+        held: Option<Place>,
         hovered: Option<Target>,
         here: bool,
     ) {
@@ -986,10 +985,8 @@ impl Draw<'_> {
         }
         let shown = match hovered {
             Some(Target::Slot(s)) => world.slot(m, s),
-            Some(Target::Content(k)) => world
-                .slot(m, HAND)
-                .and_then(|i| world.contents(i).get(k).copied()),
-            _ => held.or(Some(HAND)).and_then(|s| world.slot(m, s)),
+            Some(Target::Content(k)) => world.item_at(m, Place::Content(k)),
+            _ => world.item_at(m, held.unwrap_or(Place::Slot(HAND))),
         };
         let Some(i) = shown else { return };
         let (name, detail) = describe_parts(world, m, i);
@@ -1169,8 +1166,8 @@ fn describe_scroll(world: &World, m: usize, i: usize) -> (String, String) {
 }
 
 /// What an item (member `m`'s, shown on its sheet) is: its name and what its numbers mean
-/// for its kind. A scroll: its spell and power; a book: its current page (of its six) and
-/// that page's scroll.
+/// for its kind. A scroll: its spell and power; a book: its current page (which of its six
+/// slots) and that page's scroll, or EMPTY for a book without pages.
 pub fn describe_parts(world: &World, m: usize, i: usize) -> (String, String) {
     let Some(o) = world.level.objects.get(i) else {
         return (String::new(), String::new());
@@ -1178,14 +1175,13 @@ pub fn describe_parts(world: &World, m: usize, i: usize) -> (String, String) {
     match o.item_kind() {
         Some(ItemKind::Scroll) => return describe_scroll(world, m, i),
         Some(ItemKind::Book) => {
-            let page = match world.book_page(i) {
+            return match world.book_page(i) {
                 Some(s) => {
                     let (n, p) = describe_scroll(world, m, s);
-                    format!("{n} {p}")
+                    (format!("BOOK P{}", o.page + 1), format!("{n} {p}"))
                 }
-                None => "EMPTY".to_string(),
+                None => ("BOOK".to_string(), "EMPTY".to_string()),
             };
-            return (format!("BOOK P{}", o.page + 1), page);
         }
         _ => {}
     }
@@ -1208,7 +1204,7 @@ pub fn describe_parts(world: &World, m: usize, i: usize) -> (String, String) {
             world.rules.rules().armour.shields.at(o.frame as i32)
         ),
         Some(ItemKind::Bow) => format!("CHARGES {}", o.charges),
-        Some(ItemKind::Chest | ItemKind::Book) => format!("HOLDS {}", o.contents.len()),
+        Some(ItemKind::Chest | ItemKind::Book) => format!("HOLDS {}", world.contents(i).len()),
         _ if it.and_then(|it| it.melee).is_some() => format!("CONDITION {}", o.charges),
         _ => String::new(),
     };
@@ -1243,14 +1239,21 @@ mod tests {
         assert_eq!(describe_item(&w, 0, book), "BOOK P1 FIREBALL 50/50");
         w.level.objects[book].page = 4;
         assert_eq!(describe_item(&w, 0, book), "BOOK P5 FREEZE 50/50");
-        let freeze = w.contents(book)[4];
+        let freeze = w.content(book, 4).unwrap();
         w.level.objects[freeze].charges = 1;
         assert_eq!(describe_item(&w, 0, freeze), "FREEZE SPENT");
         w.party[0].sheet.magic_level = 1;
         assert_eq!(describe_item(&w, 0, freeze), "SCROLL SPENT");
+        // a book with a gap: the page number is the slot's
+        w.party[0].sheet.magic_level = 4;
         let last = w.slot(0, 15).unwrap();
-        w.level.objects[last].page = 5;
-        assert_eq!(describe_item(&w, 0, last), "BOOK P6 EMPTY");
+        let first = w.content(last, 0).unwrap();
+        w.level.objects[last].contents.insert(0, None);
+        w.level.objects[last].page = 1;
+        let (n, p) = describe_scroll(&w, 0, first);
+        assert_eq!(describe_item(&w, 0, last), format!("BOOK P2 {n} {p}"));
+        w.level.objects[last].contents.clear();
+        assert_eq!(describe_item(&w, 0, last), "BOOK EMPTY");
     }
 
     type R = (i32, i32, i32, i32);

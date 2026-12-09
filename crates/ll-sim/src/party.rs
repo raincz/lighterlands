@@ -288,7 +288,7 @@ impl World {
                 let p = serde_json::json!({"spell": spell, "charges": power, "max": power});
                 let s = self.place(ty, x, y, p);
                 self.level.objects[s].carried = true;
-                self.level.objects[item].contents.push(s);
+                self.level.objects[item].contents.push(Some(s));
             }
         }
         self.carry_sync();

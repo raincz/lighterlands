@@ -108,6 +108,7 @@ These are in party.md (inventory) and movement.md (throw flight). The parts that
 
 ## Containers, giving, FORCE (inventory screen)
 - **Containers** open only in the inventory screen, as the hand item of the shown member. The screen then shows their six slots (`+0x12 +0x18 +0x1C +0x20 +0x22 +0x24`).
+- **The content boxes work as the screen's other slots**, for a chest and a book alike: an item can be taken out of any box, put into any box, and moved from one box to another within the same container (for a book: scrolls reordered between its pages). Confirmed in play by the user (2026-12-09).
 - **What a container takes:**
   - a chest takes anything except a chest, and puts out a torch;
   - a book takes only scrolls;

@@ -6,7 +6,7 @@
 //! **Casting.** Only a scroll or a book in the hand casts (`World::order_cast`, the click
 //! `$AD80-$AE2A`): the clicked cell must be visible from the caster (`visibility_flood`
 //! `$C3A4`, `World::visible_cells`); a book casts its current page, and a click on a page that
-//! can't be cast (empty, spent or above the caster's magic level) only turns the page. Then
+//! can't be cast (spent or above the caster's magic level) only turns the page. Then
 //! command 8 (`cmd_cast` `$137C2`): the velocity toward the point (`vec_toward`, `$40`; the
 //! caster's own spot flies south), and the cast script at tick period 2, one step every 3rd
 //! game tick. At its release (event 1, `$13F8C`) an empty hand casts nothing; a book in the
@@ -24,7 +24,8 @@
 //! arise); each boost and light timer runs on its own (D-S4); UNLOCK's side test reads the
 //! target (D-S6); the UNDEAD bolt heals a creature up to its starting HP (D-S7); a poison
 //! cloud never heals (D-T7); LIGHT's tables are clamped at level 17 (D-T1); a HEAL during the
-//! death animation cancels the death (D-F4); book pages close up when one is taken out (D-S8).
+//! death animation cancels the death (D-F4); a book's slots stay put and its page skips the empty
+//! ones, and an empty book does nothing (D-S8).
 
 use crate::behaviour::{Effect, ItemKind, UseOn};
 use crate::collision::{self, Avoids, Blocker, Mover};
@@ -51,13 +52,13 @@ pub enum CastTarget {
 pub enum CastClick {
     /// The cast is ordered: now, or once the member is free (D-C5).
     Ordered,
-    /// The book's current page can't be cast (empty, spent, or above the caster's magic
-    /// level): the page was turned instead.
+    /// The book's current page can't be cast (spent, or above the caster's magic level):
+    /// the page was turned instead.
     PageTurned,
     /// The cursor was on an altar: the spell item is used on it (command 4).
     Altar,
-    /// Nothing happened: no spell item in the hand, a spent or unreadable scroll, a cell the
-    /// caster can't see, a game without magic, or a member that can't act.
+    /// Nothing happened: no spell item in the hand, a spent or unreadable scroll, an empty
+    /// book, a cell the caster can't see, a game without magic, or a member that can't act.
     Refused,
 }
 
@@ -242,17 +243,44 @@ impl World {
             .map(CastTarget::Member)
     }
 
-    /// The page a book shows (`+0x12`): the scroll in its current slot, if any.
+    /// The page a book shows (`+0x12`): the scroll in its current slot, if any (none only
+    /// for an empty book: the page skips empty slots, D-S8).
     pub fn book_page(&self, book: usize) -> Option<usize> {
         let o = self.level.objects.get(book)?;
-        o.contents.get(o.page as usize).copied()
+        self.content(book, o.page as usize)
     }
 
-    /// Turn book `book`'s page (`+12 <- +18 <- … <- old +12`): the next of its six slots.
+    /// Turn book `book`'s page: the next of its six slots that holds a scroll, wrapping
+    /// (retail rotates the slots, `+12 <- +18 <- … <- old +12`, and turns onto empty ones
+    /// too; D-S8). A book with one page stays on it; an empty one doesn't turn.
     pub fn turn_page(&mut self, book: usize) {
+        self.next_page(book, 1);
+    }
+
+    /// A book whose current slot is empty (its scroll taken out) turns to its next page
+    /// (D-S8); an empty book keeps its slot. Run after every change to a container.
+    pub(crate) fn settle_page(&mut self, book: usize) {
+        if self.book_page(book).is_none() {
+            self.next_page(book, 0);
+        }
+    }
+
+    /// Book `book`'s page to the first slot holding a scroll, `from` slots after the
+    /// current one onward (wrapping).
+    fn next_page(&mut self, book: usize, from: usize) {
         let n = self.rules.rules().items.container_slots.max(1);
-        if let Some(o) = self.level.objects.get_mut(book) {
-            o.page = ((o.page as usize + 1) % n) as u8;
+        let Some(o) = self.level.objects.get(book) else {
+            return;
+        };
+        if o.item_kind() != Some(ItemKind::Book) {
+            return;
+        }
+        let page = o.page as usize;
+        let next = (from..from + n)
+            .map(|d| (page + d) % n)
+            .find(|&k| self.content(book, k).is_some());
+        if let Some(k) = next {
+            self.level.objects[book].page = k as u8;
         }
     }
 
@@ -370,9 +398,11 @@ impl World {
             return Plan::Altar(i);
         }
         if kind == Some(ItemKind::Book) {
-            match self.book_page(hand).filter(|&s| self.castable(m, s)) {
-                Some(s) => Plan::Cast(s),
-                None => Plan::TurnPage(hand),
+            match self.book_page(hand) {
+                Some(s) if self.castable(m, s) => Plan::Cast(s),
+                Some(_) => Plan::TurnPage(hand),
+                // an empty book does nothing (D-S8)
+                None => Plan::Refused,
             }
         } else if self.castable(m, hand) {
             Plan::Cast(hand)
@@ -389,10 +419,7 @@ impl World {
             return 0;
         };
         let mut items: Vec<usize> = mb.slots.iter().flatten().copied().collect();
-        let inside: Vec<usize> = items
-            .iter()
-            .flat_map(|&i| self.contents(i).to_vec())
-            .collect();
+        let inside: Vec<usize> = items.iter().flat_map(|&i| self.contents(i)).collect();
         items.extend(inside);
         let mut n = 0;
         for i in items {
@@ -411,7 +438,7 @@ impl World {
     pub(crate) fn start_cast(&mut self, m: usize, order: CastOrder) {
         let hand = self.slot(m, HAND);
         let in_hand = hand == Some(order.scroll)
-            || hand.is_some_and(|h| self.level.objects[h].contents.contains(&order.scroll));
+            || hand.is_some_and(|h| self.level.objects[h].contents.contains(&Some(order.scroll)));
         if !in_hand || !self.castable(m, order.scroll) {
             return;
         }
@@ -510,7 +537,7 @@ impl World {
             self.turn_page(hand);
         }
         let s = c.order.scroll;
-        let in_hand = hand == s || (book && self.level.objects[hand].contents.contains(&s));
+        let in_hand = hand == s || (book && self.level.objects[hand].contents.contains(&Some(s)));
         let Some(o) = self.level.objects.get(s) else {
             return;
         };

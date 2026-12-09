@@ -123,7 +123,7 @@ impl World {
                     .slots
                     .iter()
                     .flatten()
-                    .any(|&s| s == i || self.contents(s).contains(&i))
+                    .any(|&s| s == i || self.content_slots(s).contains(&Some(i)))
         });
         let spell = o
             .params

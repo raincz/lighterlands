@@ -96,8 +96,10 @@ pub struct Object {
     pub flight: Option<crate::combat::Flight>,
     /// A thrown item in flight (`crate::items`).
     pub thrown: Option<crate::items::Throw>,
-    /// A container's contents (chests, books): indices into the same level's objects.
-    pub contents: Vec<usize>,
+    /// A container's boxes (chests, books): box k holds `contents[k]`, an index into the same
+    /// level's objects, or nothing. Boxes keep their place (an item taken out leaves a gap);
+    /// boxes past the end are empty, and trailing empty ones are trimmed.
+    pub contents: Vec<Option<usize>>,
     /// An item's `+0x1E` / `+0x1F`: condition, charges, fuel, power or nourishment, and its
     /// maximum; an altar's uses left.
     pub charges: i32,
@@ -116,8 +118,9 @@ pub struct Object {
     /// A use request waiting for its next tick (`+0x14` bit 6, `+0x1C`): the item used, or
     /// None.
     pub request: Option<Option<usize>>,
-    /// A book's current page: which of its six slots a cast reads (`+0x12` after the page
-    /// turns; `crate::magic`). Its pages are `contents[0..]`; slots past them are empty.
+    /// A book's current page: which of its six slots a cast reads (`crate::magic`; retail
+    /// rotates the slots into `+0x12` instead, D-S8). It skips empty slots
+    /// (`World::settle_page`).
     pub page: u8,
     /// A spell's effect object (freeze ball, mine, lightning, poison cloud, UNLOCK and
     /// UNDEAD bolts): its rate, power and flight (`crate::magic`).
@@ -168,7 +171,7 @@ impl Object {
             extent: (0, 0),
             glow: o.glow,
             carried: o.carried,
-            contents: o.contents.clone(),
+            contents: o.contents.iter().map(|&c| Some(c)).collect(),
             ..Object::blank().with_params(&o.params)
         }
     }
@@ -955,7 +958,7 @@ impl World {
             it.x = x;
             it.y = y;
         }
-        for c in dest.objects[k].contents.clone() {
+        for c in dest.objects[k].contents.clone().into_iter().flatten() {
             let it = &mut dest.objects[c];
             it.x = x;
             it.y = y;

@@ -372,8 +372,8 @@ fn a_cast_while_casting_waits() {
 // Books
 
 /// magic.md Casting, Casting items and the altar: a book casts its current page and turns
-/// the page at the release; a click on an unusable page (empty, spent, above the level) only
-/// turns the page. Six slots; the altar recharges every page in one use, a charge each.
+/// the page at the release; a click on an unusable page (spent, above the level) only turns
+/// the page. The page skips empty slots (D-S8: retail turns onto them too).
 #[test]
 fn books_turn_their_pages() {
     let Some(mut w) = caster(10.5, 7.5, 2) else {
@@ -394,18 +394,119 @@ fn books_turn_their_pages() {
     assert_eq!(w.level.objects[book].page, 1);
     assert_eq!(w.level.objects[light].charges, 1);
     run_until(&mut w, 40, |w| !w.casting(0)).unwrap();
-    // FREEZE at level 2, then four empty slots, then the spent LIGHT: page turns only
-    for page in [2, 3, 4, 5, 0, 1] {
+    // FREEZE at level 2, then (past the four empty slots) the spent LIGHT: page turns only
+    for page in [0, 1, 0, 1] {
         assert_eq!(w.order_cast(0, x, y, Some(me)), CastClick::PageTurned);
         assert_eq!(w.level.objects[book].page, page);
     }
     assert!(!w.casting(0));
     assert_eq!(w.level.objects[freeze].charges, 50);
-    // taking a page out closes the gap; the current page stays (D-S8)
-    w.level.objects[book].page = 1;
-    assert!(w.container_to_slot(0, 0, 5));
-    assert_eq!(w.book_page(book), Some(freeze));
-    assert_eq!(w.level.objects[book].page, 0);
+}
+
+/// D-S8 (the user's call, 2026-12-09): a book's six slots stay put, gaps and all. A scroll
+/// taken out leaves its slot empty; one put in goes into the slot it is dropped on; two
+/// slots swap. The page skips empty slots when a cast turns it and when an unusable page is
+/// clicked; a page whose scroll is taken out turns to the next one; an empty book does
+/// nothing.
+#[test]
+fn book_slots_keep_their_gaps() {
+    use ll_sim::items::Place::{Content, Slot};
+    let Some(mut w) = caster(10.5, 7.5, 4) else {
+        return;
+    };
+    let book = common::give(&mut w, 0, "tbook", 0, json!({"charges": 50, "max": 50}));
+    let a = scroll(&mut w, 0, 1, LIGHT);
+    let b = scroll(&mut w, 0, 2, LIGHT);
+    let c = scroll(&mut w, 0, 3, ARMOUR);
+    let freeze = scroll(&mut w, 0, 4, FREEZE);
+    // into chosen slots: 1, 3 and 5 (0, 2 and 4 empty)
+    assert!(w.move_item((0, Slot(1)), (0, Content(1))));
+    assert_eq!(
+        w.level.objects[book].page, 1,
+        "an empty book's page finds its first scroll"
+    );
+    assert!(w.move_item((0, Slot(2)), (0, Content(3))));
+    assert!(w.move_item((0, Slot(3)), (0, Content(5))));
+    let slots = |w: &World| w.level.objects[book].contents.clone();
+    assert_eq!(slots(&w), [None, Some(a), None, Some(b), None, Some(c)]);
+    // casting turns past the gaps: 1 → 3 → 5 → 1
+    let me = CastTarget::Member(0);
+    let (x, y) = (w.party[0].body.x, w.party[0].body.y);
+    for (cast, next) in [(a, 3), (b, 5)] {
+        assert_eq!(w.order_cast(0, x, y, Some(me)), CastClick::Ordered);
+        run_until(&mut w, 40, |w| !w.casting(0)).unwrap();
+        assert_eq!(w.level.objects[cast].charges, 1);
+        assert_eq!(w.level.objects[book].page, next);
+    }
+    // an unusable page turns past the gaps too: 5 → 1 (spent) → 3 (spent) → 5
+    w.party[0].sheet.magic_level = 1;
+    for page in [1, 3, 5] {
+        assert_eq!(w.order_cast(0, x, y, Some(me)), CastClick::PageTurned);
+        assert_eq!(w.level.objects[book].page, page);
+    }
+    // taking out the current page's scroll: its slot stays empty, the page turns on
+    assert!(w.move_item((0, Content(5)), (0, Slot(6))));
+    assert_eq!(slots(&w), [None, Some(a), None, Some(b)]);
+    assert_eq!(w.level.objects[book].page, 1);
+    // taking out another page leaves the current one
+    assert!(w.move_item((0, Content(3)), (0, Slot(7))));
+    assert_eq!(
+        (slots(&w), w.level.objects[book].page),
+        (vec![None, Some(a)], 1)
+    );
+    // into a chosen empty slot, and a swap within the book
+    assert!(w.move_item((0, Slot(4)), (0, Content(4))));
+    assert!(w.move_item((0, Content(4)), (0, Content(1))));
+    assert_eq!(slots(&w), [None, Some(freeze), None, None, Some(a)]);
+    assert_eq!(
+        w.book_page(book),
+        Some(freeze),
+        "the current slot now holds FREEZE"
+    );
+    // only a scroll goes in
+    let food = common::give(&mut w, 0, "tfood", 8, json!({}));
+    assert!(!w.move_item((0, Slot(8)), (0, Content(0))));
+    assert!(
+        !w.move_item((0, Content(1)), (0, Slot(8))),
+        "no food back into the book"
+    );
+    assert_eq!(w.slot(0, 8), Some(food));
+    // empty: the click does nothing, the page stays
+    assert!(w.move_item((0, Content(1)), (0, Slot(9))));
+    assert!(w.move_item((0, Content(4)), (0, Slot(10))));
+    assert!(slots(&w).is_empty());
+    assert_eq!(w.hand_spell(0), None);
+    let page = w.level.objects[book].page;
+    assert_eq!(w.order_cast(0, x, y, Some(me)), CastClick::Refused);
+    assert_eq!(w.level.objects[book].page, page);
+}
+
+/// Altars and the FORCE button recharge every page of a book with gaps (interaction.md,
+/// Altars; Containers, giving, FORCE).
+#[test]
+fn a_book_with_gaps_recharges() {
+    use ll_sim::items::Place::{Content, Slot};
+    let Some(mut w) = caster(10.5, 7.5, 4) else {
+        return;
+    };
+    let book = common::give(&mut w, 0, "tbook", 0, json!({"charges": 50, "max": 50}));
+    let a = scroll(&mut w, 0, 1, LIGHT);
+    let b = scroll(&mut w, 0, 2, LIGHT);
+    assert!(w.move_item((0, Slot(1)), (0, Content(2))));
+    assert!(w.move_item((0, Slot(2)), (0, Content(4))));
+    assert_eq!(
+        w.level.objects[book].contents,
+        [None, None, Some(a), None, Some(b)]
+    );
+    w.level.objects[a].charges = 1;
+    w.level.objects[b].charges = 1;
+    w.party[0].sheet.force = 10;
+    assert!(w.force_button(0));
+    assert_eq!(
+        (w.level.objects[a].charges, w.level.objects[b].charges),
+        (2, 2)
+    );
+    assert_eq!(w.party[0].sheet.force, 8);
 }
 
 // ----------------------------------------------------------------------------------------
@@ -526,7 +627,7 @@ fn darkness() {
     let torch = common::give(&mut w, 0, "ttorch", 1, json!({"charges": 36, "max": 99}));
     let chest = common::give(&mut w, 0, "tchest", 2, json!({}));
     let inside = common::give(&mut w, 0, "ttorch", 3, json!({"charges": 36, "max": 99}));
-    w.level.objects[chest].contents.push(inside);
+    w.level.objects[chest].contents.push(Some(inside));
     w.party[0].slots[3] = None;
     let other = common::give(&mut w, k, "ttorch", 1, json!({"charges": 36, "max": 99}));
     for t in [torch, inside, other] {
@@ -844,8 +945,8 @@ fn unlock_a_west_wall_lock_from_its_face_only() {
 
 /// `cast_click` says what a cast click would do, doing nothing: with the item that would be
 /// in the hand (the hand item, or the item on the cursor a click puts there first). It agrees
-/// with `order_cast`: out of sight or spent is refused, a book's unusable page turns, an altar
-/// takes the item.
+/// with `order_cast`: out of sight, spent or an empty book is refused, a book's unusable page
+/// turns, an altar takes the item.
 #[test]
 fn a_cast_click_previewed() {
     let Some(mut w) = caster(10.5, 7.5, 4) else {
@@ -866,10 +967,14 @@ fn a_cast_click_previewed() {
     run_until(&mut w, 40, |w| !w.casting(0)).unwrap();
     assert!(w.level.objects[fb].spent());
     assert_eq!(w.cast_click(0, fb, x, y, None), CastClick::Refused, "spent");
-    // a book on an empty page turns it; an altar takes the item
+    // an empty book does nothing (D-S8); a book on a spent page turns it; an altar takes
+    // the item
     let book = common::give(&mut w, 0, "tbook", 2, json!({"charges": 50, "max": 50}));
+    assert_eq!(w.cast_click(0, book, x, y, None), CastClick::Refused);
+    w.level.objects[book].contents = vec![Some(fb), None, Some(fb)];
     assert_eq!(w.cast_click(0, book, x, y, None), CastClick::PageTurned);
     assert_eq!(w.level.objects[book].page, 0, "only previewed");
+    w.level.objects[book].contents.clear();
     let altar = w.place("altar", at(12.5), at(7.5), json!({}));
     let t = Some(CastTarget::Object(altar));
     assert_eq!(w.cast_click(0, fb, at(12.5), y, t), CastClick::Altar);

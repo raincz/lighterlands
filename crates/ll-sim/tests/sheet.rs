@@ -75,7 +75,7 @@ fn the_wizard_is_a_warrior_with_a_kit() {
         assert_eq!(kind(slot), Some("tbook"));
         let book = w.slot(0, slot).unwrap();
         assert!(w.contents(book).len() <= 6);
-        for &p in w.contents(book) {
+        for p in w.contents(book) {
             let o = &w.level.objects[p];
             assert_eq!((o.charges, o.max_charges, o.carried), (50, 50, true));
             let sp = o.spell().unwrap();
@@ -88,7 +88,7 @@ fn the_wizard_is_a_warrior_with_a_kit() {
     // capacity of (20 + 30)·4
     let books: i32 = (13..16)
         .map(|k| w.slot(0, k).unwrap())
-        .flat_map(|b| std::iter::once(b).chain(w.contents(b).iter().copied()))
+        .flat_map(|b| std::iter::once(b).chain(w.contents(b)))
         .map(|i| w.level.objects[i].weight as i32)
         .sum();
     assert_eq!(w.carried_weight(0), 45 + books);

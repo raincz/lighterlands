@@ -60,14 +60,14 @@
 //!     the name strip stands for the panel: a click makes the member the leader;
 //!     a sheet out of giving reach of the member whose item is on the cursor (else of the
 //!     leader) is dimmed and takes no item
-//!     an item on the cursor: click (or press and drag from) a slot to pick its item up,
-//!       click another slot (or let go over it) to put it there, swapping, the same slot
-//!       to put it back; another member's slot gives it (in reach); then
+//!     an item on the cursor: click (or press and drag from) a slot or a box of the chest
+//!       or book in the hand to pick its item up, click another slot or box (or let go
+//!       over it) to put it there, swapping (a book's box takes only a scroll, a chest's
+//!       anything but a chest), the same one to put it back; another member's slot or box
+//!       gives it (in reach); then
 //!       the mouth, or a member's panel or sheet's name strip   eat or drink it (a
 //!                                        panel or name strip: anything else goes into
 //!                                        its hand)
-//!       click a container box  put it into the chest or book in the hand (a box with no
-//!                              item on the cursor takes its item out to a free slot)
 //!       click a lock, slot, fountain or altar   its owner puts it in the hand and uses it
 //!       click the floor        its owner puts it in the hand, walks there and puts it down
 //!     F eat or drink the leader's hand item   T light or put out its hand torch
@@ -143,7 +143,7 @@ use ll_render::surface::WindowSurface;
 use ll_render::winit;
 use ll_render::{Camera, Renderer, ui};
 use ll_sim::behaviour::ItemKind;
-use ll_sim::items::{HAND, SLOTS};
+use ll_sim::items::{HAND, Place, SLOTS};
 use ll_sim::magic::{CastClick, CastTarget};
 use ll_sim::panel::{Button, Mode};
 use ll_sim::{CELL, Game, TICK_HZ, World};
@@ -371,7 +371,10 @@ fn main() -> Result<()> {
             shoot_at_start(&mut world, at)?;
         }
     }
-    let held = args.hold.filter(|&(m, k)| world.slot(m, k).is_some());
+    let held = args
+        .hold
+        .filter(|&(m, k)| world.slot(m, k).is_some())
+        .map(|(m, k)| (m, Place::Slot(k)));
     // the sheets open at start: --inventory the leader's, --open M
     let mut open: Vec<usize> = args.open.clone();
     if args.inventory {
@@ -893,20 +896,23 @@ impl App {
     /// any more (eaten, thrown, burnt out, put down, its owner died…), clear the cursor. Run
     /// after every click and every tick.
     fn follow_held(&mut self) {
-        let slot = |m: usize, s: usize| self.world.slot(m, s);
+        let at = |m: usize, p: Place| self.world.item_at(m, p);
         match (self.held, self.held_item) {
             (None, _) => self.held_item = None,
-            (Some((m, s)), None) => {
-                self.held_item = slot(m, s);
+            (Some((m, p)), None) => {
+                self.held_item = at(m, p);
                 if self.held_item.is_none() {
                     self.held = None;
                 }
             }
-            (Some((m, s)), Some(obj)) if slot(m, s) == Some(obj) => {}
+            (Some((m, p)), Some(obj)) if at(m, p) == Some(obj) => {}
             (Some((m, _)), Some(obj)) => {
+                let n = self.world.rules.rules().items.container_slots;
                 self.held = (0..SLOTS)
-                    .find(|&k| slot(m, k) == Some(obj))
-                    .map(|k| (m, k));
+                    .map(Place::Slot)
+                    .chain((0..n).map(Place::Content))
+                    .find(|&p| at(m, p) == Some(obj))
+                    .map(|p| (m, p));
                 if self.held.is_none() {
                     self.held_item = None;
                 }
@@ -1064,7 +1070,7 @@ impl App {
         if !self.wizard() || self.shift || self.ctrl {
             return None;
         }
-        let holding = self.held.and_then(|(m, s)| self.world.slot(m, s));
+        let holding = self.held.and_then(|(m, p)| self.world.item_at(m, p));
         let me = self.actor();
         match self.mode() {
             Some(m) => pick_mode_intent(&self.world, &self.cam, (size, c), me, m, holding),
@@ -1354,8 +1360,8 @@ impl App {
         }
     }
 
-    /// A left click on member `m`'s sheet, on `t` (sheets.rs): slots pick up, put back, swap
-    /// and give (`cursor::slot_click`), container boxes take or give out, the mouth eats or
+    /// A left click on member `m`'s sheet, on `t` (sheets.rs): slots and container boxes
+    /// alike pick up, put back, swap and give (`cursor::place_click`), the mouth eats or
     /// drinks, the eye puts to sleep or wakes; the ring's arrows and the FORCE scales act at
     /// once and again while held (`sheet_hold_tick`).
     fn sheet_click(&mut self, m: usize, t: Option<Target>) {
@@ -1377,8 +1383,8 @@ impl App {
             return;
         }
         match t {
-            Target::Slot(s) => cursor::slot_click(w, &mut self.held, m, s),
-            Target::Content(k) => cursor::content_click(w, &mut self.held, m, k),
+            Target::Slot(s) => cursor::place_click(w, &mut self.held, m, Place::Slot(s)),
+            Target::Content(k) => cursor::place_click(w, &mut self.held, m, Place::Content(k)),
             Target::Mouth => {
                 cursor::mouth(w, &mut self.held, m);
             }
@@ -1500,7 +1506,7 @@ impl App {
             return None;
         }
         let item = match self.held {
-            Some((m, s)) => self.world.slot(m, s)?,
+            Some((m, p)) => self.world.item_at(m, p)?,
             None => self.world.slot(self.world.leader, HAND)?,
         };
         let kind = self.world.level.objects[item].item_kind();
@@ -1941,7 +1947,8 @@ fn cast_at_start(world: &mut World, spell: &str, (x, y): (f32, f32)) -> Result<(
             if has(world, i) {
                 return Some((k, None));
             }
-            let n = world.contents(i).iter().position(|&p| has(world, p))?;
+            let n = (0..world.rules.rules().items.container_slots)
+                .find(|&n| world.content(i, n).is_some_and(|p| has(world, p)))?;
             Some((k, Some(n)))
         })
         .with_context(|| format!("the wizard carries no {spell}"))?;

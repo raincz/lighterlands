@@ -1,92 +1,75 @@
-//! The item on the cursor (deviations.md D-C11): the slot whose item the player picked up
-//! on a sheet, with its owner. The item stays in its slot until it
-//! is placed: another slot swaps the two (another member's slot: a give, D-C17, while the
-//! two are in giving reach, D-C16), a container box takes it, the mouth or the member's
-//! corner panel (or its sheet's name strip) eats or drinks it, and a world click (use, put, throw) first puts it into
-//! its owner's hand, since every retail item order acts on the hand item.
+//! The item on the cursor (deviations.md D-C11): the place whose item the player picked up
+//! on a sheet (a slot, or a box of the chest or book in the hand: they act alike, the user's
+//! call 2026-12-09), with its owner. The item stays in its place until it is placed: another
+//! slot or box swaps the two (another member's: a give, D-C17, while the two are in giving
+//! reach, D-C16; a box only takes what its container holds), the mouth or the member's corner
+//! panel (or its sheet's name strip) eats or drinks it, and a world click (use, put, throw)
+//! first puts it into its owner's hand, since every retail item order acts on the hand item.
 //! Also the context cursor's rule for casting at a figure (`context_cast_fits`).
 
 use ll_input::CastAim;
 use ll_sim::World;
-use ll_sim::items::HAND;
+use ll_sim::items::{HAND, Place};
 use ll_sim::magic::{CastClick, CastTarget};
 
-/// The item on the cursor: its owner and slot.
-pub type Held = Option<(usize, usize)>;
+/// The item on the cursor: its owner and place.
+pub type Held = Option<(usize, Place)>;
 
 /// The first empty pack slot (1–15) of member `m`.
 pub fn free_slot(w: &World, m: usize) -> Option<usize> {
     (1..16).find(|&k| w.slot(m, k).is_none())
 }
 
-/// Put the item on the cursor (`held`, a slot of member `m`) into the hand, swapping with
+/// Put the item on the cursor (`held`, a place of member `m`) into the hand, swapping with
 /// the hand item, and take it off the cursor. A worn shield can't swap with a hand item that
-/// isn't a shield: that one goes to a free pack slot first. Whether the hand holds an item
-/// now (with nothing on the cursor: the hand item, if any).
+/// isn't a shield, nor a box's item with the container in the hand: that one goes to a free
+/// pack slot first. Whether the hand holds an item now (with nothing on the cursor: the hand
+/// item, if any).
 pub fn bring_to_hand(w: &mut World, m: usize, held: &mut Held) -> bool {
-    if let Some((hm, s)) = *held {
+    if let Some((hm, p)) = *held {
         if hm != m {
             return false;
         }
         *held = None;
-        if s != HAND && !w.move_slot(m, s, HAND) {
-            let free = free_slot(w, m);
-            if !free.is_some_and(|k| w.move_slot(m, HAND, k) && w.move_slot(m, s, HAND)) {
-                return false;
+        let moved = match p {
+            Place::Slot(HAND) => true,
+            Place::Slot(s) => {
+                w.move_slot(m, s, HAND)
+                    || free_slot(w, m)
+                        .is_some_and(|k| w.move_slot(m, HAND, k) && w.move_slot(m, s, HAND))
             }
+            // the box's item to a free pack slot, then swapped with the container
+            Place::Content(_) => free_slot(w, m).is_some_and(|k| {
+                w.move_item((m, p), (m, Place::Slot(k))) && w.move_slot(m, k, HAND)
+            }),
+        };
+        if !moved {
+            return false;
         }
     }
     w.slot(m, HAND).is_some()
 }
 
-/// A click on member `m`'s slot `t`: pick its item up, put the held one back (the same
-/// slot), or put it there, swapping (`World::give`: between two members only in giving
-/// reach; kept on the cursor if the sim refuses, as the shield slot does for a non-shield).
-pub fn slot_click(w: &mut World, held: &mut Held, m: usize, t: usize) {
+/// A click on member `m`'s place `t` (a slot or a content box): pick its item up, put the
+/// held one back (the same place), or put it there, swapping (`World::move_item`: between two
+/// members only in giving reach; a box only what its container takes; kept on the cursor if
+/// the sim refuses, as the shield slot does for a non-shield).
+pub fn place_click(w: &mut World, held: &mut Held, m: usize, t: Place) {
     match *held {
         Some((hm, s)) if hm == m && s == t => *held = None,
-        Some((hm, s)) => {
-            if w.give(hm, s, m, t) {
+        Some(from) => {
+            if w.move_item(from, (m, t)) {
                 *held = None;
             }
         }
-        None => *held = w.slot(m, t).map(|_| (m, t)),
+        None => *held = w.item_at(m, t).map(|_| (m, t)),
     }
 }
 
-/// A click on box `k` of the container in member `m`'s hand: the held item goes in (from
-/// another member: given into a free pack slot first, and back if the container refuses);
-/// with nothing held the box's item comes out to the first free pack slot.
-pub fn content_click(w: &mut World, held: &mut Held, m: usize, k: usize) {
-    match *held {
-        Some((hm, s)) if hm == m => {
-            if w.slot_to_container(m, s) {
-                *held = None;
-            }
-        }
-        Some((hm, s)) => {
-            let Some(f) = free_slot(w, m) else { return };
-            if !w.give(hm, s, m, f) {
-                return;
-            }
-            if w.slot_to_container(m, f) {
-                *held = None;
-            } else {
-                w.give(m, f, hm, s);
-            }
-        }
-        None => {
-            if let Some(s) = free_slot(w, m) {
-                w.container_to_slot(m, k, s);
-            }
-        }
-    }
-}
-
-/// Is the item in member `m`'s slot `s` food or a flask with a potion in it
+/// Is the item at member `m`'s place `p` food or a flask with a potion in it
 /// (`World::consumable`)?
-pub fn edible(w: &World, m: usize, s: usize) -> bool {
-    w.slot(m, s).is_some_and(|i| w.consumable(i))
+pub fn edible(w: &World, m: usize, p: Place) -> bool {
+    w.item_at(m, p).is_some_and(|i| w.consumable(i))
 }
 
 /// Member `m`'s mouth (the sheet's mouth, retail's mouth zone, or the member's corner
@@ -94,23 +77,23 @@ pub fn edible(w: &World, m: usize, s: usize) -> bool {
 /// pack slot); with nothing held, the hand item if it is food or a flask. Whether it was.
 pub fn mouth(w: &mut World, held: &mut Held, m: usize) -> bool {
     match *held {
-        Some((hm, s)) if edible(w, hm, s) => {
-            let s = if hm == m {
-                s
+        Some((hm, p)) if edible(w, hm, p) => {
+            let p = if hm == m {
+                p
             } else {
                 let Some(f) = free_slot(w, m) else {
                     return false;
                 };
-                if !w.give(hm, s, m, f) {
+                if !w.move_item((hm, p), (m, Place::Slot(f))) {
                     return false;
                 }
-                f
+                Place::Slot(f)
             };
             *held = None;
-            w.consume(m, s)
+            w.consume_at(m, p)
         }
         Some(_) => false,
-        None => edible(w, m, HAND) && w.consume(m, HAND),
+        None => edible(w, m, Place::Slot(HAND)) && w.consume(m, HAND),
     }
 }
 
@@ -118,11 +101,11 @@ pub fn mouth(w: &mut World, held: &mut Held, m: usize) -> bool {
 /// (`mouth`); anything else goes into `m`'s hand, swapping (retail's give onto the
 /// portrait's hand box; from `m`'s own pack, into its hand). Whether it went.
 pub fn portrait_drop(w: &mut World, held: &mut Held, m: usize) -> bool {
-    let Some((hm, s)) = *held else { return false };
-    if edible(w, hm, s) {
+    let Some((hm, p)) = *held else { return false };
+    if edible(w, hm, p) {
         return mouth(w, held, m);
     }
-    if (hm == m && s == HAND) || w.give(hm, s, m, HAND) {
+    if (hm == m && p == Place::Slot(HAND)) || w.move_item((hm, p), (m, Place::Slot(HAND))) {
         *held = None;
         return true;
     }
@@ -159,6 +142,7 @@ mod tests {
     use super::*;
     use crate::common;
     use ll_sim::items::ARMOUR_SLOT;
+    use ll_sim::items::Place::{Content, Slot};
     use serde_json::json;
 
     const MAP: &str = "......\n......\n......";
@@ -171,22 +155,25 @@ mod tests {
         let sword = common::give(&mut w, 0, "tsword", HAND, json!({}));
         let food = common::give(&mut w, 0, "tfood", 3, json!({}));
         let mut held = None;
-        slot_click(&mut w, &mut held, 0, 5);
+        place_click(&mut w, &mut held, 0, Slot(5));
         assert_eq!(held, None, "an empty slot picks up nothing");
-        slot_click(&mut w, &mut held, 0, 3);
-        assert_eq!(held, Some((0, 3)));
-        slot_click(&mut w, &mut held, 0, 3);
+        place_click(&mut w, &mut held, 0, Slot(3));
+        assert_eq!(held, Some((0, Slot(3))));
+        place_click(&mut w, &mut held, 0, Slot(3));
         assert_eq!(held, None, "put back");
-        slot_click(&mut w, &mut held, 0, 3);
-        slot_click(&mut w, &mut held, 0, HAND);
+        place_click(&mut w, &mut held, 0, Slot(3));
+        place_click(&mut w, &mut held, 0, Slot(HAND));
         assert_eq!(
             (held, w.slot(0, HAND), w.slot(0, 3)),
             (None, Some(food), Some(sword))
         );
         // the armour slot takes only a shield: the food stays on the cursor
-        slot_click(&mut w, &mut held, 0, HAND);
-        slot_click(&mut w, &mut held, 0, ARMOUR_SLOT);
-        assert_eq!((held, w.slot(0, ARMOUR_SLOT)), (Some((0, HAND)), None));
+        place_click(&mut w, &mut held, 0, Slot(HAND));
+        place_click(&mut w, &mut held, 0, Slot(ARMOUR_SLOT));
+        assert_eq!(
+            (held, w.slot(0, ARMOUR_SLOT)),
+            (Some((0, Slot(HAND))), None)
+        );
     }
 
     #[test]
@@ -195,7 +182,7 @@ mod tests {
             return;
         };
         let (sword, shield) = (w.slot(0, HAND).unwrap(), w.slot(0, ARMOUR_SLOT).unwrap());
-        let mut held = Some((0, ARMOUR_SLOT));
+        let mut held = Some((0, Slot(ARMOUR_SLOT)));
         assert!(bring_to_hand(&mut w, 0, &mut held));
         assert_eq!(held, None);
         assert_eq!(
@@ -208,6 +195,10 @@ mod tests {
         assert!(bring_to_hand(&mut w, 0, &mut None));
     }
 
+    /// A chest's boxes act as slots (the user's call, 2026-12-09): a click on a box picks
+    /// its item up (it stays in its box until placed), a click on another box or a slot puts
+    /// it there, swapping; nothing goes out to a free pack slot by itself, and the box it
+    /// left stays empty.
     #[test]
     fn container_boxes() {
         let Some(mut w) = common::wizard_in(MAP, 0.5, 0.5) else {
@@ -215,13 +206,38 @@ mod tests {
         };
         let chest = common::give(&mut w, 0, "tchest", HAND, json!({}));
         let key = common::give(&mut w, 0, "tkey", 2, json!({}));
-        let mut held = Some((0, 2));
-        content_click(&mut w, &mut held, 0, 0);
-        assert_eq!((held, w.slot(0, 2)), (None, None));
-        assert_eq!(w.contents(chest), &[key]);
-        content_click(&mut w, &mut held, 0, 0);
-        assert_eq!(w.slot(0, 1), Some(key), "out to the first free slot");
+        let mut held = Some((0, Slot(2)));
+        place_click(&mut w, &mut held, 0, Content(3));
+        assert_eq!(
+            (held, w.slot(0, 2), w.content(chest, 3)),
+            (None, None, Some(key))
+        );
+        place_click(&mut w, &mut held, 0, Content(3));
+        assert_eq!(held, Some((0, Content(3))), "picked up, still in its box");
+        assert_eq!(w.content(chest, 3), Some(key));
+        place_click(&mut w, &mut held, 0, Content(3));
+        assert_eq!(held, None, "put back");
+        place_click(&mut w, &mut held, 0, Content(3));
+        place_click(&mut w, &mut held, 0, Content(0));
+        assert_eq!(w.level.objects[chest].contents, [Some(key)]);
+        place_click(&mut w, &mut held, 0, Content(0));
+        place_click(&mut w, &mut held, 0, Slot(7));
+        assert_eq!((held, w.slot(0, 7)), (None, Some(key)));
         assert!(w.contents(chest).is_empty());
+        // an empty box picks up nothing; the chest won't go into its own box
+        place_click(&mut w, &mut held, 0, Content(1));
+        assert_eq!(held, None);
+        held = Some((0, Slot(HAND)));
+        place_click(&mut w, &mut held, 0, Content(1));
+        assert_eq!(held, Some((0, Slot(HAND))));
+        // a box item brought to the hand for a world click: the chest goes to the pack
+        held = None;
+        place_click(&mut w, &mut held, 0, Slot(7));
+        place_click(&mut w, &mut held, 0, Content(2));
+        held = Some((0, Content(2)));
+        assert!(bring_to_hand(&mut w, 0, &mut held));
+        assert_eq!(w.slot(0, HAND), Some(key));
+        assert_eq!(w.contents(chest), Vec::<usize>::new());
     }
 
     /// Between two members in reach: a slot click gives (swapping back), a container box of
@@ -237,31 +253,41 @@ mod tests {
         let key = common::give(&mut w, 0, "tkey", 2, json!({}));
         let chest = common::give(&mut w, 1, "tchest", HAND, json!({}));
         let mut held = None;
-        slot_click(&mut w, &mut held, 0, 2);
-        slot_click(&mut w, &mut held, 1, 4);
+        place_click(&mut w, &mut held, 0, Slot(2));
+        place_click(&mut w, &mut held, 1, Slot(4));
         assert_eq!((held, w.slot(1, 4), w.slot(0, 2)), (None, Some(key), None));
         // back, into the other's chest
-        slot_click(&mut w, &mut held, 1, 4);
-        content_click(&mut w, &mut held, 0, 0);
-        assert_eq!(held, Some((1, 4)), "the wizard holds no container");
+        place_click(&mut w, &mut held, 1, Slot(4));
+        place_click(&mut w, &mut held, 0, Content(0));
+        assert_eq!(held, Some((1, Slot(4))), "the wizard holds no container");
+        // into the other's chest box, and out of it into the wizard's pack
+        place_click(&mut w, &mut held, 1, Content(2));
+        assert_eq!((held, w.content(chest, 2)), (None, Some(key)));
+        place_click(&mut w, &mut held, 1, Content(2));
+        place_click(&mut w, &mut held, 0, Slot(9));
+        assert_eq!(
+            (held, w.slot(0, 9), w.content(chest, 2)),
+            (None, Some(key), None)
+        );
+        place_click(&mut w, &mut held, 0, Slot(9));
+        place_click(&mut w, &mut held, 1, Slot(4));
         let food = common::give(&mut w, 0, "tfood", 5, json!({}));
-        held = Some((0, 5));
+        held = Some((0, Slot(5)));
         let water = w.party[2].sheet.food;
         assert!(mouth(&mut w, &mut held, 2));
         assert_eq!(held, None);
         assert!(w.party[2].sheet.food > water || w.level.objects[food].gone);
         // the portrait: into the hand
-        held = Some((1, 4));
+        held = Some((1, Slot(4)));
         assert!(portrait_drop(&mut w, &mut held, 0));
         assert_eq!((w.slot(0, HAND), w.slot(1, 4)), (Some(key), None));
         // out of reach: refused
         let far = w.party[0].body.x + 0x200;
         let (y, lvl) = (w.party[0].body.y, w.level.index);
         w.move_member_to(3, lvl, far, y);
-        held = Some((0, HAND));
-        slot_click(&mut w, &mut held, 3, 1);
-        assert_eq!((held, w.slot(3, 1)), (Some((0, HAND)), None));
-        let _ = chest;
+        held = Some((0, Slot(HAND)));
+        place_click(&mut w, &mut held, 3, Slot(1));
+        assert_eq!((held, w.slot(3, 1)), (Some((0, Slot(HAND))), None));
     }
 
     /// An empty flask on another member's mouth or panel isn't drunk: the mouth refuses it
@@ -273,9 +299,9 @@ mod tests {
         };
         assert_eq!(w.spawn_companions(), 3);
         let flask = common::give(&mut w, 0, "tflask", 3, json!({"frame": 0}));
-        let mut held = Some((0, 3));
+        let mut held = Some((0, Slot(3)));
         assert!(!mouth(&mut w, &mut held, 1));
-        assert_eq!((held, w.slot(0, 3)), (Some((0, 3)), Some(flask)));
+        assert_eq!((held, w.slot(0, 3)), (Some((0, Slot(3))), Some(flask)));
         assert!(portrait_drop(&mut w, &mut held, 1));
         assert_eq!((held, w.slot(1, HAND)), (None, Some(flask)));
     }
@@ -315,7 +341,7 @@ mod tests {
         assert!(fits(&w, me, true));
         assert!(!fits(&w, it, true), "no HEAL at a creature");
         // spent: the page turns
-        let heal = w.contents(book)[5];
+        let heal = w.content(book, 5).unwrap();
         w.level.objects[heal].charges = 1;
         assert!(fits(&w, me, true) && fits(&w, it, true));
     }

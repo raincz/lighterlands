@@ -24,8 +24,8 @@ pub enum Zone {
 
 /// What the panels show besides the world: the front end's state.
 pub struct View<'a> {
-    /// The item on the cursor: its owner and slot.
-    pub held: Option<(usize, usize)>,
+    /// The item on the cursor: its owner and place.
+    pub held: Option<(usize, ll_sim::items::Place)>,
     /// The WIZARD panel's lines and look.
     pub menu: Option<(&'a [String], ui::Style)>,
     /// A message (sign, inspection) in the middle of the view, and how it is shown (a sign:
@@ -105,7 +105,7 @@ impl Hud {
         let held = v
             .held
             .zip(v.cursor)
-            .and_then(|((m, s), c)| Some((self.item_box(world, m, s)?, c)));
+            .and_then(|((m, p), c)| Some((self.item_box(world, m, p)?, c)));
         match held {
             Some((c, p)) => {
                 self.held.anchor = Anchor::At(p.0 as i32 + 12, p.1 as i32 + 12);
@@ -146,8 +146,8 @@ impl Hud {
     }
 
     /// A box with the item in member `m`'s slot `s`, for the cursor.
-    fn item_box(&mut self, world: &World, m: usize, s: usize) -> Option<Canvas> {
-        let i = world.slot(m, s)?;
+    fn item_box(&mut self, world: &World, m: usize, p: ll_sim::items::Place) -> Option<Canvas> {
+        let i = world.item_at(m, p)?;
         // just the item, no box: it is being moved, not shown in a slot
         let mut c = Canvas::new(BOX as u32, BOX as u32);
         draw_item(

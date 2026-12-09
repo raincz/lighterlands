@@ -3,6 +3,7 @@
 //! wizard's orders as a redesigned UI will drive them.
 
 use ll_sim::World;
+use ll_sim::items::Place::{Content, Slot};
 use ll_sim::items::{ARMOUR_SLOT, HAND};
 use ll_sim::party::Member;
 use ll_sim::sheet::Sheet;
@@ -151,7 +152,7 @@ fn containers() {
         at(3.5),
         json!({"carried": true, "charges": 50}),
     );
-    w.level.objects[chest].contents.push(inside);
+    w.level.objects[chest].contents.push(Some(inside));
     w.order_take(0, chest);
     run_order(&mut w, 0, 100);
     assert_eq!(w.slot(0, HAND), Some(chest));
@@ -178,10 +179,11 @@ fn containers() {
     let other = give(&mut w, 0, "tchest", 5, json!(null));
     assert!(!w.slot_to_container(0, 5), "no chest in a chest");
     // out again into a free slot; the armour slot takes only a shield
-    assert!(!w.container_to_slot(0, 0, ARMOUR_SLOT));
-    assert!(w.container_to_slot(0, 0, 6));
+    assert!(!w.move_item((0, Content(0)), (0, Slot(ARMOUR_SLOT))));
+    assert!(w.move_item((0, Content(0)), (0, Slot(6))));
     assert_eq!(w.slot(0, 6), Some(inside));
     assert_eq!(w.contents(chest), [torch]);
+    assert_eq!(w.content(chest, 0), None, "the box it left stays empty");
     // the contents follow the carrier
     w.order_walk(0, at(9.5), at(3.5));
     run_order(&mut w, 0, 100);
@@ -196,6 +198,131 @@ fn containers() {
     assert!(!w.slot_to_container(0, 6), "a dagger isn't a page");
     assert!(w.slot_to_container(0, 8));
     assert_eq!(w.contents(book), [scroll]);
+}
+
+/// The user's call (2026-12-09; interaction.md, Containers): a chest's boxes act as slots.
+/// Any box takes an item from the pack (swapping with what is there), gives its item to any
+/// slot, and swaps with another box; the boxes keep their places (gaps stay). A chest never
+/// goes into a chest nor into its own box, a torch put in goes out, and a box that would get
+/// back an item it can't hold refuses the swap.
+#[test]
+fn chest_boxes_act_as_slots() {
+    let Some(mut w) = common::wizard_in(ROOM, 3.5, 3.5) else {
+        return;
+    };
+    let chest = give(&mut w, 0, "tchest", HAND, json!(null));
+    let key = give(&mut w, 0, "tkey", 2, json!(null));
+    let food = give(&mut w, 0, "tfood", 3, json!(null));
+    let torch = give(&mut w, 0, "ttorch", 4, json!({"charges": 50}));
+    let other = give(&mut w, 0, "tchest", 5, json!(null));
+    // into chosen boxes, gaps between them kept
+    assert!(w.move_item((0, Slot(2)), (0, Content(3))));
+    assert!(w.move_item((0, Slot(3)), (0, Content(1))));
+    assert_eq!(
+        w.level.objects[chest].contents,
+        [None, Some(food), None, Some(key)]
+    );
+    assert_eq!(w.slot(0, 2), None);
+    // box to box: onto an empty box moves, onto a full one swaps
+    assert!(w.move_item((0, Content(1)), (0, Content(5))));
+    assert!(w.move_item((0, Content(3)), (0, Content(5))));
+    assert_eq!(
+        (w.content(chest, 3), w.content(chest, 5)),
+        (Some(food), Some(key))
+    );
+    // pack slot onto a full box: swapped
+    w.level.objects[torch].lit = true;
+    assert!(w.move_item((0, Slot(4)), (0, Content(3))));
+    assert_eq!(
+        (w.content(chest, 3), w.slot(0, 4)),
+        (Some(torch), Some(food))
+    );
+    assert!(
+        !w.level.objects[torch].lit,
+        "a torch put in a chest goes out (P3)"
+    );
+    // out onto a full slot: swapped
+    assert!(w.move_item((0, Content(5)), (0, Slot(4))));
+    assert_eq!((w.slot(0, 4), w.content(chest, 5)), (Some(key), Some(food)));
+    // refusals: a chest into a chest, a box past the sixth, the chest into its own box,
+    // the hand (the chest) swapped into its own box, a non-shield into the armour slot
+    assert!(
+        !w.move_item((0, Slot(5)), (0, Content(0))),
+        "no chest in a chest"
+    );
+    assert!(!w.move_item((0, Slot(4)), (0, Content(6))), "six boxes");
+    assert!(!w.move_item((0, Slot(HAND)), (0, Content(0))));
+    assert!(!w.move_item((0, Content(5)), (0, Slot(HAND))));
+    assert!(!w.move_item((0, Content(5)), (0, Slot(ARMOUR_SLOT))));
+    // a swap that would put the other chest into a box is refused too
+    assert!(!w.move_item((0, Content(5)), (0, Slot(5))));
+    assert_eq!(w.slot(0, 5), Some(other));
+    // an empty box moves nothing
+    assert!(!w.move_item((0, Content(0)), (0, Slot(6))));
+    // without a container in the hand there are no boxes
+    assert!(w.move_slot(0, HAND, 7));
+    assert_eq!(w.item_at(0, Content(3)), None);
+    assert!(!w.move_item((0, Slot(4)), (0, Content(0))));
+}
+
+/// Between two members the boxes move items as slots do (`World::give`, D-C17), only while
+/// the two are in giving reach (`can_give`, D-C16): into the other's book a scroll only,
+/// out of one's own chest into the other's pack.
+#[test]
+fn boxes_between_members_obey_giving() {
+    let Some(mut w) = common::wizard_in(ROOM, 3.5, 3.5) else {
+        return;
+    };
+    assert_eq!(w.spawn_companions(), 3);
+    let chest = give(&mut w, 0, "tchest", HAND, json!(null));
+    let key = give(&mut w, 0, "tkey", 2, json!(null));
+    let book = give(&mut w, 1, "tbook", HAND, json!(null));
+    let scroll = give(
+        &mut w,
+        0,
+        "tscroll",
+        3,
+        json!({"spell": 1, "charges": 50, "max": 50}),
+    );
+    assert!(w.can_give(0, 1));
+    assert!(w.move_item((0, Slot(2)), (0, Content(2))));
+    assert!(
+        w.move_item((0, Content(2)), (1, Slot(6))),
+        "out to the other's pack"
+    );
+    assert_eq!((w.slot(1, 6), w.content(chest, 2)), (Some(key), None));
+    assert!(
+        !w.move_item((1, Slot(6)), (1, Content(0))),
+        "a key isn't a page"
+    );
+    assert!(
+        w.move_item((0, Slot(3)), (1, Content(4))),
+        "into the other's book"
+    );
+    assert_eq!(w.content(book, 4), Some(scroll));
+    assert_eq!(
+        w.level.objects[book].page, 4,
+        "the empty book's page found it"
+    );
+    assert!(
+        w.move_item((1, Content(4)), (0, Content(0))),
+        "book box to chest box"
+    );
+    assert_eq!(
+        (w.content(chest, 0), w.content(book, 4)),
+        (Some(scroll), None)
+    );
+    // out of reach: refused
+    let far = w.party[0].body.x + 0x200;
+    let (y, lvl) = (w.party[0].body.y, w.level.index);
+    w.move_member_to(1, lvl, far, y);
+    assert!(!w.can_give(0, 1));
+    assert!(!w.move_item((0, Content(0)), (1, Content(0))));
+    assert!(!w.move_item((1, Slot(6)), (0, Content(1))));
+    assert_eq!(
+        (w.content(chest, 0), w.slot(1, 6)),
+        (Some(scroll), Some(key))
+    );
 }
 
 /// combat.md, Armour: the armour slot takes only a shield, and armour is the worn shield's,
@@ -440,6 +567,36 @@ fn an_altar_restores_once() {
     assert_eq!(w.level.objects[second].charges, 10);
 }
 
+/// interaction.md, Altars: a book on an altar gets every page that holds a scroll back to
+/// full, a charge each; the empty slots between them (D-S8) cost nothing.
+#[test]
+fn an_altar_recharges_a_book_with_gaps() {
+    let Some(mut w) = common::bare_wizard_on(2, 50.5, 38.5) else {
+        return;
+    };
+    let altar = by_id(&w, 10208);
+    w.level.objects[altar].charges = 5;
+    let book = give(&mut w, 0, "tbook", HAND, json!(null));
+    let spent = json!({"spell": 1, "charges": 1, "max": 50});
+    let a = give(&mut w, 0, "tscroll", 3, spent.clone());
+    let b = give(&mut w, 0, "tscroll", 4, spent);
+    assert!(w.move_item((0, Slot(3)), (0, Content(1))));
+    assert!(w.move_item((0, Slot(4)), (0, Content(4))));
+    assert_eq!(
+        w.level.objects[book].contents,
+        [None, Some(a), None, None, Some(b)]
+    );
+    assert!(w.order_use(0, altar));
+    run_order(&mut w, 0, 200);
+    w.step();
+    w.step();
+    assert_eq!(
+        (w.level.objects[a].charges, w.level.objects[b].charges),
+        (50, 50)
+    );
+    assert_eq!(w.level.objects[altar].charges, 3);
+}
+
 /// combat.md, Resurrection (C12): bones used on an altar revive their member with HP 1 and
 /// the FORCE it had, standing where the bones are: in the cell of whoever carried them; the
 /// bones vanish and the altar's charge is spent.
@@ -640,7 +797,7 @@ fn items_go_with_their_member() {
     };
     let chest = give(&mut w, 0, "tchest", 5, json!(null));
     let coin = w.place("tcoin", at(3.5), at(3.5), json!({"carried": true}));
-    w.level.objects[chest].contents.push(coin);
+    w.level.objects[chest].contents.push(Some(coin));
     let before = w.party[0].slots.iter().flatten().count();
     w.move_member_to(0, 1, at(10.5), at(10.5));
     assert_eq!(w.level.index, 1);

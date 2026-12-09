@@ -42,6 +42,14 @@ const POTIONS: [&str; 5] = ["water", "force", "heal", "strength", "armour"];
 /// The ring of slots 0–15.
 pub const RING: usize = 16;
 
+/// Where a member's item sits for the inventory: one of its slots, or box k of the chest
+/// or book in its hand (the inventory's content boxes, interaction.md, Containers).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Place {
+    Slot(usize),
+    Content(usize),
+}
+
 /// A thrown item's flight (retail's thrown slot, `$358E6`: timer, velocity, thrower).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Throw {
@@ -189,12 +197,50 @@ impl World {
         self.level_ref(self.party[m].level)?.objects.get(i)
     }
 
-    /// What container `i` (on the current level) holds.
-    pub fn contents(&self, i: usize) -> &[usize] {
+    /// What container `i` (on the current level) holds, box by box, gaps left out.
+    pub fn contents(&self, i: usize) -> Vec<usize> {
+        self.level.objects.get(i).map_or(Vec::new(), |o| {
+            o.contents.iter().flatten().copied().collect()
+        })
+    }
+
+    /// Container `i`'s boxes (on the current level), gaps and all; boxes past the end are
+    /// empty.
+    pub fn content_slots(&self, i: usize) -> &[Option<usize>] {
         self.level
             .objects
             .get(i)
             .map_or(&[], |o| o.contents.as_slice())
+    }
+
+    /// The item in box `k` of container `i` (on the current level), if any.
+    pub fn content(&self, i: usize, k: usize) -> Option<usize> {
+        self.level
+            .objects
+            .get(i)?
+            .contents
+            .get(k)
+            .copied()
+            .flatten()
+    }
+
+    /// The chest or book in member `m`'s hand, whose boxes the inventory shows (only for
+    /// those, interaction.md, Containers), on the current level.
+    pub fn open_container(&self, m: usize) -> Option<usize> {
+        if self.party.get(m)?.level != self.level.index {
+            return None;
+        }
+        let c = self.slot(m, HAND)?;
+        let kind = self.level.objects.get(c)?.item_kind();
+        matches!(kind, Some(ItemKind::Chest | ItemKind::Book)).then_some(c)
+    }
+
+    /// The item at member `m`'s place `p`.
+    pub fn item_at(&self, m: usize, p: Place) -> Option<usize> {
+        match p {
+            Place::Slot(s) => self.slot(m, s),
+            Place::Content(k) => self.content(self.open_container(m)?, k),
+        }
     }
 
     /// The weight member `m` carries (`$E178`), in weight units (1/4 kg): its 17 slots and
@@ -294,7 +340,7 @@ impl World {
                     && match kind {
                         Some(ItemKind::Bones) => true,
                         Some(ItemKind::Book) => {
-                            it.contents.iter().any(|&c| objs.get(c).is_some_and(worn))
+                            (it.contents.iter().flatten()).any(|&c| objs.get(c).is_some_and(worn))
                         }
                         _ => !it.beh.item.unwrap_or_default().no_condition && worn(it),
                     }
@@ -749,26 +795,7 @@ impl World {
         if from == to {
             return self.move_slot(from, from_slot, to_slot);
         }
-        if from_slot >= SLOTS || to_slot >= SLOTS || !self.can_give(from, to) {
-            return false;
-        }
-        let (Some(i), j) = (
-            self.party[from].slots[from_slot],
-            self.party[to].slots[to_slot],
-        ) else {
-            return false;
-        };
-        let shield = |i: Option<usize>| {
-            i.is_none_or(|i| self.level.objects[i].item_kind() == Some(ItemKind::Shield))
-        };
-        if (to_slot == ARMOUR_SLOT && !shield(Some(i))) || (from_slot == ARMOUR_SLOT && !shield(j))
-        {
-            return false;
-        }
-        self.party[to].slots[to_slot] = Some(i);
-        self.party[from].slots[from_slot] = j;
-        self.carry_sync();
-        true
+        self.move_item((from, Place::Slot(from_slot)), (to, Place::Slot(to_slot)))
     }
 
     /// One step of the FORCE button (interaction.md, Containers, giving, FORCE: `$EBA6`) on
@@ -799,7 +826,7 @@ impl World {
         match item.kind {
             ItemKind::Book => {
                 let mut changed = false;
-                for c in o.contents.clone() {
+                for c in o.contents.clone().into_iter().flatten() {
                     if !self.level.objects.get(c).is_some_and(not_full) {
                         continue;
                     }
@@ -845,74 +872,132 @@ impl World {
         }
     }
 
-    /// Put the item in slot `s` into the container member `m` holds in its hand (the
-    /// inventory's content boxes): a chest takes anything but a chest and puts out a torch;
-    /// a book takes only scrolls; each holds `Rules::items.container_slots`.
+    /// Put the item in pack slot `s` into the first empty box of the container in member
+    /// `m`'s hand (`move_item`'s rules). For setting up a kit; the inventory puts an item
+    /// into the box it is dropped on.
     pub fn slot_to_container(&mut self, m: usize, s: usize) -> bool {
-        if !self.can_act(m) || s == HAND || s >= SLOTS {
-            return false;
-        }
-        let (Some(c), Some(i)) = (self.slot(m, HAND), self.slot(m, s)) else {
+        let Some(c) = self.open_container(m) else {
             return false;
         };
-        let max = self.rules.rules().items.container_slots;
-        let lvl = &mut self.level;
-        let (Some(ck), Some(ik)) = (lvl.objects[c].item_kind(), lvl.objects[i].item_kind()) else {
+        let n = self.rules.rules().items.container_slots;
+        let Some(k) = (0..n).find(|&k| self.content(c, k).is_none()) else {
             return false;
         };
-        let fits = match ck {
-            ItemKind::Chest => ik != ItemKind::Chest,
-            ItemKind::Book => ik == ItemKind::Scroll,
-            _ => false,
-        };
-        if !fits || lvl.objects[c].contents.len() >= max {
+        self.move_item((m, Place::Slot(s)), (m, Place::Content(k)))
+    }
+
+    /// Move the item at member `from`'s place into member `to`'s place, swapping with what
+    /// is there, as the inventory moves items between slots and the boxes of a chest or book
+    /// in the hand, which act alike (the user's call, 2026-12-09: retail's content boxes take
+    /// an item out of any box and put one into any box, swapping, interaction.md, Containers).
+    /// Each item must fit where it goes: the armour slot takes only a shield; a box exists
+    /// only while its member's hand holds a chest or book, and only `Rules::items.
+    /// container_slots` of them; a chest's box takes anything but a chest, and a torch put in
+    /// goes out (P3); a book's only a scroll; a container never goes into its own box.
+    /// Between two members only within `can_give` (D-C16, D-C17); with nothing at `from`, or
+    /// `from == to`, nothing happens. A book whose current page went empty turns to its next
+    /// page (D-S8).
+    pub fn move_item(&mut self, from: (usize, Place), to: (usize, Place)) -> bool {
+        let ((fm, fp), (tm, tp)) = (from, to);
+        if from == to || fm >= self.party.len() || tm >= self.party.len() {
             return false;
         }
-        lvl.objects[c].contents.push(i);
-        let o = &mut lvl.objects[i];
-        if ck == ItemKind::Chest && ik == ItemKind::Torch {
-            // a lit torch put in a chest goes out at once (P3)
-            o.lit = false;
-            o.fade = 0;
-            o.frame = torch_frame(o);
+        let allowed = if fm == tm {
+            self.can_act(fm)
+        } else {
+            self.can_give(fm, tm)
+        };
+        if !allowed {
+            return false;
         }
-        self.party[m].slots[s] = None;
+        let Some(i) = self.item_at(fm, fp) else {
+            return false;
+        };
+        let j = self.item_at(tm, tp);
+        // a container's own box can't hold it, nor swap it out of the hand
+        let inside_self =
+            |p: Place, q: Place| matches!((p, q), (Place::Slot(HAND), Place::Content(_)));
+        if fm == tm && (inside_self(fp, tp) || inside_self(tp, fp)) {
+            return false;
+        }
+        let (Some(fc), Some(tc)) = (self.box_of(fm, fp), self.box_of(tm, tp)) else {
+            return false;
+        };
+        if !self.fits(i, tp, tc) || j.is_some_and(|j| !self.fits(j, fp, fc)) {
+            return false;
+        }
+        self.set_place(tm, tp, tc, Some(i));
+        self.set_place(fm, fp, fc, j);
+        for (item, p, c) in [(Some(i), tp, tc), (j, fp, fc)] {
+            let (Some(item), Place::Content(_), Some(c)) = (item, p, c) else {
+                continue;
+            };
+            let chest = self.level.objects[c].item_kind() == Some(ItemKind::Chest);
+            let o = &mut self.level.objects[item];
+            if chest && o.item_kind() == Some(ItemKind::Torch) {
+                // a lit torch put in a chest goes out at once (P3)
+                o.lit = false;
+                o.fade = 0;
+                o.frame = torch_frame(o);
+            }
+        }
+        for c in [fc, tc].into_iter().flatten() {
+            self.settle_page(c);
+        }
+        self.carry_sync();
         true
     }
 
-    /// Take item `k` (by position) out of the container in member `m`'s hand into slot `s`,
-    /// which must be empty (the armour slot only for a shield).
-    pub fn container_to_slot(&mut self, m: usize, k: usize, s: usize) -> bool {
-        if !self.can_act(m) || s == HAND || s >= SLOTS || self.party[m].slots[s].is_some() {
-            return false;
+    /// The container whose box place `p` of member `m` is: Some(None) for a slot,
+    /// Some(Some(c)) for a box of container c, None for a box that doesn't exist.
+    fn box_of(&self, m: usize, p: Place) -> Option<Option<usize>> {
+        match p {
+            Place::Slot(s) => (s < SLOTS).then_some(None),
+            Place::Content(k) => {
+                let n = self.rules.rules().items.container_slots;
+                (k < n).then(|| self.open_container(m)).flatten().map(Some)
+            }
         }
-        let Some(c) = self.slot(m, HAND) else {
-            return false;
-        };
-        let Some(&i) = self.level.objects[c].contents.get(k) else {
-            return false;
-        };
-        if s == ARMOUR_SLOT && self.level.objects[i].item_kind() != Some(ItemKind::Shield) {
-            return false;
+    }
+
+    /// Does item `i` fit place `p` (in container `c`, for a box)?
+    fn fits(&self, i: usize, p: Place, c: Option<usize>) -> bool {
+        let kind = self.level.objects[i].item_kind();
+        match (p, c) {
+            (Place::Slot(ARMOUR_SLOT), _) => kind == Some(ItemKind::Shield),
+            (Place::Slot(_), _) => true,
+            (Place::Content(_), Some(c)) => match self.level.objects[c].item_kind() {
+                Some(ItemKind::Chest) => kind != Some(ItemKind::Chest),
+                Some(ItemKind::Book) => kind == Some(ItemKind::Scroll),
+                _ => false,
+            },
+            (Place::Content(_), None) => false,
         }
-        let o = &mut self.level.objects[c];
-        o.contents.remove(k);
-        // a book's later pages close up, and its current page stays the same scroll (D-S8)
-        if (k as u8) < o.page {
-            o.page -= 1;
+    }
+
+    /// Put `i` at member `m`'s place `p` (container `c` for a box), its old item out.
+    fn set_place(&mut self, m: usize, p: Place, c: Option<usize>, i: Option<usize>) {
+        match (p, c) {
+            (Place::Slot(s), _) => self.party[m].slots[s] = i,
+            (Place::Content(k), Some(c)) => set_box(&mut self.level.objects[c], k, i),
+            (Place::Content(_), None) => {}
         }
-        self.party[m].slots[s] = Some(i);
-        true
     }
 
     /// Eat or drink the item in slot `s` now (panel button 6 with the hand item, or the
     /// inventory's mouth zone): food adds its nourishment and is gone; a flask's potion
     /// takes effect and leaves an empty flask (party.md, Eating and drinking).
     pub fn consume(&mut self, m: usize, s: usize) -> bool {
+        self.consume_at(m, Place::Slot(s))
+    }
+
+    /// Eat or drink the item at member `m`'s place `p` (a slot or a box of the chest in its
+    /// hand), as `consume`.
+    pub fn consume_at(&mut self, m: usize, p: Place) -> bool {
         if !self.can_act(m) {
             return false;
         }
-        let Some(i) = self.slot(m, s) else {
+        let Some(i) = self.item_at(m, p) else {
             return false;
         };
         self.party[m].asleep = false;
@@ -1319,7 +1404,12 @@ impl World {
                 self.level.objects[i].charges -= 1;
             }
             ItemKind::Book => {
-                for c in self.level.objects[it].contents.clone() {
+                for c in self.level.objects[it]
+                    .contents
+                    .clone()
+                    .into_iter()
+                    .flatten()
+                {
                     if self.level.objects[i].charges <= 0 {
                         break;
                     }
@@ -1357,8 +1447,15 @@ impl World {
                 }
             }
         }
-        for o in &mut self.level.objects {
-            o.contents.retain(|&c| c != i);
+        let holders: Vec<usize> = (0..self.level.objects.len())
+            .filter(|&c| self.level.objects[c].contents.contains(&Some(i)))
+            .collect();
+        for c in holders {
+            let o = &mut self.level.objects[c];
+            if let Some(k) = o.contents.iter().position(|&b| b == Some(i)) {
+                set_box(o, k, None);
+            }
+            self.settle_page(c);
         }
         if let Some(o) = self.level.objects.get_mut(i) {
             o.gone = true;
@@ -1385,7 +1482,7 @@ impl World {
         }
         for i in 0..self.level.objects.len() {
             let o = &self.level.objects[i];
-            if !o.contents.is_empty() && !o.gone {
+            if o.contents.iter().any(Option::is_some) && !o.gone {
                 let (x, y) = (o.x, o.y);
                 place_at(&mut self.level, i, x, y, 0);
             }
@@ -1428,7 +1525,7 @@ impl World {
         let contents = std::mem::take(&mut copy.contents);
         copy.contents = contents
             .into_iter()
-            .filter_map(|c| self.transfer(c, from, to))
+            .map(|c| c.and_then(|c| self.transfer(c, from, to)))
             .collect();
         if let Some(d) = copy.bones_of
             && let Some(mb) = self.party.get_mut(d)
@@ -1508,8 +1605,21 @@ fn item_weight(lvl: &Level, i: usize, mul: i32, depth: u32) -> i32 {
     own + o
         .contents
         .iter()
+        .flatten()
         .map(|&c| item_weight(lvl, c, mul, depth + 1))
         .sum::<i32>()
+}
+
+/// Put `i` (or nothing) into box `k` of container `o`, keeping the other boxes where they
+/// are; trailing empty boxes are trimmed.
+fn set_box(o: &mut Object, k: usize, i: Option<usize>) {
+    if o.contents.len() <= k {
+        o.contents.resize(k + 1, None);
+    }
+    o.contents[k] = i;
+    while o.contents.last() == Some(&None) {
+        o.contents.pop();
+    }
 }
 
 /// Put object `i` and everything it holds at (x, y).
@@ -1522,7 +1632,7 @@ fn place_at(lvl: &mut Level, i: usize, x: i32, y: i32, depth: u32) {
     if depth > 8 {
         return;
     }
-    for c in o.contents.clone() {
+    for c in o.contents.clone().into_iter().flatten() {
         place_at(lvl, c, x, y, depth + 1);
     }
 }
