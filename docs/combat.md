@@ -385,7 +385,7 @@ HP = max(0, HP − d); wake if asleep
   - **Confirmed in the emulator (C12):** the carrier stood at (14.5, 10.75) before an altar at (14.5, 10.0). The altar set the member there with HP 1 and nudged the bones' sub-cell y from `$C0` to `$40`; on the next tick the member stood at (14.5, 10.25), the carrier's cell. FORCE came back at 70, the altar's charge went 1 → 0 and the hand slot was emptied (tools/retail_cases/C12.py).
   - **Altar charges:** each altar has one use (interaction.md).
   - **What comes back:** HP 1, strength at max, the old FORCE. Food, water and XP are as before. Armour is 0 until a shield is worn.
-- **Game over** (`$17DFA`). When all four are dead (`$358DD == $0F`), 40 main-loop iterations (39 game ticks) later the game shows "YOU HAVE FAILED IN YOUR QUEST. CLICK MOUSE BUTTON" over the view, with four skull portraits, and the game stops ticking (ui mode 8). A click leads to a "click to load saved game" dialog on a black screen. There is no new-game restart, and winning is opening the code-14 lock (party.md). Confirmed in the emulator (C11).
+- **Game over** (`$17DFA`). When all four are dead (`$358DD == $0F`), 40 main-loop iterations (39 game ticks) later the game shows "YOU HAVE FAILED IN YOUR QUEST", a blank line and "CLICK MOUSE BUTTON" in one message box over the view (`game_over_text` `$17EAC`, ui.md, Messages), with four skull portraits, and the game stops ticking (ui mode 8). A click leads to a "click to load saved game" dialog on a black screen. There is no new-game restart, and winning is opening the code-14 lock (party.md). Confirmed in the emulator (C11).
 
 ## Experience and levels
 - **Combat XP** (ctrl `+0x36`): +20 per swing or bow shot, +2 × damage per melee hit.

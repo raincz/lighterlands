@@ -1,6 +1,7 @@
-//! Party members: for now the wizard, one fixed character with special powers that drives
-//! the world while it is built (design.md, Wizard mode), and as a dev aid the other
-//! quick-start members standing beside it (`World::spawn_companions`). Walking follows retail
+//! Party members: the quick-start party of a new game (`crate::formation`), or the wizard,
+//! one fixed character with special powers that drives the world while it is built
+//! (design.md, Wizard mode), and as a dev aid the other quick-start members standing beside
+//! it (`World::spawn_companions`). Walking follows retail
 //! (movement.md, Party members: `$1028E`, step `$10B4C`, check `$98F4`); the character
 //! sheet and its life are in `sheet.rs`, items and orders on objects in `items.rs`.
 
@@ -22,6 +23,11 @@ pub struct Powers {
     /// Its own light, a full torch's (`WIZARD_LIGHT`, in `body.glow` while `body.lit`), on
     /// top of any lit torch it carries; a party member's light comes only from its torches.
     pub light: bool,
+    /// The wizard's mark: while any member has it (`World::wizard_party`), the view follows
+    /// the leader to any level, whoever stays behind, and the members pass through each
+    /// other; without it the lead passes to a member still standing here
+    /// (`World::leader_check`) and members block each other (D-P10).
+    pub view_follows: bool,
 }
 
 impl Powers {
@@ -29,12 +35,14 @@ impl Powers {
         invulnerable: true,
         infinite_force: true,
         light: true,
+        view_follows: true,
     };
     /// An ordinary member's.
     pub const NONE: Powers = Powers {
         invulnerable: false,
         infinite_force: false,
         light: false,
+        view_follows: false,
     };
 }
 
@@ -102,6 +110,12 @@ pub struct Member {
     pub cast: Option<crate::magic::Cast>,
     /// Its LIGHT spell, rising, holding or fading.
     pub light: Option<crate::magic::SpellLight>,
+    /// Ticks its walk has waited for another member in its way (D-P10).
+    pub waited: u8,
+    /// The last spot the party's follow sent it to, and the tick it did (`World::follow_tick`,
+    /// D-C19): a walk there isn't given again while it walks there, nor, stopped short of
+    /// it, before `formation::FOLLOW_RETRY` ticks have passed.
+    pub follow_walk: Option<((i32, i32), u64)>,
 }
 
 /// A fall in progress (movement.md, Landing).
@@ -134,8 +148,12 @@ pub const STEP: [(i32, i32); 8] = [
     (-0x20, -0x20),
 ];
 
-/// Landing spot of member n inside a destination cell (`$10C10`, `$FFFC`).
-const SPOT: [(i32, i32); 4] = [(0x40, 0x40), (0xC0, 0x40), (0x40, 0xC0), (0xC0, 0xC0)];
+/// Ticks a walk waits for another member on the move in its way before it gives up (D-P10).
+const MEMBER_WAIT: u8 = 8;
+
+/// Landing spot of member n inside a destination cell (`$10C10`, `$FFFC`), and its spot on
+/// the start cell of a new game (`party_place_start` `$42AC`).
+pub const SPOT: [(i32, i32); 4] = [(0x40, 0x40), (0xC0, 0x40), (0x40, 0xC0), (0xC0, 0xC0)];
 
 /// The 8-way direction (0 north, clockwise) of a vector, binned as retail does
 /// (`$10340-$10394`): each sector runs 45° clockwise from its direction, so dead east is
@@ -214,6 +232,8 @@ impl Member {
             shots: 0,
             cast: None,
             light: None,
+            waited: 0,
+            follow_walk: None,
         }
     }
 
@@ -318,11 +338,9 @@ impl World {
             let Some((px, py)) = self.free_spot_avoiding(x, y, &taken) else {
                 break;
             };
-            let mut m = self.new_wizard(level, px, py);
+            // under the template's own name: wizard mode keeps retail's professions
+            let mut m = self.new_member(t, level, px, py);
             m.sheet = Sheet::from_template(&r, t, &t.name);
-            m.powers = Powers::NONE;
-            m.body.lit = false;
-            m.body.glow = None;
             self.party.push(m);
             n += 1;
         }
@@ -409,6 +427,7 @@ impl World {
         for mb in &mut self.party {
             mb.prev = (mb.body.x, mb.body.y);
         }
+        self.follow_tick();
         for m in 0..self.party.len() {
             if self.party[m].level != self.level.index {
                 continue;
@@ -451,6 +470,7 @@ impl World {
             mb.body.anim.start(script);
             self.member_script_step(m);
         }
+        self.follow_face();
     }
 
     /// One step of member `m`'s animation script: its frame, and its facing ops (`83 f`,
@@ -562,16 +582,43 @@ impl World {
             return;
         }
         let half = collision::half_extents(&mb.body);
-        match collision::step_check(&mut self.level, &[], Mover::Member, to, (x, y), half) {
+        let blocked = collision::step_check(
+            &mut self.level,
+            &self.party,
+            Mover::Member(m),
+            to,
+            (x, y),
+            half,
+        );
+        match blocked {
             None => {
                 let mb = &mut self.party[m];
                 mb.body.x = to.0;
                 mb.body.y = to.1;
+                mb.waited = 0;
+            }
+            Some(Blocker::Member(b)) => {
+                // another member in the way (D-P10): one on the move is waited for, a while;
+                // one standing stops the walk as an obstacle would (a held direction stays)
+                let moving = self.party[b].target.is_some() || self.party[b].heading.is_some();
+                let mb = &mut self.party[m];
+                mb.waited = mb.waited.saturating_add(1);
+                if !moving || mb.waited > MEMBER_WAIT {
+                    mb.target = None;
+                    mb.waited = 0;
+                }
+                if let Some(p) = self.attack_closer(m, (x, y), to, step) {
+                    let mb = &mut self.party[m];
+                    mb.body.x = p.0;
+                    mb.body.y = p.1;
+                }
             }
             Some(Blocker::Object(i)) if self.level.objects[i].beh.transport => {
-                // stairs and exits take the member at once (retail first plays the climb)
+                // stairs and exits take the member at once (retail first plays the climb);
+                // a leader the party follows takes the followers along (D-C19)
                 self.party[m].target = None;
                 self.party[m].heading = None;
+                self.follow_to_transport(m, i);
                 if let Some((level, dx, dy)) = self.level.objects[i].destination() {
                     self.place_member(m, level, dx, dy);
                 }

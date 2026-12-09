@@ -10,6 +10,12 @@
 inherits = "shadowlands"
 game = "shadoworlds"
 
+[party.quick_start]
+# The template party (HACKER, SOLDIER, SCOUT, MERC: shadoworlds.md) isn't decoded; the inherited
+# templates are Shadowlands', so only wizard mode runs. The placement code is Shadowlands' with
+# the cell from another buffer (main $3D48: (pointer $1B596) + $2803A); not traced.
+enabled = false
+
 [items]
 # Shadowlands' winning lock; Shadoworlds' ending isn't mapped (TODO shadoworlds-mechanics.md)
 ending_key_code = -1

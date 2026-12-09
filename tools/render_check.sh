@@ -30,6 +30,12 @@ ed sw1 --game sw --level 1 --yaw 60 --zoom 0.7
 ed sw7 --game sw --level 7 --floor-edges 1 --variant 0
 game game-sl --game sl --ticks 20
 game game-sw --game sw --ticks 20
+game game-party --game sl --size 1280x720 --ticks 5
+game game-party-hd --game sl --size 1920x1080 --ticks 5
+game game-party-walk --game sl --walk 12.5,13.5 --size 1280x720 --ticks 16
+game game-party-assemble --game sl --press 5 --size 1280x720 --ticks 40
+game game-party-skull --game sl --kill 2 --size 1280x720 --ticks 20
+game game-over --game sl --kill 0 --kill 1 --kill 2 --kill 3 --size 1280x720 --ticks 80
 game game-wizard --game sl --wizard --level 3 --at 22.5,49.5 --tool 2 --ticks 5
 game game-inventory --game sl --wizard --level 3 --at 22.5,49.5 --inventory --ticks 5
 game game-panel --game sl --wizard --level 3 --at 22.5,49.5 --ticks 5

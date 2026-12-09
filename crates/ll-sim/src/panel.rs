@@ -67,9 +67,11 @@ impl Button {
 /// world means while it is on.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Mode {
-    /// 2: walk to the clicked point.
+    /// 2: walk to the clicked point, the leader alone.
     Walk,
-    /// 4: walk in formation (the leader walks; the others keep their places).
+    /// 4: walk in formation: the leader to the clicked point, the party following it, each
+    /// member to its corner around wherever the leader is (`World::order_lead_walk`;
+    /// retail's presets are replaced, D-C19).
     Formation,
     /// 3: take the clicked item, or pull the clicked lever or brick.
     Take,
@@ -104,7 +106,45 @@ impl Mode {
     }
 }
 
+/// What a member's panel picture shows (`$123DC`…`$1276C`; ui.md, What the panel shows).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum Portrait {
+    /// Dead (the dead mask): the skull.
+    Skull,
+    /// The leader: the figure with the selected parts lit, wherever it is.
+    Leader,
+    /// Available: the figure.
+    Figure,
+    /// On another level: the away emblem.
+    Away,
+    /// Out of the leader's sight: the member's face.
+    Face,
+}
+
 impl World {
+    /// Each member's panel picture, first match wins: dead, the leader, available (on this
+    /// level, its cell in the leader's sight: `visible_cells`), away (another level), else
+    /// its face. Retail's dead mask is set by the death event, so a dying member still shows
+    /// its figure.
+    pub fn portraits(&self) -> Vec<Portrait> {
+        let seen = self.visible_cells(self.leader);
+        (self.party.iter().enumerate())
+            .map(|(m, mb)| {
+                if mb.life == Life::Dead {
+                    Portrait::Skull
+                } else if m == self.leader {
+                    Portrait::Leader
+                } else if mb.level != self.level.index {
+                    Portrait::Away
+                } else if seen.contains(&mb.body.cell()) {
+                    Portrait::Figure
+                } else {
+                    Portrait::Face
+                }
+            })
+            .collect()
+    }
+
     /// Before any panel button acts (`$AA28`): member `m` wakes and its pending action is
     /// cancelled: no walk, no waiting order, no attack (after the swing under way, as a
     /// walk order ends one, D-C6). An action already under way (an item script counting to
@@ -128,7 +168,11 @@ impl World {
     /// (`panel_cancel`). Then (`$A800`):
     /// - the ring buttons rotate the ring one step, and leave no mode (`$ACF8`: on release
     ///   the mode returns to 0);
-    /// - walk, formation and attack/use turn their mode on;
+    /// - walk, formation and attack/use turn their mode on; formation also starts the party
+    ///   following `m` (`order_assemble`: retail's formation bit, `$A9B4`, `$100F6`; party.md,
+    ///   Formations), the others taking their places around it where it stands, on every
+    ///   press, so a second press stops `m` and they re-assemble; walk stops the following
+    ///   (retail's walk button clears the bit: the others stay where they are);
     /// - take turns on put/throw in the attack/use mode with a hand item, else take;
     /// - the head eats or drinks the hand item now in the attack/use mode when it is food
     ///   or a flask (module `+0x25` bit 5), leaving no mode; else it turns on examine.
@@ -144,8 +188,14 @@ impl World {
                 self.rotate_ring(m, if b == Button::RingForward { 1 } else { -1 });
                 None
             }
-            Button::Walk => Some(Mode::Walk),
-            Button::Formation => Some(Mode::Formation),
+            Button::Walk => {
+                self.stop_follow();
+                Some(Mode::Walk)
+            }
+            Button::Formation => {
+                self.order_assemble(m);
+                Some(Mode::Formation)
+            }
             Button::AttackUse => Some(Mode::AttackUse),
             Button::Take if attack && hand.is_some() => Some(Mode::PutThrow),
             Button::Take => Some(Mode::Take),

@@ -200,6 +200,7 @@ $CD5A   pick_cell_inside            tail of screen-point->floor pick: Z=1 if the
 $D740   project_screen              screen pos = (x+y)/16, (y-x)/32
 $D76E   draw_object                 object draw (pixel bank per direction)
 $D7CA   blit_object                 blitter, no mirroring
+$D8B0   member_blit_sets            [data] 5 x 3 blitter pairs (centre, clipped left, clipped right) for 16-px modules: set 0 any record, 1-4 party members 0-3 (colour 15 -> 11..14)
 $D928   thrown_slots_clear          free the 8 thrown slots (game start only)
 $D940   thrown_items_ground         height 0 for thrown items frozen by a teleporter (before level store)
 $D96A   thrown_items_tick           move 8 thrown-item slots, collide, drop
@@ -307,7 +308,7 @@ $10C28  party_stairs_bump           party_step: bumping tstairs: followers ($10D
 $10C94  party_step_table            [data] 8 x (dx,dy) = 0x20
 $10CB4  party_bump_creature         blocked step into a creature (+0x27 b5): monster_alert, then with an attack order (+0x15 b4) target := blocker (ctrl +4, $10CD0), +0x30++, face it
 $10CEE  party_step_slow             [data] 8 x (dx,dy) = 0x10
-$10D3E  formation_issue             leader moved: send followers to rotated formation points
+$10D3E  formation_issue             every leader tick while its +0x14 bit 5 is set (walking or standing): send followers to rotated formation points
 $10D44  formation_issue2            formation core (grid $35356)
 $10DA0  party_detour                sideways detour after a blocked step (+0x23 countdown)
 $10E8E  party_detour_reface         face target cardinally during a detour
@@ -524,7 +525,7 @@ $17986  copper_irq_list             [data] copper list fragment: wait line $10, 
 $17B44  init_save_block_copy        startup: copy the initial block over save_area $35296 (sets rng_state = $89ABCDEF)
 $17D8E  main_end_check              bset #7 game_end_flag; clear before -> jmp $163D2 (ending sequence)
 $17DFA  game_over_check             all four dead ($358DD == $0F): 40 loops, "YOU HAVE FAILED IN YOUR QUEST", then the load-saved-game dialog
-$17EAC  game_over_text              [data] "YOU HAVE FAILED IN YOUR QUEST. CLICK MOUSE BUTTON"
+$17EAC  game_over_text              [data] "YOU HAVE FAILED IN YOUR QUEST" / " " / "CLICK MOUSE BUTTON" (lines split by byte 1)
 $17F0E  footsteps_enabled           [data] byte: $FF = leader footstep sound on (key F toggles)
 $17F10  main_input_keys             F footsteps, H pause, Esc portrait layout, F1-F5 formation, light-flag refresh
 $17F8C  level_enter                 level entry sequence: resets, load, cell ptrs, command queue clear, settle

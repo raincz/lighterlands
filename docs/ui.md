@@ -10,7 +10,7 @@ Addresses refer to the Amiga SKR main program (loaded at `$1000`); names come fr
 - **The picture tells the member's state:** the figure; its face when it is out of the leader's sight; a hooded away emblem when it is on another level; a skull when dead.
 - **Overlays:** the hand item's icon on the left hand, a flame while the member gives light, damage taken and dealt as numbers on badges, the HP bar.
 - **Two layouts** (Esc): four panels along the bottom, or one in each corner.
-- **Everything is drawn in the level's palette;** colour 15 of the art becomes the member's colour (11–14).
+- **Everything is drawn in the level's palette;** colour 15 of the art becomes the member's colour (11–14). The members' figures in the view get the same colours (objects.md, The party's sprite).
 
 ## The panel's pieces
 All images are ST word-interleaved (4 plane words per 16 pixels), 48 pixels wide.
@@ -73,7 +73,7 @@ The hit test (`portrait_hit_test` `$AABA`) first finds the member's panel in the
 | 2 | 22, 36, 26, 24 | right leg (screen right) | bit 6, `$25B24` rows 26–51 | walk cursor (mode 9, then 2 on release) (`$A872`) |
 | 3 | 0, 14, 22, 22 | left arm (screen left) | bit 3, `$25C5C` rows 13–31 | attack/use/cast cursor (mode 6) (`$A88E`); held more than 30 calls with a torch in hand: light it or put it out ([party.md](party.md) Torches) |
 | 4 | 22, 14, 26, 22 | right arm | bit 4, `$25AA0` rows 13–34 | take/operate cursor (mode 3) (`$A95C`); in mode 6 with a hand item: put/throw (mode 9, then 5), **both arms lit** (bits 3 and 4) |
-| 5 | 0, 36, 22, 24 | left leg | bit 5, `$25BC0` rows 26–51 | walk in formation (mode 9, then 4; formation-leader bit) (`$A9B4`) |
+| 5 | 0, 36, 22, 24 | left leg | bit 5, `$25BC0` rows 26–51 | walk in formation (mode 9, then 4; formation-leader bit, so the others assemble around the leader at once: party.md, Formations) (`$A9B4`) |
 | 6 | 0, 0, 48, 14 | head | bit 0, `$25A4C` rows 5–18 | examine cursor (mode `$A`) (`$A9DA`); in mode 6 with an edible hand item (module `+$25` bit 5): eat or drink it now, cursor mode 0, nothing lit |
 
 Confirmed in the emulator: each button lit its part and set the cursor mode in the table (`btn0`..`btn6`, `btn4put`). Every press first wakes the leader and cancels its pending action ([party.md](party.md), `$AA28`).
@@ -111,7 +111,7 @@ A sign's text comes up in a box in the middle of the screen, in the small font, 
 - `msg_dark` (`$1C1E`) is set when the light bits (0–1) of the sign's map slot are 0: the record's slot pointer `+$16`, one slot lower (`−1`) when the record's y fraction `+$05` is non-zero (`$108BC`–`$108CE`) **[static]**;
 - `show_message_id` (`$1C20`) with the record's id `+$26`: `text_find` (`$1E32`) looks the id up in the text buffer `$44020` (a word id, then the text, NUL-terminated, word-aligned; `text.dat`, [levels.md](levels.md)); no entry, no box.
 
-The other writer of `msg_dark` is the game over (`$17E36`, cleared: the box is always readable), which shows "YOU HAVE FAILED IN YOUR QUEST." through `show_message_text` (`$1C9A`), the same layout ([combat.md](combat.md), Game over).
+The other writer of `msg_dark` is the game over (`$17E36`, cleared: the box is always readable), which shows `game_over_text` (`$17EAC`: three lines, "YOU HAVE FAILED IN YOUR QUEST", a lone space, "CLICK MOUSE BUTTON", each ended by byte 1) through `show_message_text` (`$1C9A`), the same layout ([combat.md](combat.md), Game over).
 
 **The layout** (`message_box_draw` `$1CD0`). The text is lines ended by byte 1, then 0. Every other byte counts 6 pixels (the font's advance; the per-glyph advance bytes are all 0, which means 6), whatever its glyph.
 - W = the widest line + 3, and the box's height parameter H = 6 · lines + 2.

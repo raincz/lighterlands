@@ -305,7 +305,7 @@ if blocked this tick: clear the action bits; arrive (stop walking)
   - It walks that way for `(rand & 7) + 6` ticks (doubled when `+0x10 ≠ 0`), trying the direct cardinal first each tick.
 - **Encumbrance** (`$E178`): weight = Σ `+0x1A` of the 17 slots. It includes the contents of containers (types 2 and 0x0F) recursively, and bones count ×4. The total goes to ctrl `+0xA0`. Overloaded when weight > `(strength + 30)·4`, with a byte add for strength + 30.
 
-**Formation** (`$10EF4`, every tick while the leader has `+0x14` bit 5):
+**Formation** (`formation_issue` `$10D3E` from the leader's tick `$100F6`, `formation_follow` `$10EF4` per follower; every tick while the leader has `+0x14` bit 5, walking or standing, so selecting the formation leg assembles the party at once: party.md, Formations, confirmed in FORM):
 - Two 4×4 grids at `$35356` hold member numbers. They are copied from a preset bank (`$3529A`, chosen in the inventory screen).
 - A follower's target = the **leader's current position** + its grid offset from the leader, rotated by the leader's facing (`$10FDA`, 0x80 = 1.0), & `$FFE0`. One grid step = half a cell.
 - **Skipped:** members on another level, in transit, busy, or whose cell isn't visible.

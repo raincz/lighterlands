@@ -30,6 +30,12 @@ action_ticks_floor = 10
 # revival script 5 plays 8 ticks
 death_ticks = 10
 revive_ticks = 8
+# combat.md "Death and resurrection" (Game over, $17DFA, C11): all four dead, then 40
+# main-loop iterations (39 game ticks) to "YOU HAVE FAILED IN YOUR QUEST"
+game_over_ticks = 39
+# game_over_text ($17EAC): "YOU HAVE FAILED IN YOUR QUEST", " ", "CLICK MOUSE BUTTON" (lines
+# ended by byte 1), one box through show_message_text ($1C9A) with msg_dark cleared
+game_over_text = ["YOU HAVE FAILED IN YOUR QUEST", " ", "CLICK MOUSE BUTTON"]
 # combat.md "The death event": the inventory is laid out in the member's cell at x low
 # bytes 0x60..0xC0 and y low bytes 0x40..0xA0, row by row
 death_layout_x = [0x60, 0xC0]
@@ -44,27 +50,43 @@ magic_level = [1, 3]
 strength = [5, 20]
 hp = [10, 30]
 
-# balance.md "Template party" (quickstart); food / water / FORCE 70 each
+# A new game (party.md, The template party): members 0-3 from the templates below, in order.
+# `party_place_start` ($42AC) puts them on the start cell, bytes $3A/$3B of sprites.pak
+# ($37012/$37013 at run time: cell 12, 17 on level 1), at the quarter-cell spots (0x40, 0x40),
+# (0xC0, 0x40), (0x40, 0xC0), (0xC0, 0xC0); all face 4 (south), with empty slots.
+[party.quick_start]
+enabled = true
+cell = [12, 17]
+facing = 4
+
+# balance.md "Template party" (quickstart); food / water / FORCE 70 each. `given_name` is ours
+# (deviations.md D-P11): retail names the quick-start members by profession. Rathor, Helver
+# and Nanock are the manual's (manual.md, The party; which is which isn't said), Korvash the
+# user's own.
 [[party.template]]
 name = "MAGICIAN"
+given_name = "HELVER"
 combat_level = 1
 magic_level = 2
 strength = 14
 hp = 16
 [[party.template]]
 name = "WARRIOR"
+given_name = "NANOCK"
 combat_level = 2
 magic_level = 1
 strength = 20
 hp = 20
 [[party.template]]
 name = "ORC"
+given_name = "KORVASH"
 combat_level = 2
 magic_level = 2
 strength = 17
 hp = 17
 [[party.template]]
 name = "PRIEST"
+given_name = "RATHOR"
 combat_level = 1
 magic_level = 2
 strength = 12

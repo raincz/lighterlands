@@ -1,6 +1,8 @@
 //! Lighterlands, the game. Runs the world as it is meant to be played: a fixed tick, lit,
-//! the player's controls. There is no party yet: without `--wizard` it is a camera over the
-//! running world. Development controls live in the editor, `ll-editor`.
+//! the player's controls. Without `--wizard` it is a new game with the quick-start party
+//! (design.md, Front ends: the party game); a game without a modelled party (Shadoworlds)
+//! is then a camera over the running world. Development controls live in the editor,
+//! `ll-editor`.
 //!
 //!   Q / E   rotate        wheel / Z / X   zoom        R   reset the view
 //!   click   read a sign   Esc             close (message, cursor item, the open sheets,
@@ -13,7 +15,18 @@
 //!   interface, enhancements; kept in the settings file, `settings.rs`), Quit
 //!   (asks first); hover or up / down select, click or Enter activate, left / right (or a
 //!   click on < / >) step a setting, Esc goes back a page, P resumes
-//!   without --wizard:  WASD / arrows move the view
+//!   with no party (Shadoworlds without --wizard):  WASD / arrows move the view
+//!   the party game (no --wizard; design.md, Front ends): the quick-start party, HELVER,
+//!   NANOCK, KORVASH and RATHOR, mortal, on the start cell; the view follows the leader to
+//!   any level; as wizard mode below, except:
+//!     WASD / arrows   the leader walks that way, the party following it
+//!     the left leg's cursor and a plain click on the floor: the leader walks there, the
+//!                     party following it, each member to its corner around wherever the
+//!                     leader is (D-C19); the right leg (its press and its cursor): the
+//!                     leader alone, the others staying
+//!     no WIZARD panel, tools or wizard keys (, . 1-5)
+//!     all four dead: retail's "YOU HAVE FAILED IN YOUR QUEST" after 39 ticks; then a click
+//!                     starts a new game (D-C10)
 //!   with --wizard (design.md, Wizard mode): one fixed character with special powers, the
 //!   view follows it
 //!     WASD / arrows   walk (relative to the screen)
@@ -28,12 +41,14 @@
 //!     Shift+click     throw the item on the cursor, else the hand item, toward that point
 //!     Ctrl+click      shoot the bow in the hand at that point
 //!     the player panels (one per member, in the window's corners; the wizard's top left):
-//!     retail's figure (ui.md); a left click makes that member the leader (the one the
-//!     cursor modes, world clicks and keys act for); its body parts are buttons, for the
-//!     leader:
+//!     retail's pictures (ui.md): the figure, the skull when dead, the away emblem on
+//!     another level, the face out of the leader's sight; a left click makes that member
+//!     the leader (the one the cursor modes, world clicks and keys act for; dead or alive;
+//!     on another level, the game goes there); its body parts are buttons, for the leader:
 //!       arrows      rotate the ring of slots (held: again every 0.6 s)
 //!       right leg   walk cursor: a click walks there
-//!       left leg    walk-in-formation cursor (one member: as walk)
+//!       left leg    walk-in-formation cursor (the party game: the others gather around
+//!                   the leader at once and follow it; wizard mode: as walk)
 //!       left arm    attack/use cursor: a creature is attacked, an altar, lock, slot or
 //!                   fountain gets the hand item, the floor is walked to (a bow shoots);
 //!                   held 0.6 s with a torch in hand: light it or put it out; with a
@@ -92,13 +107,15 @@
 //! usage: lighterlands [--game shadowlands|shadoworlds] [--data <BAKE_DIR>] [--level N]
 //!                     [--wizard [--at X,Y] [--tool N] [--inventory] [--press B]
 //!                     [--magic N] [--cast SPELL:X,Y] [--shoot X,Y] [--companions]
-//!                     [--open M]... [--place M:X,Y]... [--chest] [--hold M:S]]
+//!                     [--place M:X,Y]... [--chest]] [--open M]... [--hold M:S]
+//!                     [--walk X,Y] [--kill M]...
 //!                     [--size WxH]
 //!                     [--set KEY=VALUE]... [--menu PAGE]
 //!                     [--shot out.png [--ticks N]]
 //!   --game G: play game G (sl/sw for short; default shadowlands), baked or updated first
 //!             from gamedata/G/ when needed (gamedata/README.md); --data opens a bake as it is
-//!   --level N: start on level N (a developer switch until there is a party and saving)
+//!   --level N: start on level N (with --wizard, or a game without a party; a new game
+//!             starts on the start level)
 //!   --wizard: play the wizard; --at X,Y puts it there (in cells; default: the free spot
 //!             nearest the level's centre); --tool N starts with tool N selected;
 //!             --inventory starts with the leader's sheet open; --press B presses player
@@ -114,6 +131,10 @@
 //!             (cells) at start, as a click of the cast cursor (e.g. --cast FIREBALL:22.5,54.5);
 //!             --shoot X,Y puts a new bow in the hand (the hand item into the pack) and
 //!             shoots it once at the floor point X,Y (cells), as a Ctrl+click
+//!   --walk X,Y: a formation walk to X,Y (cells) at start, as a left-leg click (the leader
+//!             walks there, the party following; in wizard mode the leader alone)
+//!   --kill M: member M dies at start, as from a blow (repeatable; a shot of the skull,
+//!             --kill 0..3 of the game over)
 //!   --size WxH: a window of this size for this run (over the settings' mode and size)
 //!   --set KEY=VALUE: a setting for this run only, as the settings file writes it
 //!             (e.g. --set player_panel_scale=3, --set plaque_scale=auto)
@@ -182,6 +203,11 @@ struct Args {
     /// A cast ordered at start: the spell (by name) and the point in cells.
     cast: Option<(String, f32, f32)>,
     shoot: Option<(f32, f32)>,
+    /// A formation walk ordered at start: the leader walks here (cells), the party
+    /// following.
+    walk: Option<(f32, f32)>,
+    /// Members killed at start (they die as from a blow).
+    kill: Vec<usize>,
     /// The window's size (else the settings').
     size: Option<(u32, u32)>,
     /// Settings for this run only (`--set`), as (key, value).
@@ -260,6 +286,12 @@ fn parse_args() -> Result<Args> {
                 let (x, y) = s.split_once(',').context("--shoot X,Y")?;
                 a.shoot = Some((x.parse()?, y.parse()?));
             }
+            "--walk" => {
+                let s = v()?;
+                let (x, y) = s.split_once(',').context("--walk X,Y")?;
+                a.walk = Some((x.parse()?, y.parse()?));
+            }
+            "--kill" => a.kill.push(v()?.parse()?),
             "--tool" => {
                 let n: usize = v()?.parse()?;
                 anyhow::ensure!((1..=TOOLS.len()).contains(&n), "--tool 1-{}", TOOLS.len());
@@ -303,11 +335,11 @@ fn parse_args() -> Result<Args> {
     Ok(a)
 }
 
-/// The game's view: the original's angle and lit, on the wizard if there is one, else the
-/// level's centre.
+/// The game's view: the original's angle and lit, on the leader (else the first member on
+/// the level) if there is one, else the level's centre.
 fn initial_camera(world: &World) -> Camera {
     let mut cam = Camera::new();
-    cam.focus = wizard_at(world).unwrap_or(Vec2::new(
+    cam.focus = leader_at(world).unwrap_or(Vec2::new(
         world.level.width as f32 / 2.0,
         world.level.height as f32 / 2.0,
     ));
@@ -335,7 +367,15 @@ fn main() -> Result<()> {
     let args = parse_args()?;
     let data = ll_render::load_data(&args.data)?;
     let level = args.level.unwrap_or(data.start_level);
-    let mut world = World::new(data, level);
+    let mut world = World::new(data.clone(), level);
+    if !args.wizard && world.quick_start() {
+        // the party game: a new game with the quick-start party (design.md, Front ends)
+        anyhow::ensure!(
+            args.level.is_none(),
+            "--level needs --wizard (a new game starts on the start level)"
+        );
+        world = World::new_game(data)?;
+    }
     if args.wizard {
         let (x, y) = args.at.unwrap_or((
             world.level.width as f32 / 2.0,
@@ -371,6 +411,23 @@ fn main() -> Result<()> {
             shoot_at_start(&mut world, at)?;
         }
     }
+    anyhow::ensure!(
+        !world.party.is_empty() || (args.walk.is_none() && args.kill.is_empty()),
+        "--walk and --kill need a party ({} has none without --wizard)",
+        world.data.game.title()
+    );
+    for &m in &args.kill {
+        anyhow::ensure!(m < world.party.len(), "--kill: no member {m}");
+        world.damage_member(m, KILL_DAMAGE);
+    }
+    if let Some((x, y)) = args.walk {
+        let (x, y) = ((x * CELL as f32) as i32, (y * CELL as f32) as i32);
+        if args.wizard {
+            world.order_walk(world.leader, x, y);
+        } else {
+            world.order_lead_walk(x, y);
+        }
+    }
     let held = args
         .hold
         .filter(|&(m, k)| world.slot(m, k).is_some())
@@ -399,9 +456,15 @@ fn main() -> Result<()> {
                 controls[ME].release();
             }
         }
+        // the world stops at the game over, as the window's does
+        let over = |w: &World| !args.wizard && w.game_over();
         for _ in 0..args.ticks {
+            if over(&world) {
+                break;
+            }
             world.step();
         }
+        let game_over = over(&world).then(|| game_over_lines(&world));
         let gpu = ll_render::headless_gpu()?;
         let mut r = Renderer::new(&gpu, &args.data, ll_render::COLOR_FORMAT)?;
         let mut cam = initial_camera(&world);
@@ -430,6 +493,7 @@ fn main() -> Result<()> {
                 let mut hud = Hud::new(&gpu, &args.data, fmt)?;
                 hud.set_scale(sc.plaque);
                 let lines = menu_lines(&world.party[0], has_magic(&world));
+                let pal = world.data.levels[world.level.index].palette;
                 if let Some(p) = &mut panels {
                     p.scale = sc.panel;
                 }
@@ -448,8 +512,11 @@ fn main() -> Result<()> {
                 sheets.update(&gpu, &world, &input, size, &panel_of, sc.panel, 0.0);
                 let v = View {
                     held,
-                    menu: Some((&lines, menu_style(args.tool, has_magic(&world)))),
-                    message: None,
+                    menu: (args.wizard)
+                        .then(|| (&lines[..], menu_style(args.tool, has_magic(&world)))),
+                    message: game_over
+                        .as_deref()
+                        .map(|l| (l, hud.sign_style(pal, false))),
                     cursor: None,
                     menu_band: panels.as_ref().and_then(|p| menu_band(p, &sheets, size)),
                     scale: sc.plaque,
@@ -457,7 +524,7 @@ fn main() -> Result<()> {
                 sheets.draw(&gpu, view, w, h);
                 if let Some(p) = &mut panels {
                     let flipped = |m| sheets.is_open(m);
-                    p.update(&gpu, &world, &controls, world.leader, size, &flipped);
+                    p.update(&gpu, &world, &controls, size, &flipped);
                     p.draw(&gpu, view, w, h);
                 }
                 hud.update(&gpu, &world, &v, size, cam.zoom);
@@ -475,8 +542,8 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let event_loop = EventLoop::new()?;
-    let app_wizard = !world.party.is_empty();
-    let args_tool = args.tool.filter(|_| app_wizard).map(|k| TOOLS[k].0);
+    let playing = !world.party.is_empty();
+    let args_tool = args.tool.filter(|_| args.wizard).map(|k| TOOLS[k].0);
     let mut menu = Menu::default();
     if let Some(p) = args.menu {
         menu.open_at(p);
@@ -486,12 +553,13 @@ fn main() -> Result<()> {
         cam: initial_camera(&world),
         follow: ll_input::CameraFollow::new(initial_camera(&world).focus),
         follow_level: world.level.index,
+        last_leader: world.leader,
         args,
         world,
         state: None,
         controls: {
             let mut c = CameraControl::new();
-            c.pan_keys = !app_wizard;
+            c.pan_keys = !playing;
             c
         },
         last: Instant::now(),
@@ -540,6 +608,9 @@ struct App {
     follow: ll_input::CameraFollow,
     /// The level the follow is on (a level change puts the view there at once).
     follow_level: usize,
+    /// The leader the cursor mode was set for: a leader change (a click, or the sim handing
+    /// the lead on, `World::leader_check`) clears the cursor mode (`$A67E`).
+    last_leader: usize,
     state: Option<WindowState>,
     controls: CameraControl,
     last: Instant,
@@ -659,6 +730,9 @@ enum WorldClick {
     /// The order for an object.
     Intent(Intent),
     Walk((i32, i32)),
+    /// The leader walks there, the party following it in formation
+    /// (`World::order_lead_walk`).
+    Formation((i32, i32)),
     /// Put the item on the cursor down there (the context cursor: walk there and put).
     Put((i32, i32)),
     /// The put/throw cursor: put near, else throw (`World::order_put_or_throw`).
@@ -701,7 +775,7 @@ impl App {
         let menu = MenuLayer::new(&win.gpu, &self.args.data, win.format())?;
         // one seat per member, in the corners: the wizard's top left, drawn as the quick-start
         // WARRIOR its sheet is (retail's member 1: green, the warrior's face)
-        let panels = if self.wizard() {
+        let panels = if self.playing() {
             let seats = Seat::for_party(&self.world, 4);
             Panels::new(&win.gpu, &self.args.data, win.format(), &seats)?
         } else {
@@ -732,9 +806,9 @@ impl App {
         Ok(())
     }
 
-    /// Is the world paused (a message up, the game menu open)?
+    /// Is the world paused (a message up, the game menu open, the game over)?
     fn paused(&self) -> bool {
-        self.shown.is_some() || self.menu.is_open()
+        self.shown.is_some() || self.menu.is_open() || self.game_over()
     }
 
     /// The scales in effect for the window now (`settings::Scales`).
@@ -826,16 +900,29 @@ impl App {
         }
         self.controls
             .update(&mut self.cam, &self.world, dt, width, false);
-        // the leader walks in the held keys' direction (renewed each frame: the view may turn)
-        if self.wizard() {
-            let held = ll_input::walk_direction(&self.cam, &self.controls.held);
+        // the held keys' direction (renewed each frame: the view may turn): in the party game
+        // the leader walks it, the party following (D-C19); in wizard mode the leader alone;
+        // not while the world waits
+        if self.playing() && !paused {
+            // a dead leader moves nobody (C8), the held keys included
+            let held = ll_input::walk_direction(&self.cam, &self.controls.held)
+                .filter(|_| !self.leader_down());
             let me = self.world.leader;
+            let party = self.party_game();
             if let Some(dir) = held {
-                self.world.order_heading(me, Some(dir));
+                if party {
+                    self.world.order_party_heading(Some(dir));
+                } else {
+                    self.world.order_heading(me, Some(dir));
+                }
                 self.key_walking = true;
             } else if self.key_walking {
                 self.key_walking = false;
-                self.world.order_stop(me);
+                if party {
+                    self.world.order_party_heading(None);
+                } else {
+                    self.world.order_stop(me);
+                }
             }
         }
         // the panel buttons held (the ring's repeat, the torch), not while the world waits;
@@ -859,6 +946,25 @@ impl App {
             while self.acc >= step {
                 self.world.step();
                 self.acc -= step;
+                if self.game_over() {
+                    // the game stops ticking (retail's ui mode 8): held walks and buttons go
+                    self.acc = 0.0;
+                    self.controls.held.clear();
+                    for c in &mut self.panel_input {
+                        c.release();
+                    }
+                    self.sheet_hold = None;
+                    self.held = None;
+                    break;
+                }
+            }
+        }
+        // a leader change (the sim hands the lead on when the leader leaves the level)
+        // clears the cursor mode (`$A67E`)
+        if self.world.leader != self.last_leader {
+            self.last_leader = self.world.leader;
+            for c in &mut self.panel_input {
+                c.mode = None;
             }
         }
         self.follow_held();
@@ -880,8 +986,12 @@ impl App {
         if let Some(p) = drawn {
             if self.follow_level != self.world.level.index {
                 self.follow_level = self.world.level.index;
-                // level entry clears the cursor mode and its lit part (`$17FB8`)
+                // level entry clears the cursor mode and its lit part (`$17FB8`), and the
+                // item on the cursor goes back (its slot's object list was the old level's)
                 self.set_mode(None);
+                self.held = None;
+                self.held_item = None;
+                self.drag = None;
                 self.follow.look_at(p);
                 self.cam.focus = p;
             }
@@ -956,8 +1066,68 @@ impl App {
         }
     }
 
-    fn wizard(&self) -> bool {
+    /// Is there a party to play (the new game's, or the wizard)? Without one the game is a
+    /// camera over the running world (Shadoworlds without `--wizard`).
+    fn playing(&self) -> bool {
         !self.world.party.is_empty()
+    }
+
+    /// Wizard mode (`--wizard`): the WIZARD panel, its tools and keys.
+    fn wizard_mode(&self) -> bool {
+        self.args.wizard
+    }
+
+    /// The party game (no `--wizard`, the game has a quick-start party): the party follows
+    /// the leader in formation, and the game can be lost.
+    fn party_game(&self) -> bool {
+        self.playing() && !self.args.wizard
+    }
+
+    /// The party game's leader is dead, dying or reviving: as retail (party.md, Choosing the
+    /// leader, C8), world clicks and the held keys move nobody until another member's panel
+    /// is clicked. Wizard mode keeps acting for whoever leads.
+    fn leader_down(&self) -> bool {
+        self.party_game()
+            && self
+                .world
+                .party
+                .get(self.world.leader)
+                .is_none_or(|mb| !mb.alive())
+    }
+
+    /// Retail's game over (combat.md, Game over): the party game, every member dead and the
+    /// rules' wait passed (`World::game_over`). The world stops; a click starts a new game.
+    fn game_over(&self) -> bool {
+        self.party_game() && self.world.game_over()
+    }
+
+    /// A new game after the game over (D-C10: retail loads the saved game; there are no saves
+    /// yet): a fresh world with the quick-start party, and the front end's state with it.
+    fn new_game(&mut self) {
+        let world = match World::new_game(self.world.data.clone()) {
+            Ok(w) => w,
+            Err(e) => {
+                eprintln!("new game: {e:#}");
+                return;
+            }
+        };
+        self.world = world;
+        self.shown = None;
+        self.shown_sign = None;
+        self.held = None;
+        self.held_item = None;
+        self.drag = None;
+        self.sheet_hold = None;
+        self.key_walking = false;
+        self.acc = 0.0;
+        self.panel_input = vec![Control::default(); self.world.party.len()];
+        self.last_leader = self.world.leader;
+        if let Some(st) = &mut self.state {
+            st.sheets.close_all();
+        }
+        self.cam = initial_camera(&self.world);
+        self.follow = ll_input::CameraFollow::new(self.cam.focus);
+        self.follow_level = self.world.level.index;
     }
 
     /// Change the wizard's step size by `n` increments of `STEP_INC` units.
@@ -1067,7 +1237,7 @@ impl App {
     /// What a click with the normal cursor would do to the object under it.
     fn intent(&self) -> Option<Intent> {
         let (size, c) = self.world_cursor()?;
-        if !self.wizard() || self.shift || self.ctrl {
+        if !self.playing() || self.shift || self.ctrl {
             return None;
         }
         let holding = self.held.and_then(|(m, p)| self.world.item_at(m, p));
@@ -1102,7 +1272,7 @@ impl App {
                 o.monster.as_ref().is_some_and(|a| a.hp != 0)
             }),
             Some(Tool::Teleport) => None,
-            None if self.wizard() => {
+            None if self.playing() => {
                 // a cast's target object (the attack/use cursor with a spell item, or the
                 // context cursor's cast)
                 let casting = self.mode() == Some(Mode::AttackUse) && self.spell_item().is_some();
@@ -1139,6 +1309,10 @@ impl App {
     }
 
     fn click_inner(&mut self) {
+        if self.game_over() {
+            self.new_game();
+            return;
+        }
         if self.shown.take().is_some() {
             return;
         }
@@ -1191,7 +1365,7 @@ impl App {
                     }
                 }
             }
-            None if self.wizard() => self.world_click(),
+            None if self.playing() => self.world_click(),
             None => {
                 if let Some(i) = self.hovered() {
                     self.read(i);
@@ -1232,7 +1406,7 @@ impl App {
     ///   down there (seen floor, not a wall face), or a walk (anywhere on the map).
     fn planned_click(&self) -> Option<WorldClick> {
         let (size, c) = self.world_cursor()?;
-        if !self.wizard() || self.tool.is_some() {
+        if !self.playing() || self.tool.is_some() || self.game_over() || self.leader_down() {
             return None;
         }
         let me = self.actor();
@@ -1260,7 +1434,12 @@ impl App {
                 let f = floor.filter(|f| f.walks())?;
                 return Some(WorldClick::Put(f.point));
             }
-            return walk.map(WorldClick::Walk);
+            // the floor: in the party game the leader walks there, the party following
+            return walk.map(if self.party_game() {
+                WorldClick::Formation
+            } else {
+                WorldClick::Walk
+            });
         };
         // command 8: the attack/use cursor with a scroll or book casts (magic.md, The click)
         if mode == Mode::AttackUse && self.spell_item().is_some() {
@@ -1271,7 +1450,9 @@ impl App {
         }
         let intent = self.intent();
         match (mode, intent) {
-            // one member: a formation walk is a walk (the leader walks, nobody follows)
+            // the left leg: the leader, the party following (D-C19); in wizard mode a walk (the
+            // leader walks, any companions keep their places)
+            (Mode::Formation, _) if self.party_game() => walk.map(WorldClick::Formation),
             (Mode::Walk | Mode::Formation, _) => walk.map(WorldClick::Walk),
             (Mode::Take, Some(i @ (Intent::Take(_) | Intent::Operate(_))))
             | (Mode::AttackUse, Some(i @ (Intent::Attack(_) | Intent::Use(_))))
@@ -1305,6 +1486,10 @@ impl App {
             WorldClick::Intent(Intent::Drink(i)) => self.world.order_examine(me, i),
             WorldClick::Walk((x, y)) => {
                 self.world.order_walk(me, x, y);
+                true
+            }
+            WorldClick::Formation((x, y)) => {
+                self.world.order_lead_walk(x, y);
                 true
             }
             WorldClick::Put((x, y)) => self.bring_to_hand() && self.world.order_put(me, x, y),
@@ -1344,19 +1529,25 @@ impl App {
         self.tool = None;
     }
 
-    /// Member `m` becomes the leader (a click on its panel, or its sheet's name strip).
+    /// Member `m` becomes the leader (a click on its panel, or its sheet's name strip), dead
+    /// or alive; one on another level takes the game there (`World::set_leader`, the
+    /// leader-level check).
     fn make_leader(&mut self, m: usize) {
         if m != self.world.leader {
             // retail has one cursor mode, reset to 0 on a leader change (`$A67E`): the old
             // leader's goes, the new one starts with none
-            self.set_mode(None);
-            // a key walk was the old leader's: it stops (the held keys move the new one)
-            if self.key_walking {
+            for c in &mut self.panel_input {
+                c.mode = None;
+            }
+            // in wizard mode a key walk was the old leader's: it stops (the held keys move
+            // the new one); in the party game the held walk goes on with the new leader (the
+            // next frame's `order_party_heading` takes the old one's away)
+            if self.key_walking && !self.party_game() {
                 self.key_walking = false;
                 self.world.order_stop(self.world.leader);
             }
-            self.world.leader = m;
-            self.set_mode(None);
+            self.world.set_leader(m);
+            self.last_leader = self.world.leader;
         }
     }
 
@@ -1429,12 +1620,12 @@ impl App {
     fn update_pointer(&mut self, el: &ActiveEventLoop) {
         let target = !self.menu.is_open() && self.pointer_target();
         let pal = self.world.data.levels[self.world.level.index].palette;
-        let (wizard, tool) = (self.wizard(), self.tool.is_some() && !self.menu.is_open());
+        let (playing, tool) = (self.playing(), self.tool.is_some() && !self.menu.is_open());
         let scale = self.scales().panel;
         let Some(st) = &mut self.state else { return };
         let mut want = if tool {
             Pointer::Crosshair
-        } else if wizard && st.panels.is_some() {
+        } else if playing && st.panels.is_some() {
             Pointer::Retail(target, pal, scale)
         } else {
             Pointer::Arrow
@@ -1644,7 +1835,10 @@ impl App {
         ]
         .iter()
         .position(|&k| k == code);
-        let wizard = self.wizard();
+        let (playing, wizard) = (self.playing(), self.wizard_mode());
+        if self.game_over() && !matches!(code, KeyCode::Escape | KeyCode::KeyP) {
+            return;
+        }
         match code {
             KeyCode::Enter | KeyCode::NumpadEnter if self.shown.is_some() => self.shown = None,
             // Esc closes what is open, one thing per press; with nothing left it asks whether
@@ -1659,16 +1853,16 @@ impl App {
             KeyCode::KeyR => ll_input::reset_view(&mut self.cam),
             KeyCode::Comma if wizard => self.change_step(-1),
             KeyCode::Period if wizard => self.change_step(1),
-            KeyCode::KeyI if wizard && !repeat => self.toggle_sheet(self.world.leader),
-            KeyCode::KeyF if wizard && !repeat => {
+            KeyCode::KeyI if playing && !repeat => self.toggle_sheet(self.world.leader),
+            KeyCode::KeyF if playing && !repeat => {
                 let me = self.world.leader;
                 cursor::mouth(&mut self.world, &mut None, me);
             }
-            KeyCode::KeyT if wizard && !repeat => {
+            KeyCode::KeyT if playing && !repeat => {
                 self.world.toggle_torch(self.world.leader);
             }
-            KeyCode::BracketLeft if wizard => self.world.rotate_ring(self.world.leader, -1),
-            KeyCode::BracketRight if wizard => self.world.rotate_ring(self.world.leader, 1),
+            KeyCode::BracketLeft if playing => self.world.rotate_ring(self.world.leader, -1),
+            KeyCode::BracketRight if playing => self.world.rotate_ring(self.world.leader, 1),
             _ if !repeat && wizard && tool_key.is_some() => {
                 self.toggle_tool(TOOLS[tool_key.unwrap()].0);
             }
@@ -1813,12 +2007,23 @@ impl ApplicationHandler for App {
                 // right click: on a member's player panel, flip its corner to the member's
                 // sheet (retail opens that member's inventory screen, clearing the lit part:
                 // `$A730`); on a sheet, flip it back to the panel; anywhere, put the cursor
-                // item back
+                // item back; at the game over, any button starts the new game
+                if self.game_over() {
+                    self.new_game();
+                    return;
+                }
                 self.held = None;
                 self.drag = None;
                 if let Spot::Portrait(m) | Spot::Sheet(m, _) = self.spot() {
                     self.toggle_sheet(m);
                 }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                ..
+            } if self.game_over() && !self.menu.is_open() => {
+                // the other buttons (middle, back, forward): any button starts the new game
+                self.new_game();
             }
             WindowEvent::MouseWheel { .. } if self.menu.is_open() => {}
             WindowEvent::MouseWheel { delta, .. } => {
@@ -1831,16 +2036,19 @@ impl ApplicationHandler for App {
             WindowEvent::RedrawRequested => {
                 self.update();
                 self.update_pointer(el);
-                self.cam.highlight = if self.menu.is_open() {
+                self.cam.highlight = if self.menu.is_open() || self.game_over() {
                     None
-                } else if self.wizard() || self.tool.is_some() {
+                } else if self.playing() || self.tool.is_some() {
                     self.hovered()
                 } else {
                     None
                 };
                 let time = self.start.elapsed().as_secs_f32();
                 let magic = has_magic(&self.world);
-                let lines = self.world.party.first().map(|m| menu_lines(m, magic));
+                let lines = (self.world.party.first())
+                    .filter(|_| self.wizard_mode())
+                    .map(|m| menu_lines(m, magic));
+                let over = self.game_over().then(|| game_over_lines(&self.world));
                 let sc = self.scales();
                 let dt = self.dt;
                 let input = sheets::Input {
@@ -1858,13 +2066,18 @@ impl ApplicationHandler for App {
                 };
                 let Some(s) = &mut self.state else { return };
                 s.hud.set_scale(sc.plaque);
-                let message = self.shown.as_deref().map(|l| {
-                    let style = match self.shown_sign {
-                        Some((pal, dark)) => s.hud.sign_style(pal, dark),
-                        None => ui::Style::Plaque,
-                    };
-                    (l, style)
-                });
+                let pal = self.world.data.levels[self.world.level.index].palette;
+                let message = match &over {
+                    // the game over: retail's message box, always readable (`$17E36`)
+                    Some(l) => Some((&l[..], s.hud.sign_style(pal, false))),
+                    None => self.shown.as_deref().map(|l| {
+                        let style = match self.shown_sign {
+                            Some((pal, dark)) => s.hud.sign_style(pal, dark),
+                            None => ui::Style::Plaque,
+                        };
+                        (l, style)
+                    }),
+                };
                 if let Some(p) = &mut s.panels {
                     p.scale = sc.panel;
                 }
@@ -1906,14 +2119,7 @@ impl ApplicationHandler for App {
                 if let Some(p) = &mut s.panels {
                     let sheets = &s.sheets;
                     let flipped = |m| sheets.is_open(m);
-                    p.update(
-                        &s.win.gpu,
-                        &self.world,
-                        &self.panel_input,
-                        self.world.leader,
-                        (w, h),
-                        &flipped,
-                    );
+                    p.update(&s.win.gpu, &self.world, &self.panel_input, (w, h), &flipped);
                     p.draw(&s.win.gpu, &view, w, h);
                 }
                 s.hud
@@ -2031,13 +2237,21 @@ fn menu_band(p: &Panels, sheets: &Sheets, size: (u32, u32)) -> Option<(i32, i32)
     Some((top, bottom))
 }
 
-/// Where the wizard stands (cells), if there is one on the current level.
-fn wizard_at(world: &World) -> Option<Vec2> {
-    world
-        .members_here()
-        .next()
+/// Where the leader stands (cells), else the first member on the current level.
+fn leader_at(world: &World) -> Option<Vec2> {
+    let lead = world.party.get(world.leader);
+    lead.filter(|m| m.level == world.level.index)
+        .or(world.members_here().next())
         .map(|m| Vec2::new(m.body.x as f32 / CELL as f32, m.body.y as f32 / CELL as f32))
 }
+
+/// The game-over message's lines (the rules' `party.game_over_text`, retail's `$17EAC`).
+fn game_over_lines(world: &World) -> Vec<String> {
+    world.rules.rules().party.game_over_text.clone()
+}
+
+/// Damage `--kill` does: more than any member's HP and FORCE's share.
+const KILL_DAMAGE: u32 = 10_000;
 
 /// A line of the wizard panel.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

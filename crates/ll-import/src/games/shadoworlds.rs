@@ -195,6 +195,8 @@ pub fn load(s: &Sources) -> Result<Pieces> {
         message: None,
         // its inventory screen (Amiga `$1056A` fades in entry 4 too) is not traced
         inventory: None,
+        // whether its members' sprites are drawn in their colours isn't traced
+        member_looks: None,
         provenance,
     })
 }

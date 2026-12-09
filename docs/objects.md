@@ -196,6 +196,12 @@ Pixel rows are plane-major: 4 planes, each `width/16` big-endian words. Colour 0
 
 867 frames on Amiga with the full frame tables (e.g. 8-direction projectiles, 8-orientation wall switch), each image set read at its own bank; a frame whose bank + offset runs past the module's end has none.
 
+### The party's sprite: each member in its colours
+The members share one sprite (`tplayer`), but each is drawn in its own colour, the one its panel shows (ui.md): colour 15 of the frame becomes 11 + member (member 0 orange, 1 green, 2 blue, 3 pale in the level palettes).
+- **How:** `draw_object` (`$D7F4`–`$D8AE`) picks the blitter by the module's `+0x22` (3: 8 bytes a row, 16 pixels) and the record: for a 16-pixel module, a record of type 0 (a member) gets its member's set of the table `$D8B0` (5 sets of 3 routine pairs: centre, clipped left, clipped right; set 0 for any other record, sets 1–4 for the members at `$44E20` + `$30`·m). Each member's routines AND the four planes of the frame word (the pixels that are colour 15) and flip planes of those pixels before the mask-and-OR: member 0 plane 2 (`$7F06`, 15 → 11), 1 planes 0 and 1 (`$823E`, → 12), 2 plane 1 (`$857E`, → 13), 3 plane 0 (`$88B4`, → 14), the same flips as the panel routines (ui.md, What the panel shows). Set 0's pair (`$65A2` with the blitter, `$6480` with the CPU) draws the frame as it is; the members' are CPU routines (e.g. member 0's `$7E10`, `$7EB6`).
+- **Only colour 15 changes:** a frame of `tplayer` has a handful of colour-15 pixels (14 of 365 opaque pixels in the standing frame facing south), the trim of the cloak.
+- Confirmed in the emulator (FORM; `tools/retail_cases/FORM.py`, `FORM_compare.py`): the quick-start members in a row on the lab level, standing, frame 0, at facings 4, 2, 6 and 0. Each member's baked frame (`sprites/tplayer/F_00.mM.pP.png`, palette 1) matched the screen buffer at **100 %** of its opaque pixels (5856 of 5856 over the 16 figures; the 14 colour-15 pixels of each in its member's colour), where the plain frame matched 96 % (its colour-15 pixels wrong for every member).
+
 ### Port differences found in modules (DOS vs Amiga SKR)
 - `tnsdoor`: every frame has y_off 5 on DOS, 6 on Amiga, so DOS draws it one pixel higher.
 - `tnonmat`, `tunlock`: the DOS bank table is laid out differently, and the 4th facing's frames fall outside the file. Those frames are missing on DOS. It looks like a porting slip.

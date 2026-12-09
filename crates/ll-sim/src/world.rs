@@ -362,12 +362,16 @@ pub struct World {
     /// Levels visited and left, as they were left: objects, walls, gates and pending events
     /// (frozen until the level is entered again; party.md, Level persistence; D-G2).
     pub stored: std::collections::HashMap<usize, Level>,
-    /// The party: the wizard (design.md, Wizard mode), and with `World::spawn_companions`
-    /// the other quick-start members.
+    /// The party: the quick-start members of a new game (`World::new_game`), or the wizard
+    /// (design.md, Wizard mode) and with `World::spawn_companions` the other quick-start
+    /// members.
     pub party: Vec<crate::party::Member>,
-    /// The leader (retail's `party_leader`): the member the view follows to another level.
-    /// The front end sets it when the player picks another portrait.
+    /// The leader (retail's `party_leader`): the member the orders are for, whose level the
+    /// game shows. The front end sets it with `World::set_leader`; `World::leader_check`
+    /// hands it on when the leader leaves the level (`crate::formation`).
     pub leader: usize,
+    /// The tick of the last member's death event (for the game over's wait).
+    pub last_death: Option<u64>,
     pub tick: u64,
     pub rng: Rng,
     /// The game's rules (`rules/<game>.toml`) and the per-game formulas over them.
@@ -379,6 +383,12 @@ pub struct World {
     pub won: bool,
     /// Members whose cast is released this tick, after the object loop (`crate::magic`).
     pub(crate) released: Vec<usize>,
+    /// The party follows the leader (retail's formation-leader bit, `+0x14` bit 5: party.md,
+    /// Formations; D-C19): while set, every tick each member free to walk takes its corner
+    /// around the leader's current position (`World::follow_tick`). The left leg, the
+    /// context cursor's floor click and the held keys set it; the right leg, a leader change
+    /// and the leader's death clear it.
+    pub follow: bool,
 }
 
 impl World {
@@ -396,12 +406,14 @@ impl World {
             stored: Default::default(),
             party: Vec::new(),
             leader: 0,
+            last_death: None,
             tick: 0,
             rng: Rng(0x2b41_1d87),
             rules,
             uses: Vec::new(),
             won: false,
             released: Vec::new(),
+            follow: false,
         };
         w.level.init();
         w
@@ -739,12 +751,8 @@ impl World {
         self.drain_uses();
         self.run_logic();
         self.apply_damage();
-        // the view follows the leader to the level a teleporter took it to
-        if let Some(l) = (self.party.get(self.leader).or(self.party.first())).map(|m| m.level)
-            && l != self.level.index
-        {
-            self.enter_level(l);
-        }
+        // a leader who left hands on the lead, or the game follows the party
+        self.leader_check();
     }
 
     fn update_objects(&mut self) {

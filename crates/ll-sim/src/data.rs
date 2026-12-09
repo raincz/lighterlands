@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 /// The bake format this build reads (`ll_formats::BAKE_FORMAT`; a test keeps them equal).
-pub const BAKE_FORMAT: u32 = 38;
+pub const BAKE_FORMAT: u32 = 39;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct LevelFile {
@@ -229,6 +229,10 @@ pub struct SpriteType {
     /// Footprint half-extents (x, y) in position units.
     pub extent: Option<[u16; 2]>,
     pub scripts: Option<Scripts>,
+    /// The party's sprite: how many member looks the bake drew it in (each member's colours,
+    /// `F_NN.mM.pP.png`; objects.md, The party's sprite); 0 for any other type.
+    #[serde(default)]
+    pub member_looks: usize,
 }
 
 /// Everything the simulation needs from one baked source.

@@ -15,8 +15,8 @@
 //!   nearest to.
 //! - `Control` is one member's input state: the cursor mode its buttons turned on, and the
 //!   hold of a button (the ring's repeat, the torch).
-//! - `Panels` holds them for the members shown: one `Seat` each (the wizard alone, or with
-//!   `--companions` the quick-start party's four).
+//! - `Panels` holds them for the members shown: one `Seat` each (the party's four; in wizard
+//!   mode the wizard alone, or with `--companions` the four).
 //!
 //! Panel pixels are the retail screen's, one per `Canvas` pixel, shown at the player panel
 //! scale (`Panels::scale`: screen pixels per retail pixel, the settings' Auto or a choice,
@@ -34,8 +34,7 @@ use ll_render::ui::{Anchor, Backdrop, Canvas, Overlay, Sprites};
 use ll_sim::World;
 use ll_sim::behaviour::ItemKind;
 use ll_sim::items::HAND;
-use ll_sim::panel::{Button, Mode};
-use ll_sim::sheet::Life;
+use ll_sim::panel::{Button, Mode, Portrait};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -319,29 +318,11 @@ impl Art {
 // ----------------------------------------------------------------------------------------
 // What a panel shows
 
-/// The panel's picture (ui.md, What the panel shows; first match wins).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Picture {
-    /// The skull.
-    Dead,
-    /// The figure, with the lit parts of the cursor mode.
-    Leader,
-    /// The figure.
-    Figure,
-    /// On another level: the away emblem.
-    Away,
-    /// Out of the leader's sight: the member's face (comes with the party's sight test).
-    #[allow(dead_code)]
-    Face,
-}
-
-impl Picture {
-    /// Does the picture stand on an outer fill of black (the figures and the skull), made
-    /// translucent by `outer_fill`? The face and the away emblem are whole pictures: their
-    /// black is shading and the emblem's cape (drawn on a dithered ground), and stays.
-    fn has_outer_fill(self) -> bool {
-        matches!(self, Picture::Dead | Picture::Leader | Picture::Figure)
-    }
+/// Does panel picture `p` stand on an outer fill of black (the figures and the skull), made
+/// translucent by `outer_fill`? The face and the away emblem are whole pictures: their black
+/// is shading and the emblem's cape (drawn on a dithered ground), and stays.
+fn has_outer_fill(p: Portrait) -> bool {
+    matches!(p, Portrait::Skull | Portrait::Leader | Portrait::Figure)
 }
 
 /// What one member's panel shows.
@@ -351,7 +332,8 @@ pub struct Shown {
     pub art: usize,
     /// The name, 8 characters, centred and padded (ctrl `+$7C`).
     pub name: String,
-    pub picture: Picture,
+    /// The picture (ui.md, What the panel shows: `World::portraits`).
+    pub picture: Portrait,
     /// The cursor mode on (the leader's parts light for it) and the ring button held.
     pub mode: Option<Mode>,
     pub ring: Option<Button>,
@@ -370,23 +352,16 @@ pub struct Shown {
 }
 
 impl Shown {
-    /// Member `m`'s panel, drawn as art member `art`. `leader`: it is the leader (its parts
-    /// light for `control`'s mode). A member on another level is away; members in the leader's
-    /// sight are all taken as available (the party's sight test comes with the party).
-    pub fn of(world: &World, m: usize, art: usize, leader: bool, control: &Control) -> Shown {
+    /// Member `m`'s panel, drawn as art member `art`, showing `picture` (the world's
+    /// `portraits`, retail's first match). The leader's parts light for `control`'s mode. A
+    /// member out of the leader's sight or away gets only the unavailable overlays (the
+    /// damage taken and the HP bar); so does a leader on another level (the wizard's view
+    /// follows it; ui.md: an away leader keeps its figure).
+    pub fn of(world: &World, m: usize, art: usize, picture: Portrait, control: &Control) -> Shown {
         let mb = &world.party[m];
         let away = mb.level != world.level.index;
-        let dead = matches!(mb.life, Life::Dead);
-        let unavailable = away && !leader;
-        let picture = if dead {
-            Picture::Dead
-        } else if leader {
-            Picture::Leader
-        } else if !unavailable {
-            Picture::Figure
-        } else {
-            Picture::Away
-        };
+        let leader = picture == Portrait::Leader;
+        let unavailable = away || matches!(picture, Portrait::Away | Portrait::Face);
         let (taken, dealt) = mb.damage_shown();
         let name: String = mb.sheet.name.to_uppercase().chars().take(8).collect();
         Shown {
@@ -403,7 +378,7 @@ impl Shown {
             taken,
             dealt,
             hp: (mb.sheet.hp, mb.sheet.max_hp),
-            unavailable: unavailable || (away && leader),
+            unavailable,
         }
     }
 }
@@ -448,7 +423,7 @@ impl PlayerPanel {
         let clear = art.colour("clear", s.art, p);
         if self.shown.as_ref() != Some(s) || self.palette != p {
             let mut c = compose(art, sprites, world, s, p);
-            if s.picture.has_outer_fill() {
+            if has_outer_fill(s.picture) {
                 outer_fill(&mut c, clear, OUTER_ALPHA);
             }
             self.overlay.set_canvas(gpu, Some(&c));
@@ -492,15 +467,15 @@ fn compose(art: &mut Art, sprites: &mut Sprites, world: &World, s: &Shown, p: u1
     let mut c = Canvas::new(w as u32, h as u32);
     let m = s.art;
     let picture = match s.picture {
-        Picture::Dead => "dead",
-        Picture::Leader | Picture::Figure => "body",
-        Picture::Away => "away",
-        Picture::Face => "face",
+        Portrait::Skull => "dead",
+        Portrait::Leader | Portrait::Figure => "body",
+        Portrait::Away => "away",
+        Portrait::Face => "face",
     };
     if let Some(img) = art.named(picture, m, p) {
         c.image(img, 0, 0);
     }
-    if s.picture == Picture::Leader {
+    if s.picture == Portrait::Leader {
         let bits = art.lit_bits(s.mode, s.ring);
         let lit: Vec<(String, i32, i32)> = art
             .spec
@@ -523,7 +498,7 @@ fn compose(art: &mut Art, sprites: &mut Sprites, world: &World, s: &Shown, p: u1
     let ink = art.colour(&n.colour.clone(), m, p);
     let (nx, ny) = (n.x, n.y);
     text(art, &mut c, &s.name, nx, ny, ink);
-    if s.picture == Picture::Dead {
+    if s.picture == Portrait::Skull {
         return c;
     }
     if !s.unavailable {
@@ -818,26 +793,13 @@ pub struct Seat {
 
 impl Seat {
     /// The seats for the world's party: member k in corner slot k (up to `slots`), drawn as
-    /// the art member of the quick-start template its sheet was made from (the template of
-    /// that name; the wizard's, `Rules::wizard.template`: the WARRIOR, green), else as art
-    /// member k.
+    /// the art member of its look (`World::member_look`: the quick-start template its sheet
+    /// was made from; the wizard's is the WARRIOR's, green), as its sprite is.
     pub fn for_party(world: &World, slots: usize) -> Vec<Seat> {
-        let r = world.rules.rules();
-        let template = |name: &str| {
-            let name = if name.eq_ignore_ascii_case(&r.wizard.name) {
-                r.wizard.template.as_str()
-            } else {
-                name
-            };
-            r.party
-                .template
-                .iter()
-                .position(|t| t.name.eq_ignore_ascii_case(name))
-        };
         (0..world.party.len().min(slots))
             .map(|m| Seat {
                 member: m,
-                art: template(&world.party[m].sheet.name).unwrap_or(m),
+                art: world.member_look(m),
                 slot: m,
             })
             .collect()
@@ -909,18 +871,18 @@ impl Panels {
         self.art.slot_rect(seat.slot, size, self.scale)
     }
 
-    /// Compose the panels for this frame; `leader` is the member whose parts light for its
-    /// control's mode; `flipped(m)`: member `m`'s corner shows its inventory sheet instead
+    /// Compose the panels for this frame, each member's picture the world's
+    /// (`World::portraits`; the leader's parts light for its control's mode); `flipped(m)`: member `m`'s corner shows its inventory sheet instead
     /// (`sheets.rs`), so its panel is neither drawn nor hit.
     pub fn update(
         &mut self,
         gpu: &Gpu,
         world: &World,
         controls: &[Control],
-        leader: usize,
         size: (u32, u32),
         flipped: &dyn Fn(usize) -> bool,
     ) {
+        let pictures = world.portraits();
         for (seat, panel) in &mut self.panels {
             let at = self.art.origin(seat.slot, size, self.scale);
             let (Some(at), Some(c)) = (at, controls.get(seat.member)) else {
@@ -931,7 +893,7 @@ impl Panels {
                 panel.hide(gpu);
                 continue;
             }
-            let s = Shown::of(world, seat.member, seat.art, seat.member == leader, c);
+            let s = Shown::of(world, seat.member, seat.art, pictures[seat.member], c);
             let sc = self.scale;
             let art = &mut self.art;
             panel.update(gpu, art, &mut self.sprites, world, &s, at, sc, size);
@@ -971,6 +933,30 @@ mod tests {
 
     fn art() -> Option<Art> {
         Art::load(&common::bake("shadowlands")?)
+    }
+
+    /// The party game's panels: members 0–3 in the corners, drawn as their templates' art
+    /// members (found by given name), their names centred to 8 characters; the dead one's
+    /// picture is the skull.
+    #[test]
+    fn the_party_panels() {
+        let Some(dir) = common::bake("shadowlands") else {
+            return;
+        };
+        let mut w = World::new_game(ll_render::load_data(&dir).unwrap()).unwrap();
+        let seats = Seat::for_party(&w, 4);
+        let arts: Vec<_> = seats.iter().map(|s| (s.member, s.art, s.slot)).collect();
+        assert_eq!(arts, [(0, 0, 0), (1, 1, 1), (2, 2, 2), (3, 3, 3)]);
+        let shown = |w: &World, m: usize| Shown::of(w, m, m, w.portraits()[m], &Control::default());
+        let names: Vec<_> = (0..4).map(|m| shown(&w, m).name).collect();
+        assert_eq!(names, [" HELVER ", " NANOCK ", "KORVASH ", " RATHOR "]);
+        assert_eq!(shown(&w, 0).picture, Portrait::Leader);
+        assert_eq!(shown(&w, 1).picture, Portrait::Figure);
+        w.damage_member(2, 10_000);
+        for _ in 0..20 {
+            w.step();
+        }
+        assert_eq!(shown(&w, 2).picture, Portrait::Skull);
     }
 
     /// ui.md, Layouts: the corners layout puts the panels in the window's corners;
@@ -1027,7 +1013,7 @@ mod tests {
             return;
         };
         let mut sprites = Sprites::new(&a.dir.clone());
-        let mut s = Shown::of(&w, 0, 1, true, &Control::default());
+        let mut s = Shown::of(&w, 0, 1, Portrait::Leader, &Control::default());
         s.taken = Some(123);
         s.dealt = Some(45);
         s.hp = (10, 20);
@@ -1058,8 +1044,7 @@ mod tests {
             return;
         };
         let mut sprites = Sprites::new(&a.dir.clone());
-        let mut s = Shown::of(&w, 0, 1, false, &Control::default());
-        s.picture = Picture::Figure;
+        let mut s = Shown::of(&w, 0, 1, Portrait::Figure, &Control::default());
         s.hand = None;
         let p = a.palette(0);
         let bg = a.colour("clear", 1, p);
@@ -1080,8 +1065,8 @@ mod tests {
             .find(|&x| c.pixel(x, 2)[..3] == ink)
             .expect("the name");
         assert_eq!(c.pixel(letter, 2)[3], 255);
-        assert!(Picture::Dead.has_outer_fill() && Picture::Leader.has_outer_fill());
-        assert!(!Picture::Face.has_outer_fill() && !Picture::Away.has_outer_fill());
+        assert!(has_outer_fill(Portrait::Skull) && has_outer_fill(Portrait::Leader));
+        assert!(!has_outer_fill(Portrait::Face) && !has_outer_fill(Portrait::Away));
     }
 
     /// The backdrop fades out from the sides facing the view and reaches the window's edge

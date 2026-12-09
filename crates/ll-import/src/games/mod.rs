@@ -110,6 +110,17 @@ pub struct Pieces {
     /// bake writes it in the inventory palette (`ui/inventory.json`, `ui/inventory/`); without
     /// it there is no `ui/inventory.json` and the game keeps its own look.
     pub inventory: Option<InventoryPieces>,
+    /// The party's world sprite drawn in each member's colours (docs/objects.md, The party's
+    /// sprite), if the game's is traced: the bake writes a copy of every frame per member
+    /// look (`sprites/<type>/F_NN.mM.pP.png`).
+    pub member_looks: Option<MemberLooks>,
+}
+
+/// The type whose frames each party member draws in its own colours, and per member look the
+/// colour-index remap that makes them.
+pub struct MemberLooks {
+    pub type_name: &'static str,
+    pub tints: Vec<[u8; 16]>,
 }
 
 /// The inventory screen's art as palette indices of the inventory palette, and the game's

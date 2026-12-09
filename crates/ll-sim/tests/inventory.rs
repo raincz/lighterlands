@@ -287,7 +287,8 @@ fn companions_join_and_stand() {
     assert!(w.party.iter().all(|m| m.alive()));
 }
 
-/// The view follows the leader (`World::leader`), not member 0, to another level.
+/// The view follows the leader (`World::leader`), not member 0, to another level: picking a
+/// member on another level takes the game there (party.md, Levels: the leader-level check).
 #[test]
 fn the_view_follows_the_leader() {
     let Some(mut w) = common::bare_wizard_on(0, 20.5, 20.5) else {
@@ -297,7 +298,8 @@ fn the_view_follows_the_leader() {
     w.party[2].level = 1;
     w.step();
     assert_eq!(w.level.index, 0, "member 2 isn't the leader");
-    w.leader = 2;
+    assert!(w.set_leader(2));
+    assert_eq!(w.level.index, 1, "at once");
     w.step();
-    assert_eq!(w.level.index, 1);
+    assert_eq!((w.level.index, w.leader), (1, 2));
 }

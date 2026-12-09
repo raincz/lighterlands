@@ -386,9 +386,16 @@ impl World {
         }
         moves.into_iter().filter(|&mv| mv != (0, 0)).find_map(|mv| {
             let p = (from.0 + mv.0, from.1 + mv.1);
-            collision::step_check(&mut self.level, &[], Mover::Member, p, from, half)
-                .is_none()
-                .then_some(p)
+            collision::step_check(
+                &mut self.level,
+                &self.party,
+                Mover::Member(m),
+                p,
+                from,
+                half,
+            )
+            .is_none()
+            .then_some(p)
         })
     }
 

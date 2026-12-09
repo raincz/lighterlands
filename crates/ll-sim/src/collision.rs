@@ -91,9 +91,11 @@ pub struct Avoids {
 /// Who is moving, for the object scan's trigger rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mover {
-    /// A party member (`$98F4`): the other members are skipped, and triggers block only
-    /// when they are also solid (stairs, exits).
-    Member,
+    /// Party member n (`$98F4`): triggers block only when they are also solid (stairs,
+    /// exits). Retail skips the other members; ours are solid to each other (D-P10): a
+    /// member standing on this level, not hidden and not in transit, blocks. Not with a
+    /// wizard in the party (wizard mode), where they pass through each other as retail's.
+    Member(usize),
     /// Anything else (`$9942`): the members are scanned first, as objects 0–3 are. Level
     /// object `me` (the mover itself) is skipped. A trigger blocks per `avoids`
     /// (pits, teleporters, plates) or always (stairs, exits), with no old-position exemption.
@@ -121,7 +123,23 @@ pub fn step_check(
         overlap(to, half, (o.x, o.y), oh) && !overlap(from, half, (o.x, o.y), oh)
     };
     let me = match mover {
-        Mover::Member => None,
+        Mover::Member(me) => {
+            // with a wizard in the party (wizard mode) the members pass through each other
+            // as retail's do
+            let wizard = members.iter().any(|mb| mb.powers.view_follows);
+            for (m, mb) in members.iter().enumerate() {
+                if !wizard
+                    && m != me
+                    && mb.level == lvl.index
+                    && !mb.body.hidden
+                    && mb.body.transit == 0
+                    && solid_blocks(&mb.body)
+                {
+                    return Some(Blocker::Member(m));
+                }
+            }
+            None
+        }
         Mover::Other { me, .. } => {
             // members are objects 0–3: solid, never triggers
             for (m, mb) in members.iter().enumerate() {

@@ -391,6 +391,7 @@ impl World {
             b.bones_of = Some(m);
         }
         self.spill_inventory(m);
+        self.last_death = Some(self.tick);
         let mb = &mut self.party[m];
         mb.life = Life::Dead;
         mb.light = None;

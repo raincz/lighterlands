@@ -13,6 +13,7 @@
 //!   tiles/beyond.pP.png     a program's beyond tile, seamless (Shadowlands' ground)
 //!   tiles/ground/NN.pP.png  a level's beyond floor tile as ground, seamless (Shadoworlds)
 //!   sprites/<type>/F_NN.pP.png  object sprite frames (facing F, frame NN), RGBA, per level palette
+//!   sprites/<type>/F_NN.mM.pP.png  the party's sprite per member look M (its colours)
 //!   sprites/<type>/icon_NN.png  inventory icons, 16×16 RGBA in the inventory palette;
 //!                           types.json `icon` says which one an item shows
 //!   sprites.json            frame anchors (x_off, y_off) and sizes per type and facing
@@ -484,6 +485,10 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
         };
         let dir = sdir.join(name);
         fs::create_dir_all(&dir)?;
+        let looks: &[[u8; 16]] = match &pc.member_looks {
+            Some(ml) if ml.type_name == name => &ml.tints,
+            _ => &[],
+        };
         // Inventory icons (module +0x04, docs/objects.md Inventory icons): 16×16, in the
         // inventory screen's palette; their rule goes into types.json
         if let Some(ic) = module::icons(module_bytes)
@@ -544,6 +549,18 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
                         fr.height as u32,
                         &to_rgba(&shown, &palettes[p]),
                     )?;
+                }
+                // the party's sprite once more per member look, its colours remapped
+                for (m, tint) in looks.iter().enumerate() {
+                    let t: Vec<u8> = shown.iter().map(|&c| tint[c as usize & 15]).collect();
+                    for &p in &level_palettes {
+                        write_png(
+                            &dir.join(format!("{f}_{i:02}.m{m}.p{p}.png")),
+                            fr.width as u32,
+                            fr.height as u32,
+                            &to_rgba(&t, &palettes[p]),
+                        )?;
+                    }
                 }
                 let mut info = serde_json::json!({"x_off": fr.x_off, "y_off": fr.y_off, "w": fr.width, "h": fr.height});
                 // A pose past the direction banks is drawn at the one facing its script sets
@@ -768,6 +785,9 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
             facings.push(fj);
         }
         let mut entry = serde_json::json!({ "facings": facings, "facing_map": m.facing_map, "extent": [m.extent.0, m.extent.1], "class": m.class });
+        if !looks.is_empty() {
+            entry["member_looks"] = looks.len().into();
+        }
         if let Some((offs, block)) = module::anim_scripts(module_bytes) {
             entry["scripts"] = serde_json::json!({ "offsets": offs, "code": block });
         }

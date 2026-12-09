@@ -71,7 +71,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// 36 = painted backdrops cut out of free-standing wall tiles (`Pieces::wall_backdrops`).
 /// 37 = magic: the `spell_effect`, `undead`, `freeze_proof` and `ward` components.
 /// 38 = the inventory screen's art (`ui/inventory.json`, `ui/inventory/`).
-pub const BAKE_FORMAT: u32 = 38;
+/// 39 = the party's sprite per member look (`sprites/<type>/F_NN.mM.pP.png`, `member_looks`).
+pub const BAKE_FORMAT: u32 = 39;
 
 pub(crate) fn be32(d: &[u8], off: usize) -> Result<u32> {
     d.get(off..off + 4)

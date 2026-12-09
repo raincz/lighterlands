@@ -11,6 +11,7 @@ pub mod behaviour;
 pub mod collision;
 pub mod combat;
 pub mod data;
+pub mod formation;
 pub mod icon;
 pub mod items;
 pub mod light;

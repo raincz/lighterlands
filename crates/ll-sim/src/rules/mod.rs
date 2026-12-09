@@ -80,13 +80,34 @@ pub struct Party {
     /// Ticks from HP 0 to the death event, and of the revival.
     pub death_ticks: u32,
     pub revive_ticks: u32,
+    /// Game ticks from the last member's death event (all four dead) to the game-over
+    /// message (`$17DFA`).
+    pub game_over_ticks: u64,
+    /// The game-over message's lines (`game_over_text` `$17EAC`), shown in the message box.
+    pub game_over_text: Vec<String>,
     /// Where a dead member's inventory is laid out in its cell: x and y low-byte ranges and
     /// the step, row by row.
     pub death_layout_x: [i32; 2],
     pub death_layout_y: [i32; 2],
     pub death_layout_step: i32,
     pub creation: Creation,
+    /// The new game's party: `template`, in order, as members 0–3.
+    pub quick_start: QuickStart,
     pub template: Vec<TemplateMember>,
+}
+
+/// A new game with the template party (party.md, The template party; `party_place_start`
+/// `$42AC`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuickStart {
+    /// Whether the game's template party is known well enough to play: otherwise only
+    /// wizard mode runs.
+    pub enabled: bool,
+    /// The start cell on the bake's start level; member n stands at its quarter-cell spot.
+    pub cell: [i32; 2],
+    /// The facing every member starts with (0 north, clockwise).
+    pub facing: u8,
 }
 
 impl Party {
@@ -151,7 +172,12 @@ pub struct Creation {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TemplateMember {
+    /// Retail's record name (the profession), also the template's key.
     pub name: String,
+    /// The name the member gets in a new game, at most 8 characters (ctrl `+0x7C`); the
+    /// template's `name` without one.
+    #[serde(default)]
+    pub given_name: Option<String>,
     pub combat_level: i32,
     pub magic_level: i32,
     pub strength: i32,
@@ -620,6 +646,19 @@ impl Rules {
                 "wizard.template {:?} is no party.template",
                 self.wizard.template
             );
+        }
+        for t in &self.party.template {
+            if let Some(n) = &t.given_name
+                && (n.is_empty() || n.chars().count() > 8)
+            {
+                bail!(
+                    "party.template {:?}: given_name {n:?} must be 1-8 characters",
+                    t.name
+                );
+            }
+        }
+        if self.party.quick_start.enabled && self.party.template.is_empty() {
+            bail!("party.quick_start needs a party.template");
         }
         for page in self.wizard.kit.iter().flat_map(|k| &k.pages) {
             if self.magic.spell_id(page).is_none() {

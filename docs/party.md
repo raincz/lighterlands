@@ -203,7 +203,7 @@ It is recomputed when the view recentres and when the leader changes cell.
 
 | Field | Meaning |
 |---|---|
-| `+0x02` / `+0x04` | position. A new game puts the party on the start cell at quarter-cell spots. |
+| `+0x02` / `+0x04` | position. A new game puts the party on the start cell at quarter-cell spots: `party_place_start` (`$42AC`) reads the cell from `$37012`/`$37013`, bytes `$3A`/`$3B` of `sprites.pak` (in the unused tail of its chunk index): cell (12, 17) on level 1; members 0–3 at (`$40`, `$40`), (`$C0`, `$40`), (`$40`, `$C0`), (`$C0`, `$C0`) in it **[static]**. |
 | `+0x07` | b0 bow mode, b1 arrived, b3 formation follower this tick, b5 asleep, b6 overloaded |
 | `+0x0C` | module `tplayer` (`$18906`) |
 | `+0x14` | b1 walking, b4 take action, b5 formation leader, b6 put-down action |
@@ -370,7 +370,7 @@ The sliders map onto combat level 1–3, magic level 1–3, strength 5–20 and 
 | 2 | walk cursor (clears the formation-leader bit) |
 | 3 | attack/use cursor; held with a torch in hand: light or put it out |
 | 4 | put/throw cursor if there is a hand item in mode 6, else the take cursor |
-| 5 | walk in formation (formation-leader bit set) |
+| 5 | walk in formation (formation-leader bit set; the others assemble around the leader at once: Formations) |
 | 6 | eat or drink the hand item now; otherwise the examine cursor |
 
 **Choosing the leader.** Clicking a portrait makes that member the leader, even if it is dead or unavailable (then the cursor mode is 7).
@@ -460,6 +460,13 @@ H, F, Esc and F1–F5 are confirmed in the emulator (P12; `tools/retail_cases/P1
 Character creation reads Shift, Return and Backspace for name entry.
 
 ## Formations
+**Selecting the formation leg** (button 5, `panel_btn_formation` `$A9B4`) gives no order of its own: like every button it first cancels the leader's walk and action (`$AA28`), then sets highlight bit 5, cursor mode 9 → 4 (`$AD38`), the leader's formation-leader bit (`+0x14` bit 5) and clears that bit on the other members of the leader's grid (`formation_single_leader` `$1101A`). The bit alone does the rest: every tick the leader's tick (`$100F6`) runs the formation (`formation_issue` `$10D3E`, movement.md, Formation), whether the leader walks or stands, and each follower gets a walk to its grid spot around the leader's current position, turned by the leader's facing.
+- **So the party assembles at once around the leader, who doesn't move.** A follower is skipped that tick (`formation_follow` `$10F46`–`$10F8E`) when it is away (`+0x1B`), asleep (script `$13`), out of the leader's sight (its cell's visibility bit 7 clear, `$10F6A`), has a take or put-down action pending (`+0x14` bits 4, 6), or has `+0x09`, `+0x14` bit 0 or `+0x15` bit 6 set; it joins once none holds.
+- **Pressing it again** stops the leader where it is (the walk bit cleared) and the others re-assemble around that spot. The walk cursor (button 2) clears the bit; the others then stay where they are.
+- **The leader's other walks drag the formation along:** with the bit set, a walk queued for the leader by anything (here a plain command 0) has the others follow it tick by tick.
+- **The bit belongs to the member, not to the leadership** **[static]**. The leader's tick tests only the member's own bit (`$100F6`), so any member holding it runs the formation for its grid. A portrait click (`$A68A`) leaves the bits as they are, so after a leader change the old leader still pulls its grid, the new leader included. A follower handed a formation walk loses its own bit (`$10F90`), and opening the inventory screen clears the leader's (`$A71C`).
+- Confirmed in the emulator (FORM; `tools/retail_cases/FORM.py`): preset 0, the members scattered within the leader's sight, the leader at (15.5, 18.5) facing south-east. The tick after the press all three followers were walking (follower bit `+0x07` bit 3); within 22 ticks they stood in single file behind it at (−0.375, −0.375), (−0.75, −0.75), (−1.125, −1.125) and had taken its facing; the leader never moved. Followers out of sight in a first run stayed put until the leader came near. Pressed again while the leader walked east, the leader stopped at once and the three lined up west of it within 12 ticks.
+
 **Presets.** The formation is two 4×4 grids of member numbers, copied from a bank of 5 presets (`$3529A`, 32 bytes each; current preset `$35354`). F1–F5 or the inventory's five preset buttons choose one. The current grids are written back into the old preset first, so **edits are kept per preset** and saved with the game.
 
 Initial presets (grid cell = member + 1; row 0 is the front when the leader faces north):

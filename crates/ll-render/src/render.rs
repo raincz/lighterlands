@@ -1547,16 +1547,18 @@ fn build_sprites(
     // a rail or the hover target)
     // members drawn between their last two tick positions (`Camera::tick_alpha`); a jump of
     // more than a cell (teleport, fall, level change) isn't smoothed
-    let drawn: Vec<ll_sim::Object> = world
-        .members_here()
-        .map(|m| {
+    // each member in its own colours (its look: `World::member_look`)
+    let drawn: Vec<(ll_sim::Object, usize)> = (world.party.iter().enumerate())
+        .filter(|(_, m)| m.level == world.level.index)
+        .map(|(k, m)| {
             let mut b = m.body.clone();
             (b.x, b.y) = drawn_at(m, cam.tick_alpha);
-            b
+            (b, world.member_look(k))
         })
         .collect();
-    let members = drawn.iter().map(|b| (usize::MAX, b));
-    for (oi, o) in world.level.objects.iter().enumerate().chain(members) {
+    let members = drawn.iter().map(|(b, look)| (usize::MAX, b, Some(*look)));
+    let objects = (world.level.objects.iter().enumerate()).map(|(oi, o)| (oi, o, None));
+    for (oi, o, look) in objects.chain(members) {
         // tint: 0 normal, 1 hidden (debug), 2 hovered (debug)
         let tint = if cam.highlight == Some(oi) {
             2.0
@@ -2029,9 +2031,19 @@ fn build_sprites(
             });
             continue;
         }
+        // the party's sprite in the member's colours (objects.md, The party's sprite); any
+        // other object of its type as baked
+        let variant = match look {
+            Some(m) if st.member_looks > 0 => Variant::Member((m % st.member_looks) as u8),
+            _ => Variant::Normal,
+        };
         let Some(r) = img
             .frames
-            .get(&(o.type_name.clone(), f, fi, Variant::Normal))
+            .get(&(o.type_name.clone(), f, fi, variant))
+            .or_else(|| {
+                img.frames
+                    .get(&(o.type_name.clone(), f, fi, Variant::Normal))
+            })
         else {
             continue;
         };

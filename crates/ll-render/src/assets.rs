@@ -58,6 +58,8 @@ pub enum Variant {
     BoxSideZCopy,
     BoxSideXCopy,
     BoxAbove,
+    /// the party's sprite in member look n's colours (`F_NN.mM.pP.png`)
+    Member(u8),
 }
 
 pub struct LevelImages {
@@ -106,15 +108,30 @@ pub fn load_level(dir: &Path, data: &GameData, level: usize, variant: u32) -> Re
     }
 
     // Sprite atlas: shelf packing of every frame of every type, in this level's palette.
+    // The party's sprite (`member_looks`) goes in once per member look, and as baked only
+    // when one of the level's own objects is of its type.
     let mut imgs: Vec<((String, usize, usize, Variant), Image)> = Vec::new();
     for (name, st) in &data.sprites {
         let Some(st) = st else { continue };
+        let plain = st.member_looks == 0
+            || data
+                .objects
+                .get(level)
+                .is_some_and(|os| os.iter().any(|o| &o.type_name == name));
         for (f, frames) in st.facings.iter().enumerate() {
             for (i, fr) in frames.iter().enumerate() {
                 let Some(fr) = fr else { continue };
-                let p = dir.join(format!("sprites/{name}/{f}_{i:02}.p{pal}.png"));
-                if let Ok(img) = load_png(&p) {
-                    imgs.push(((name.clone(), f, i, Variant::Normal), img));
+                if plain {
+                    let p = dir.join(format!("sprites/{name}/{f}_{i:02}.p{pal}.png"));
+                    if let Ok(img) = load_png(&p) {
+                        imgs.push(((name.clone(), f, i, Variant::Normal), img));
+                    }
+                }
+                for m in 0..st.member_looks {
+                    let p = dir.join(format!("sprites/{name}/{f}_{i:02}.m{m}.p{pal}.png"));
+                    if let Ok(img) = load_png(&p) {
+                        imgs.push(((name.clone(), f, i, Variant::Member(m as u8)), img));
+                    }
                 }
                 if fr.wedge.is_some() {
                     for (tag, v) in [
