@@ -12,8 +12,10 @@
 //!   member panel drawn 144×180); Auto follows the window: below 1280×720 2X, from 1280×720
 //!   3X, from 1920×1080 4X, from 2560×1440 5X, from 3840×2160 8X (both sides must reach the
 //!   step; about a fifth to a quarter of the window's height), stepped down until the
-//!   panels' bounding box over all layouts fits;
-//! - the **plaque scale** (menus, stand-in panels, WIZARD panel, messages) counts screen
+//!   panels' bounding box in the corners fits and until an inventory sheet fits its quarter
+//!   of the window (`sheets::fit`): the panels and the sheets share this one scale, so Auto
+//!   is 2X at 1280×720 and 1280×800, 3X at 1920×1080, 5X at 2560×1440, 7X at 3840×2160;
+//! - the **plaque scale** (menus, the WIZARD panel, messages, the cursor item) counts screen
 //!   pixels per retail pixel too (a glyph of retail's small font 5×5, advancing 6), whole
 //!   steps so the font stays crisp; Auto: below 1280×720 2X, from 1280×720 3X, from
 //!   1920×1080 4X, from 2560×1440 5X, from 3840×2160 8X.
@@ -56,6 +58,11 @@ impl Group {
     }
 }
 
+/// Keys of settings that no longer exist, skipped silently in an old file (rewritten
+/// without them at the next save): `portrait_layout`, the panels' layout, gone with the
+/// bottom row (the corners are the only layout since 2026-12-09; deviations.md D-C12).
+const RETIRED: [&str; 1] = ["portrait_layout"];
+
 /// The settings, by name. The order is `SETTINGS`'.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Id {
@@ -65,7 +72,6 @@ pub enum Id {
     EffectsVolume,
     PanelScale,
     PlaqueScale,
-    Layout,
     SmoothMotion,
 }
 
@@ -113,7 +119,7 @@ const VOLUMES: &[(&str, &str)] = &[
 ];
 
 /// Every setting, in menu order within its page.
-pub const SETTINGS: [Setting; 8] = [
+pub const SETTINGS: [Setting; 7] = [
     // read by main.rs (`App::apply_window`): at start and when changed
     Setting {
         id: Id::WindowMode,
@@ -164,7 +170,7 @@ pub const SETTINGS: [Setting; 8] = [
         help: "NOT USED YET: THE GAME PLAYS NO SOUND",
         inert: true,
     },
-    // read every frame by main.rs (`App::scales` → `Panels::scale`, the pointer)
+    // read every frame by main.rs (`App::scales` → `Panels::scale`, the sheets, the pointer)
     Setting {
         id: Id::PanelScale,
         key: "player_panel_scale",
@@ -182,7 +188,7 @@ pub const SETTINGS: [Setting; 8] = [
             ("8", "8X"),
         ],
         default: 0,
-        help: "SCREEN PIXELS PER RETAIL PIXEL",
+        help: "PANELS AND SHEETS: SCREEN PX PER RETAIL PX",
         inert: false,
     },
     // read every frame by main.rs (`App::scales` → `Hud::set_scale`, the game menu)
@@ -204,18 +210,6 @@ pub const SETTINGS: [Setting; 8] = [
         ],
         default: 0,
         help: "SCREEN PIXELS PER RETAIL PIXEL: MENUS, PLAQUES",
-        inert: false,
-    },
-    // read every frame by main.rs (RedrawRequested -> `Panels::layout`) and at start; Tab
-    // cycles it
-    Setting {
-        id: Id::Layout,
-        key: "portrait_layout",
-        label: "PORTRAIT LAYOUT",
-        group: Group::Interface,
-        choices: &[("bottom_row", "BOTTOM ROW"), ("corners", "CORNERS")],
-        default: 0,
-        help: "WHERE THE PLAYER PANELS STAND (TAB)",
         inert: false,
     },
     // read every frame by main.rs (`App::update`: `Camera::tick_alpha`); deviations.md D-V14
@@ -312,10 +306,6 @@ impl Settings {
         (k > 0).then_some(k as u32)
     }
 
-    pub fn layout(&self) -> usize {
-        self.get(Id::Layout)
-    }
-
     pub fn smooth_motion(&self) -> bool {
         self.get(Id::SmoothMotion) == 0
     }
@@ -339,6 +329,9 @@ impl Settings {
                 .strip_prefix('"')
                 .and_then(|v| v.strip_suffix('"'))
                 .unwrap_or(v);
+            if RETIRED.contains(&k.trim()) {
+                continue;
+            }
             if let Err(e) = s.set_by_key(k.trim(), v) {
                 warnings.push(format!("line {}: {e}", n + 1));
             }
@@ -457,7 +450,7 @@ const EDGE: u32 = 8;
 
 /// The Auto player panel scale (screen pixels per retail pixel) for a window of `w`×`h`:
 /// the largest step of `PANEL_STEPS` whose width and height the window reaches (else 2),
-/// stepped down while the panels' bounding box over all layouts, `span` retail pixels
+/// stepped down while the panels' bounding box in the corners, `span` retail pixels
 /// (`player_panel::Art::span`; (0, 0) without panel art), doesn't fit inside the margins.
 pub fn auto_panel_scale((w, h): (u32, u32), span: (u32, u32)) -> u32 {
     let mut p = step((w, h), &PANEL_STEPS, PANEL_BASE);
@@ -474,7 +467,8 @@ pub fn auto_plaque_scale(size: (u32, u32)) -> u32 {
     step(size, &PLAQUE_STEPS, PLAQUE_BASE)
 }
 
-/// The scales in effect: the player panel's (per retail pixel) and the plaques'.
+/// The scales in effect: the player panel's (per retail pixel; the inventory sheets' too,
+/// one scale for both) and the plaques'.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Scales {
     pub panel: u32,
@@ -485,8 +479,14 @@ pub struct Scales {
 }
 
 impl Scales {
-    pub fn of(s: &Settings, size: (u32, u32), span: (u32, u32)) -> Scales {
-        let (auto_panel, auto_plaque) = (auto_panel_scale(size, span), auto_plaque_scale(size));
+    /// The scales for a window of `size`: `span` the panels' bounding box
+    /// (`auto_panel_scale`), `sheet_fit` the largest scale at which an inventory sheet fits
+    /// its quarter of the window (`sheets::fit`). Auto for the player panel is the smaller
+    /// of the two, so a panel and the sheet that replaces it share one scale (user,
+    /// 2026-12-09); a chosen scale holds for both whatever the fit.
+    pub fn of(s: &Settings, size: (u32, u32), span: (u32, u32), sheet_fit: u32) -> Scales {
+        let auto_panel = auto_panel_scale(size, span).min(sheet_fit).max(1);
+        let auto_plaque = auto_plaque_scale(size);
         Scales {
             panel: s.panel_scale().unwrap_or(auto_panel),
             plaque: s.plaque_scale().unwrap_or(auto_plaque),
@@ -500,7 +500,7 @@ impl Scales {
 mod tests {
     use super::*;
 
-    /// Shadowlands' panels' bounding box over both layouts (x 0–304, y 16–200).
+    /// Shadowlands' panels' bounding box in the corners (x 0–304, y 16–200).
     const SPAN: (u32, u32) = (304, 184);
 
     /// The user's rule (2026-12-07): below 1280×720 2X, from it 3X, from 1920×1080 4X,
@@ -576,13 +576,19 @@ mod tests {
     #[test]
     fn scales_follow_the_settings() {
         let mut s = Settings::default();
-        let sc = Scales::of(&s, (1920, 1080), SPAN);
+        let sc = Scales::of(&s, (1920, 1080), SPAN, 8);
         assert_eq!((sc.panel, sc.plaque), (4, 4));
+        // a sheet that fits only at 3X caps Auto (the panel and sheet share it)
+        let sc = Scales::of(&s, (1920, 1080), SPAN, 3);
+        assert_eq!((sc.panel, sc.auto_panel, sc.plaque), (3, 3, 4));
         s.set(Id::PanelScale, 1);
         s.set(Id::PlaqueScale, 2);
-        let sc = Scales::of(&s, (1920, 1080), SPAN);
-        assert_eq!((sc.panel, sc.plaque, sc.auto_panel), (1, 2, 4));
+        let sc = Scales::of(&s, (1920, 1080), SPAN, 3);
+        assert_eq!((sc.panel, sc.plaque, sc.auto_panel), (1, 2, 3));
         assert_eq!(sc.auto_plaque, 4);
+        // a chosen scale holds even past the sheet's fit
+        s.set(Id::PanelScale, 8);
+        assert_eq!(Scales::of(&s, (1280, 720), SPAN, 2).panel, 8);
     }
 
     #[test]
@@ -592,7 +598,6 @@ mod tests {
         assert_eq!(s.window_size(), (1280, 800));
         assert_eq!(s.panel_scale(), None);
         assert_eq!(s.plaque_scale(), None);
-        assert_eq!(s.layout(), 0);
         assert!(s.smooth_motion());
         assert_eq!(s.get(Id::MusicVolume), 8, "80");
         // the registry is in `Id` order
@@ -611,7 +616,6 @@ mod tests {
         s.set(Id::WindowSize, 3);
         s.set(Id::MusicVolume, 3);
         s.set(Id::PanelScale, 4);
-        s.set(Id::Layout, 1);
         s.set(Id::SmoothMotion, 1);
         let text = s.serialize();
         assert!(text.contains("music_volume = 30\n"), "{text}");
@@ -642,6 +646,10 @@ mod tests {
         );
         assert_eq!(w.len(), 4, "{w:?}");
         assert!(w[0].starts_with("line 3"), "{w:?}");
+        // a retired key (the portrait layout, D-C12) is skipped without a warning
+        let (s, w) = Settings::parse("portrait_layout = \"corners\"\nplaque_scale = 3\n");
+        assert_eq!(s.plaque_scale(), Some(3));
+        assert!(w.is_empty(), "{w:?}");
     }
 
     /// A missing file is the defaults, silently; an unreadable one too; a save makes the

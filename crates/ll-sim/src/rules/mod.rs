@@ -293,6 +293,9 @@ pub struct Armour {
 pub struct Force {
     pub soak_div: i32,
     pub soak_add: i32,
+    /// The FORCE button's gain per drained point of an item, by magic level (interaction.md,
+    /// Containers, giving, FORCE: table `$ECB1`).
+    pub button_gain: Bands,
 }
 
 /// balance.md "Survival". Periods are `[awake, asleep]` game ticks.
@@ -343,6 +346,9 @@ pub struct Items {
     pub ending_key_code: i32,
     /// A container's slots.
     pub container_slots: usize,
+    /// Giving between members (`World::can_give`): the largest |dx| and |dy| between giver
+    /// and receiver, inclusive.
+    pub give_reach: [i32; 2],
 }
 
 /// balance.md "Magic".
@@ -633,6 +639,7 @@ impl Rules {
             ("magic.boost_div", &self.magic.boost_div),
             ("magic.boost_ticks_mul", &self.magic.boost_ticks_mul),
             ("magic.poison_decay", &self.magic.poison_decay),
+            ("force.button_gain", &self.force.button_gain),
         ];
         for (name, b) in bands {
             if !b.is_sorted() {

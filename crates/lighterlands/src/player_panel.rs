@@ -4,18 +4,19 @@
 //! The split:
 //! - `Art` is the bake's description of one panel: its pictures, lit parts, button zones,
 //!   overlays, colours, font, pointer images and layouts. Nothing here is Shadowlands' own;
-//!   a game without `ui/panel.json` (Shadoworlds so far) has no `Art`, and the game keeps
-//!   only its stand-in panel.
+//!   a game without `ui/panel.json` (Shadoworlds so far) has no `Art`, and no player
+//!   panels (its member shows on its inventory sheet alone, `sheets.rs`).
 //! - `Shown` is what one member's panel shows, read from the world (`Shown::of`).
 //! - `PlayerPanel` composes one member's panel from `Art` and a `Shown`, and says which
 //!   button a window pixel is on. It knows nothing of where it stands.
-//! - `PartyLayout` places panel slots on the window: retail's two layouts (Esc on retail;
-//!   here Tab or the menu's portrait layout, D-C12), each origin anchored to the window
-//!   edge it is nearest to.
+//! - `Art::origin` places panel slots on the window: retail's corners layout, the only one
+//!   (retail's bottom row and its Esc toggle are gone, D-C12: each member's inventory sheet
+//!   unfolds from its corner, `sheets.rs`), each origin anchored to the window edge it is
+//!   nearest to.
 //! - `Control` is one member's input state: the cursor mode its buttons turned on, and the
 //!   hold of a button (the ring's repeat, the torch).
-//! - `Panels` holds them for the members shown: now the wizard alone; the party's four are
-//!   four entries.
+//! - `Panels` holds them for the members shown: one `Seat` each (the wizard alone, or with
+//!   `--companions` the quick-start party's four).
 //!
 //! Panel pixels are the retail screen's, one per `Canvas` pixel, shown at the player panel
 //! scale (`Panels::scale`: screen pixels per retail pixel, the settings' Auto or a choice,
@@ -156,8 +157,13 @@ struct FontSpec {
 
 #[derive(Deserialize)]
 struct LayoutSpec {
+    #[serde(default)]
+    name: String,
     origins: Vec<[i32; 2]>,
 }
+
+/// The name of the bake's layout used: retail's corners (ui.md, Layouts).
+const CORNERS: &str = "corners";
 
 /// The bake's panel art and description, with its images read on first use.
 pub struct Art {
@@ -279,16 +285,21 @@ impl Art {
         self.named(&name, 0, p).map(|i| (i, (hx, hy)))
     }
 
-    /// How many layouts the bake has.
-    pub fn layouts(&self) -> usize {
-        self.spec.layouts.len()
+    /// The layout used: the bake's corners (by name; else its last layout).
+    fn layout(&self) -> Option<&LayoutSpec> {
+        let l = &self.spec.layouts;
+        l.iter().find(|l| l.name == CORNERS).or(l.last())
     }
 
-    /// The panels' bounding box over all layouts, in retail pixels (left, top, right,
-    /// bottom).
+    /// How many panel slots the layout has.
+    pub fn slots(&self) -> usize {
+        self.layout().map_or(0, |l| l.origins.len())
+    }
+
+    /// The panels' bounding box in the layout, in retail pixels (left, top, right, bottom).
     fn bounds(&self) -> Option<(i32, i32, i32, i32)> {
         let (pw, ph) = self.size();
-        let all = self.spec.layouts.iter().flat_map(|l| l.origins.iter());
+        let all = self.layout()?.origins.iter();
         let x0 = all.clone().map(|o| o[0]).min()?;
         let y0 = all.clone().map(|o| o[1]).min()?;
         let x1 = all.clone().map(|o| o[0] + pw).max()?;
@@ -572,7 +583,7 @@ fn outer_fill(c: &mut Canvas, bg: [u8; 3], alpha: u8) {
 /// retail pixel, in a window of `window` pixels: the outer fill's colour and alpha, fading out
 /// over `FADE` retail pixels from the sides facing the view; a side by the window's edge
 /// (within `MARGIN`) reaches it unfaded, so the panel's corner of the window is shaded whole.
-fn backdrop(
+pub(crate) fn backdrop(
     (x, y, w, h): (f32, f32, f32, f32),
     scale: u32,
     (ww, wh): (u32, u32),
@@ -679,30 +690,19 @@ fn hand_icon(c: &mut Canvas, sprites: &mut Sprites, world: &World, i: usize, r: 
 }
 
 // ----------------------------------------------------------------------------------------
-// Layouts
+// Layout
 
-/// Where the panels go: one of the bake's layouts (retail: 0 the bottom row, 1 the
-/// corners; ui.md, Layouts).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub struct PartyLayout(pub usize);
-
-impl PartyLayout {
-    /// The top-left window pixel of panel slot `slot`, for a window of `size`. The retail
-    /// screen is wider than the panels use; each origin keeps its distance to the edge of
-    /// the panels' bounding box (over all layouts) it is nearer to, horizontally and
-    /// vertically, in retail pixels at `scale` screen pixels each, plus `MARGIN`: so the
-    /// bottom row keeps members 0 and 1 at the left, 2 and 3 at the right, all on the bottom
-    /// edge, and the corners layout fills the window's corners (deviations.md D-V11).
-    pub fn origin(
-        self,
-        art: &Art,
-        slot: usize,
-        (w, h): (u32, u32),
-        scale: u32,
-    ) -> Option<(i32, i32)> {
-        let [ox, oy] = *art.spec.layouts.get(self.0)?.origins.get(slot)?;
-        let (pw, ph) = art.size();
-        let (x0, y0, x1, y1) = art.bounds()?;
+impl Art {
+    /// The top-left window pixel of panel slot `slot` (retail's corners: 0 top left, 1 top
+    /// right, 2 bottom left, 3 bottom right), for a window of `size`. The retail screen is
+    /// wider than the panels use; each origin keeps its distance to the edge of the panels'
+    /// bounding box it is nearer to, horizontally and vertically, in retail pixels at `scale`
+    /// screen pixels each, plus `MARGIN`: so the corners layout fills the window's corners
+    /// (deviations.md D-V11).
+    pub fn origin(&self, slot: usize, (w, h): (u32, u32), scale: u32) -> Option<(i32, i32)> {
+        let [ox, oy] = *self.layout()?.origins.get(slot)?;
+        let (pw, ph) = self.size();
+        let (x0, y0, x1, y1) = self.bounds()?;
         let s = scale as i32;
         let x = if 2 * ox + pw < x0 + x1 {
             MARGIN + (ox - x0) * s
@@ -716,7 +716,18 @@ impl PartyLayout {
         };
         Some((x, y))
     }
+
+    /// Panel slot `slot`'s rect on the window: left, top, width, height in window pixels.
+    pub fn slot_rect(&self, slot: usize, size: (u32, u32), scale: u32) -> Option<Rect4> {
+        let (x, y) = self.origin(slot, size, scale)?;
+        let (pw, ph) = self.size();
+        let s = scale as i32;
+        Some((x, y, pw * s, ph * s))
+    }
 }
+
+/// A rect on the window: left, top, width, height in window pixels.
+pub type Rect4 = (i32, i32, i32, i32);
 
 // ----------------------------------------------------------------------------------------
 // Input
@@ -797,53 +808,110 @@ impl Control {
 // ----------------------------------------------------------------------------------------
 // The panels on the window
 
-/// A member with a panel: who, drawn as which art member, in which layout slot.
-#[derive(Clone, Copy, Debug)]
+/// A member with a panel: who, drawn as which art member, in which corner slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Seat {
     pub member: usize,
     pub art: usize,
     pub slot: usize,
 }
 
-/// The player panels: the art, the layout, the scale and one panel per seat.
+impl Seat {
+    /// The seats for the world's party: member k in corner slot k (up to `slots`), drawn as
+    /// the art member of the quick-start template its sheet was made from (the template of
+    /// that name; the wizard's, `Rules::wizard.template`: the WARRIOR, green), else as art
+    /// member k.
+    pub fn for_party(world: &World, slots: usize) -> Vec<Seat> {
+        let r = world.rules.rules();
+        let template = |name: &str| {
+            let name = if name.eq_ignore_ascii_case(&r.wizard.name) {
+                r.wizard.template.as_str()
+            } else {
+                name
+            };
+            r.party
+                .template
+                .iter()
+                .position(|t| t.name.eq_ignore_ascii_case(name))
+        };
+        (0..world.party.len().min(slots))
+            .map(|m| Seat {
+                member: m,
+                art: template(&world.party[m].sheet.name).unwrap_or(m),
+                slot: m,
+            })
+            .collect()
+    }
+}
+
+/// The player panels: the art, the scale and one panel per seat.
 pub struct Panels {
     pub art: Art,
-    pub layout: PartyLayout,
     /// Screen pixels per retail pixel (the settings' player panel scale, `settings.rs`).
     pub scale: u32,
     sprites: Sprites,
     panels: Vec<(Seat, PlayerPanel)>,
+    dir: PathBuf,
+    format: ll_render::wgpu::TextureFormat,
 }
 
 impl Panels {
-    /// The panels for `seats`, if the bake has the art (else None: the game keeps its
-    /// stand-in alone).
+    /// The panels for `seats`, if the bake has the art (else None: no player panels).
     pub fn new(
         gpu: &Gpu,
         dir: &Path,
         format: ll_render::wgpu::TextureFormat,
         seats: &[Seat],
-        layout: PartyLayout,
     ) -> Result<Option<Panels>> {
         let Some(art) = Art::load(dir) else {
             return Ok(None);
         };
-        let mut panels = Vec::new();
-        for &s in seats {
-            panels.push((s, PlayerPanel::new(gpu, dir, format)?));
-        }
-        let layout = PartyLayout(layout.0.min(art.layouts().saturating_sub(1)));
-        Ok(Some(Panels {
+        let mut p = Panels {
             art,
-            layout,
             scale: 2,
             sprites: Sprites::new(dir),
-            panels,
-        }))
+            panels: Vec::new(),
+            dir: dir.to_path_buf(),
+            format,
+        };
+        let n = p.art.slots();
+        let seats: Vec<Seat> = seats.iter().copied().filter(|s| s.slot < n).collect();
+        p.set_seats(gpu, &seats)?;
+        Ok(Some(p))
+    }
+
+    /// Seat these members (a member who joined gets a panel).
+    pub fn set_seats(&mut self, gpu: &Gpu, seats: &[Seat]) -> Result<()> {
+        if self
+            .panels
+            .iter()
+            .map(|(s, _)| *s)
+            .eq(seats.iter().copied())
+        {
+            return Ok(());
+        }
+        self.panels.clear();
+        for &s in seats {
+            let panel = PlayerPanel::new(gpu, &self.dir, self.format)?;
+            self.panels.push((s, panel));
+        }
+        Ok(())
+    }
+
+    /// The seats.
+    pub fn seats(&self) -> impl Iterator<Item = Seat> + '_ {
+        self.panels.iter().map(|(s, _)| *s)
+    }
+
+    /// Member `m`'s panel rect on a window of `size` (None: no seat).
+    pub fn rect_of(&self, m: usize, size: (u32, u32)) -> Option<Rect4> {
+        let seat = self.seats().find(|s| s.member == m)?;
+        self.art.slot_rect(seat.slot, size, self.scale)
     }
 
     /// Compose the panels for this frame; `leader` is the member whose parts light for its
-    /// control's mode.
+    /// control's mode; `flipped(m)`: member `m`'s corner shows its inventory sheet instead
+    /// (`sheets.rs`), so its panel is neither drawn nor hit.
     pub fn update(
         &mut self,
         gpu: &Gpu,
@@ -851,14 +919,15 @@ impl Panels {
         controls: &[Control],
         leader: usize,
         size: (u32, u32),
+        flipped: &dyn Fn(usize) -> bool,
     ) {
         for (seat, panel) in &mut self.panels {
-            let at = self.layout.origin(&self.art, seat.slot, size, self.scale);
+            let at = self.art.origin(seat.slot, size, self.scale);
             let (Some(at), Some(c)) = (at, controls.get(seat.member)) else {
                 panel.hide(gpu);
                 continue;
             };
-            if seat.member >= world.party.len() {
+            if seat.member >= world.party.len() || flipped(seat.member) {
                 panel.hide(gpu);
                 continue;
             }
@@ -888,11 +957,9 @@ impl Panels {
             .map(|(s, q)| (s.member, q.button_at(&self.art, p, size)))
     }
 
-    /// The window x left of which the panels may stand in the top-left corner (in any
-    /// layout): other panels start right of it.
-    pub fn left_edge(&self) -> i32 {
-        let (pw, _) = self.art.size();
-        MARGIN + pw * self.scale as i32 + MARGIN
+    /// Is corner slot `slot` taken by a seat?
+    pub fn slot_taken(&self, slot: usize) -> bool {
+        self.seats().any(|s| s.slot == slot)
     }
 }
 
@@ -906,30 +973,25 @@ mod tests {
         Art::load(&common::bake("shadowlands")?)
     }
 
-    /// ui.md, Layouts: the bottom row keeps members 0 and 1 at the left, 2 and 3 at the
-    /// right, on the bottom edge; the corners layout puts them in the corners; distances in
-    /// retail pixels at the player panel scale (D-V11).
+    /// ui.md, Layouts: the corners layout puts the panels in the window's corners;
+    /// distances in retail pixels at the player panel scale (D-V11).
     #[test]
-    fn layouts_on_the_window() {
+    fn corners_on_the_window() {
         let Some(a) = art() else { return };
         assert_eq!(a.span(), (304, 184));
-        let o = |l, s, size| PartyLayout(l).origin(&a, s, size, 2).unwrap();
+        assert_eq!(a.slots(), 4);
+        let o = |s, size| a.origin(s, size, 2).unwrap();
         let size = (1280, 800);
-        assert_eq!(o(0, 0, size), (8, 672));
-        assert_eq!(o(0, 1, size), (8 + 128, 672));
-        assert_eq!(o(0, 2, size), (1280 - 8 - 224, 672));
-        assert_eq!(o(0, 3, size), (1280 - 8 - 96, 672));
-        assert_eq!(o(1, 0, size), (8, 8));
-        assert_eq!(o(1, 1, size), (1176, 8));
-        assert_eq!(o(1, 2, size), (8, 672));
-        assert_eq!(o(1, 3, size), (1176, 672));
-        // scale 4: twice the distances and the panel
-        let o4 = PartyLayout(0).origin(&a, 1, (2560, 1440), 4);
-        assert_eq!(o4, Some((8 + 256, 1440 - 8 - 240)));
-        // scale 3 (Auto at 1920×1080): 144×180 panels
-        let o3 = PartyLayout(0).origin(&a, 3, (1920, 1080), 3);
-        assert_eq!(o3, Some((1920 - 8 - 144, 1080 - 8 - 180)));
-        assert_eq!(a.layouts(), 2);
+        assert_eq!(o(0, size), (8, 8));
+        assert_eq!(o(1, size), (1176, 8));
+        assert_eq!(o(2, size), (8, 672));
+        assert_eq!(o(3, size), (1176, 672));
+        // scale 3 (Auto at 1280×720): 144×180 panels
+        assert_eq!(
+            a.slot_rect(3, (1280, 720), 3),
+            Some((1280 - 8 - 144, 720 - 8 - 180, 144, 180))
+        );
+        assert_eq!(a.origin(4, size, 2), None, "four slots");
     }
 
     /// ui.md, Buttons: the zones on the figure (first match wins) and the parts each mode

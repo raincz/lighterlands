@@ -1,9 +1,10 @@
 // Screen-space UI overlay: one panel image drawn at an integer scale, nearest-sampled, and
 // optionally a backdrop around it at screen resolution (`Backdrop`, ui.rs).
 
-// r: the panel's top-left and size in target pixels; screen: the target's size; solid, fade:
-// the backdrop's reach beyond each side (left, top, right, bottom) in target pixels, at full
-// alpha and then fading out; colour: the backdrop's (linear) colour and alpha (0: none).
+// r: the panel's top-left and size in target pixels; screen: the target's size and (z) the
+// whole panel's opacity; solid, fade: the backdrop's reach beyond each side (left, top,
+// right, bottom) in target pixels, at full alpha and then fading out; colour: the backdrop's
+// (linear) colour and alpha (0: none).
 struct U { r: vec4<f32>, screen: vec4<f32>, solid: vec4<f32>, fade: vec4<f32>, colour: vec4<f32> };
 
 @group(0) @binding(0) var img: texture_2d<f32>;
@@ -41,14 +42,14 @@ fn fs(v: Out) -> @location(0) vec4<f32> {
         if (c.a <= 0.0) {
             discard;
         }
-        return c;
+        return vec4<f32>(c.rgb, c.a * u.screen.z);
     }
     // the backdrop: how far past its solid part, in fade widths, per axis
     let p = v.local * u.r.zw;
     let before = (-p - u.solid.xy) / max(u.fade.xy, vec2<f32>(1e-4));
     let after = (p - u.r.zw - u.solid.zw) / max(u.fade.zw, vec2<f32>(1e-4));
     let t = length(max(max(before, after), vec2<f32>(0.0)));
-    let a = u.colour.a * (1.0 - smoothstep(0.0, 1.0, t));
+    let a = u.colour.a * u.screen.z * (1.0 - smoothstep(0.0, 1.0, t));
     if (a <= 0.0) {
         discard;
     }

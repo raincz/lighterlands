@@ -193,6 +193,8 @@ pub fn load(s: &Sources) -> Result<Pieces> {
         // its examine box (black inside, a blue bevelled frame, green text: party.md,
         // Light) isn't traced to palette indices
         message: None,
+        // its inventory screen (Amiga `$1056A` fades in entry 4 too) is not traced
+        inventory: None,
         provenance,
     })
 }

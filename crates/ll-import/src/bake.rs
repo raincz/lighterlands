@@ -25,6 +25,9 @@
 //!   ui/panel/NAME[.mM].pP.png  its pieces per member tint M and level palette P
 //!   ui/font_small.png       the panel's 6-row font, 8-wide cells from ' ', white on transparent
 //!   ui/message.json         the sign message box: colours per level palette, the small font
+//!   ui/inventory.json       the retail inventory screen's art: pieces, their meaning, the
+//!                           retail layout, colours (docs/ui.md, docs/importer.md)
+//!   ui/inventory/NAME.png   its pieces in the inventory palette (background.png opaque)
 //!   audio/                  music and effects as FLAC, with audio.json (see audio.rs)
 //!   bake.json               what was baked, from which source
 
@@ -1078,6 +1081,17 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
             "note: no main-screen panel art for this source (ui/panel.json); the game keeps its stand-in panel"
         ),
     }
+    match &pc.inventory {
+        Some(inv) => {
+            let pal = palettes
+                .get(pc.inventory_palette)
+                .context("inventory palette out of range")?;
+            bake_inventory(inv, pc.inventory_palette, pal, out)?;
+        }
+        None => eprintln!(
+            "note: no inventory screen art for this source (ui/inventory.json); the game keeps its own look"
+        ),
+    }
     if let Some(mc) = &pc.message {
         let used: std::collections::BTreeSet<usize> =
             levels.iter().map(|l| l.extra[0] as usize).collect();
@@ -1496,6 +1510,80 @@ fn bake_panel(
         );
     }
     fs::write(out.join("ui/panel.json"), serde_json::to_string_pretty(&j)?)?;
+    Ok(())
+}
+
+/// The inventory screen's art (`games::InventoryPieces`, docs/ui.md): every piece in the
+/// inventory palette under `ui/inventory/`, and `ui/inventory.json`: the game's description
+/// plus each image's file and size, the named colours as RGB and the whole palette.
+fn bake_inventory(
+    inv: &games::InventoryPieces,
+    palette: usize,
+    pal: &[st::Rgb],
+    out: &Path,
+) -> Result<()> {
+    let dir = out.join("ui/inventory");
+    fs::create_dir_all(&dir)?;
+    let (w, h, bg) = &inv.background;
+    let rgba: Vec<u8> = bg
+        .iter()
+        .flat_map(|&i| {
+            let c = pal[i as usize & 15];
+            [c[0], c[1], c[2], 255]
+        })
+        .collect();
+    write_png(&dir.join("background.png"), *w as u32, *h as u32, &rgba)?;
+    let mut images = serde_json::Map::new();
+    images.insert(
+        "background".into(),
+        serde_json::json!({"file": "ui/inventory/background.png", "w": w, "h": h}),
+    );
+    for (name, sw, px) in &inv.sprites {
+        let rgba: Vec<u8> = px
+            .iter()
+            .flat_map(|i| match i {
+                Some(i) => {
+                    let c = pal[*i as usize & 15];
+                    [c[0], c[1], c[2], 255]
+                }
+                None => [0, 0, 0, 0],
+            })
+            .collect();
+        let sh = px.len() / sw;
+        write_png(
+            &dir.join(format!("{name}.png")),
+            *sw as u32,
+            sh as u32,
+            &rgba,
+        )?;
+        images.insert(
+            (*name).into(),
+            serde_json::json!({"file": format!("ui/inventory/{name}.png"), "w": sw, "h": sh}),
+        );
+    }
+    let colours: serde_json::Map<String, serde_json::Value> = inv
+        .colours
+        .iter()
+        .map(|(n, idx)| {
+            let rgb: Vec<serde_json::Value> = idx
+                .iter()
+                .map(|&i| serde_json::json!(pal[i as usize & 15]))
+                .collect();
+            ((*n).to_string(), serde_json::Value::Array(rgb))
+        })
+        .collect();
+    let mut j = inv.layout.clone();
+    let o = j
+        .as_object_mut()
+        .context("inventory layout is not an object")?;
+    o.insert("palette".into(), serde_json::json!(palette));
+    o.insert("palette_rgb".into(), serde_json::json!(pal));
+    o.insert("images".into(), images.into());
+    o.insert("colours".into(), colours.into());
+    fs::write(
+        out.join("ui/inventory.json"),
+        serde_json::to_string_pretty(&j)?,
+    )?;
     Ok(())
 }
 

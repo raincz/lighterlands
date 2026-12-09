@@ -29,6 +29,9 @@ pub struct Overlay {
     pub scale: Option<f32>,
     /// A soft backdrop around the panel (None: the panel alone).
     pub backdrop: Option<Backdrop>,
+    /// The whole panel's opacity, backdrop included (1: as composed; a fade, a dimmed
+    /// panel).
+    pub opacity: f32,
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     rect: wgpu::Buffer,
@@ -941,6 +944,7 @@ impl Overlay {
             anchor: Anchor::Center,
             scale: None,
             backdrop: None,
+            opacity: 1.0,
             pipeline,
             layout,
             rect,
@@ -1077,7 +1081,7 @@ impl Overlay {
             None => ([0.0; 4], [0.0; 4], [0.0; 4]),
         };
         let mut data = [0.0f32; 20];
-        data[..8].copy_from_slice(&[x, y, dw, dh, w as f32, h as f32, 0.0, 0.0]);
+        data[..8].copy_from_slice(&[x, y, dw, dh, w as f32, h as f32, self.opacity, 0.0]);
         data[8..12].copy_from_slice(&solid);
         data[12..16].copy_from_slice(&fade);
         data[16..].copy_from_slice(&colour);

@@ -34,7 +34,14 @@ game game-wizard --game sl --wizard --level 3 --at 22.5,49.5 --tool 2 --ticks 5
 game game-inventory --game sl --wizard --level 3 --at 22.5,49.5 --inventory --ticks 5
 game game-panel --game sl --wizard --level 3 --at 22.5,49.5 --ticks 5
 game game-panel-put --game sl --wizard --level 3 --at 22.5,49.5 --press 3 --press 4 --ticks 5
-game game-panel-corners --game sl --wizard --level 3 --at 22.5,49.5 --layout 1 --press 2 --inventory --size 1280x720 --ticks 5
+game game-panel-corners --game sl --wizard --level 3 --at 22.5,49.5 --press 2 --inventory --size 1280x720 --ticks 5
+game game-sheet-hd --game sl --wizard --level 3 --at 22.5,49.5 --inventory --size 1920x1080 --ticks 5
+game game-sheets-four --game sl --wizard --level 3 --at 22.5,49.5 --companions --open 0 --open 1 --open 2 --open 3 --size 1280x720 --ticks 5
+game game-sheets-four-hd --game sl --wizard --level 3 --at 22.5,49.5 --companions --open 0 --open 1 --open 2 --open 3 --size 1920x1080 --ticks 5
+game game-sheets-bottom --game sl --wizard --level 3 --at 22.5,49.5 --companions --open 2 --open 3 --size 1280x720 --ticks 5
+game game-sheet-dimmed --game sl --wizard --level 3 --at 22.5,49.5 --companions --place 3:22.5,53.5 --hold 0:0 --open 0 --open 1 --open 3 --size 1280x720 --ticks 5
+game game-sheet-chest --game sl --wizard --level 3 --at 22.5,49.5 --chest --inventory --size 1280x720 --ticks 5
+game game-sw-sheet --game sw --wizard --level 1 --inventory --size 1280x720 --ticks 5
 game game-sw-wizard --game sw --wizard --level 1 --ticks 5
 game game-menu --game sl --wizard --level 3 --at 22.5,49.5 --menu main --ticks 5
 game game-menu-quit --game sl --wizard --level 3 --at 22.5,49.5 --menu quit --size 1280x720 --ticks 5

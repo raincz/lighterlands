@@ -224,8 +224,11 @@ $E250   party_sleep_toggle          toggle sleep: sleep sets countdowns 60/50/10
 $E296   party_light_flags_all       api_ca: recompute ctrl +0x2A bit 0 for all four members
 $E2C0   party_light_flag            ctrl +0x2A bit 0 = LIGHT spell running or a lit emitter in slots 0-15
 $E312   inv_shown_member            [data] word: member number shown in the inventory
+$E314   inv_mouth_frame             [data] word: mouth image offset 0 or $80 (eating animation, toggled by $E316 countdown)
+$E316   inv_mouth_count             [data] word: mouth toggles left (5 when something is consumed)
 $E318   inv_lift_src                [data] long: where the item or formation marker on the cursor was lifted from (slot or grid cell); written back on close (P11 swap bug, P14 owner)
 $E31E   inv_member_zone_status      [data] per-member give/shield zone status 0-4 (3 = out of range, zone moved off-screen)
+$E322   inv_portrait_strip          inventory: draw the 4 portraits by zone status (skull/away/face), names on black bars
 $E4F2   inv_member_zones            per other member: status 0-4; hide its give/shield zones unless alive, same level, visible, |dx|<=$C0, |dy|<=$100
 $E5AA   inventory_screen            inventory screen loop (game keeps ticking, 3 frames per iteration)
 $E748   inv_content_zones_gate      inventory redraw: content zones 24-29 off (bit 7 of $12D98) unless the hand item is a chest (2) or book ($0F), $E752-$E77E
@@ -248,7 +251,14 @@ $F094   shield_swap                 +0x22 -= old shield, += new; ctrl+0x4D = new
 $F0D2   container_set_holder        holder +0x16 of a chest/book's contents (recursive into books)
 $F116   inv_formation_drop          mode 2: drop or swap the formation marker in a grid cell
 $F1B8   inv_member_clear_actions    shown member: +0x14 &= $8D0A, +0x07 &= $FC, script/frame/period 0 unless asleep
+$F1DC   inv_background_unpack       clear $4B020, ByteKiller-unpack the inventory background (stream ends at $24A44), planes, keep a copy
+$F25A   inv_draw_force_button       the scales (32x16, $26492 + $E243*$100) at (137,31)
+$F27E   inv_draw_buttons            eye (sleep, $26812 / +$80 asleep), disk $26912, mouth $26A12 + $E314
+$F2D2   inv_draw_ring_arrows        ring arrows (16x6, $263B2/$263EA, +$70 lit) beside portraits of status >= 3
 $F362   inv_redraw                  full inventory redraw; calls inv_member_zones ($E4F2) from $F36C
+$F5E6   inv_draw_formation          formation markers: $24A44 + n*$80 per grid cell value n
+$F60E   inv_draw_slot_frames        slot frames along inv_slot_positions: $24A44 for x < $108, else $26792
+$F702   inv_draw_stats              preset labels, hand item name/weight/charge, stats, FOOD/WATER/FORCE bars
 $FA52   game_tick_objects           per-frame: commands, thrown items, object ticks
 $FA72   object_tick_loop            object table walked from index 0 (party first) each tick: a footstep request precedes same-tick door sounds
 $FAC0   objects_tick                calls module tick handlers (+0x0C)
@@ -538,11 +548,16 @@ $21AF0  panel_figure_lit            [data] 48x60 ST-interleaved: the panel figur
 $22090  panel_figure                [data] 48x60 ST-interleaved: the panel figure (outline in colour 15, the member colour), arrows, ornaments, bar frame
 $22A04  pointer_sword               [data] pointer image: the sword (16 lines x 8 bytes, attached sprites)
 $22A84  pointer_hand                [data] pointer image: the gauntlet, shown while a click in the current cursor mode would act
+$24A44  inv_slot_frame              [data] 16x16 ST-interleaved slot frame; also the end of the packed inventory background; +n*$80 formation marker n
 $24CC4  badge_taken                 [data] damage-taken badge mask: 11 rows x 4 words (48 px used), drawn in colour 11
 $24D1C  badge_dealt                 [data] damage-dealt badge mask: 14 rows x 2 words, drawn in colour 12
 $254AC  panel_skull                 [data] 48x60 ST-interleaved: dead member's panel
 $25A4C  panel_part_masks            [data] 1-bit masks (3 words a row) of the lit parts: head, take arm, walk leg, formation leg, attack arm, ring arrows
 $25D22  panel_light_icon            [data] 16x6, 4 plane words a row: the flame drawn at (32,5) while the member gives light (ctrl +$2A b0)
+$263B2  inv_ring_arrows             [data] 16x6(+1) ST-interleaved: forward, back ($263EA), lit +$70
+$26492  inv_force_scales            [data] 3 x 32x16 row-planar (4 bytes a plane): level, recharging, draining
+$26792  inv_slot_frame_portrait     [data] 16x16 ST-interleaved: the portrait strip's hand/shield box frame
+$26812  inv_icon_sleep              [data] 16x16 ST-interleaved: eye open, +$80 closed; disk $26912; mouth $26A12, +$80 second frame
 $26C12  panel_away                  [data] 48x60 ST-interleaved: away emblem (member on another level)
 $271B2  name_keymap                 [data] raw key -> name character (0 = ignored); $27222 is an identical copy used while Shift is down
 $27222  name_keymap_shift           [data] Shift key map for name entry, byte-identical to $271B2
@@ -616,6 +631,7 @@ $38E90  creation_name_init          (relocated) name buffer $58B9C := 8 x 3 (emp
 $38EC6  creation_key_read           (relocated) key from $169A8 with 11-frame repeat ($58B96/$58B98); Backspace $41, Return $44, Shift -> map $27222 else $271B2
 $44E20  object_table                [data] global object table (api_116)
 $44F10  obj5_record                 address of object 5; ui_cmd_attack ($AFBA) builds a walk for any target below it (objects 0-4, probably an off-by-one)
+$4B020  inv_background_buf          [data] 32000 bytes: the unpacked inventory background (planar copy after $F1DC)
 $53320  creation_rolled_flags       [data] per-member "already rolled" bits (relocated, image address)
 $5348A  creation_zones              [data] creation-screen click zones (x,y,w,h; image $338B2): 0-3 portraits, 4 '?' re-roll (214,0), 5-8 face-part icons at x 122, 9 'Enter the Shadowlands' (252,98); the fifth (dagger) icon has none
 $5352C  face_part0_base             [data] the single 60-row base-head frame selected by part word 0 (never changed by an icon)

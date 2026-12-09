@@ -359,8 +359,12 @@ pub struct World {
     /// Levels visited and left, as they were left: objects, walls, gates and pending events
     /// (frozen until the level is entered again; party.md, Level persistence; D-G2).
     pub stored: std::collections::HashMap<usize, Level>,
-    /// The party (for now at most the wizard; design.md, Wizard mode).
+    /// The party: the wizard (design.md, Wizard mode), and with `World::spawn_companions`
+    /// the other quick-start members.
     pub party: Vec<crate::party::Member>,
+    /// The leader (retail's `party_leader`): the member the view follows to another level.
+    /// The front end sets it when the player picks another portrait.
+    pub leader: usize,
     pub tick: u64,
     pub rng: Rng,
     /// The game's rules (`rules/<game>.toml`) and the per-game formulas over them.
@@ -388,6 +392,7 @@ impl World {
             level,
             stored: Default::default(),
             party: Vec::new(),
+            leader: 0,
             tick: 0,
             rng: Rng(0x2b41_1d87),
             rules,
@@ -732,7 +737,7 @@ impl World {
         self.run_logic();
         self.apply_damage();
         // the view follows the leader to the level a teleporter took it to
-        if let Some(l) = self.party.first().map(|m| m.level)
+        if let Some(l) = (self.party.get(self.leader).or(self.party.first())).map(|m| m.level)
             && l != self.level.index
         {
             self.enter_level(l);

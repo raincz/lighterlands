@@ -1,5 +1,6 @@
 //! Party members: for now the wizard, one fixed character with special powers that drives
-//! the world while it is built (design.md, Wizard mode). Walking follows retail
+//! the world while it is built (design.md, Wizard mode), and as a dev aid the other
+//! quick-start members standing beside it (`World::spawn_companions`). Walking follows retail
 //! (movement.md, Party members: `$1028E`, step `$10B4C`, check `$98F4`); the character
 //! sheet and its life are in `sheet.rs`, items and orders on objects in `items.rs`.
 
@@ -291,6 +292,42 @@ impl World {
             }
         }
         self.carry_sync();
+    }
+
+    /// The other quick-start members (party.md, The template party: every rules template but
+    /// the wizard's) join the wizard as ordinary living members with empty slots, each on the
+    /// nearest free spot beside the party, on the leader's level. They do what a retail member
+    /// who isn't leader does unordered: stand. A dev aid for trying several members' sheets
+    /// and giving (design.md, Front ends). The number that joined.
+    pub fn spawn_companions(&mut self) -> usize {
+        let Some(lead) = self.party.get(self.leader).or(self.party.first()) else {
+            return 0;
+        };
+        let (level, x, y) = (lead.level, lead.body.x, lead.body.y);
+        if level != self.level.index {
+            return 0;
+        }
+        let r = self.rules.rules().clone();
+        let mut n = 0;
+        for t in r.party.template.iter() {
+            if t.name.eq_ignore_ascii_case(&r.wizard.template) {
+                continue;
+            }
+            let taken: Vec<(i32, i32)> =
+                self.members_here().map(|m| (m.body.x, m.body.y)).collect();
+            let Some((px, py)) = self.free_spot_avoiding(x, y, &taken) else {
+                break;
+            };
+            let mut m = self.new_wizard(level, px, py);
+            m.sheet = Sheet::from_template(&r, t, &t.name);
+            m.powers = Powers::NONE;
+            m.body.lit = false;
+            m.body.glow = None;
+            self.party.push(m);
+            n += 1;
+        }
+        self.carry_sync();
+        n
     }
 
     /// The wizard as a member (no kit), at (x, y) on `level`.
@@ -590,9 +627,17 @@ impl World {
     /// The nearest lattice point to (x, y) on the current level where a member's box is free
     /// of walls and solid objects (searched in growing squares, up to 16 cells out).
     pub fn free_spot_near(&self, x: i32, y: i32) -> Option<(i32, i32)> {
+        self.free_spot_avoiding(x, y, &[])
+    }
+
+    /// `free_spot_near`, also clear of member boxes centred at `avoid`.
+    fn free_spot_avoiding(&self, x: i32, y: i32, avoid: &[(i32, i32)]) -> Option<(i32, i32)> {
         let half = (0x40, 0x40);
         let free = |px: i32, py: i32| {
-            collision::wall_free(&self.level, px, py, half.0, half.1)
+            avoid
+                .iter()
+                .all(|&(ax, ay)| (ax - px).abs() >= 2 * half.0 || (ay - py).abs() >= 2 * half.1)
+                && collision::wall_free(&self.level, px, py, half.0, half.1)
                 && self.level.objects.iter().all(|o| {
                     o.hidden
                         || !o.beh.solid

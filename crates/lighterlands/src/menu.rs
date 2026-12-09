@@ -494,7 +494,7 @@ mod tests {
     use super::*;
 
     fn sc() -> Scales {
-        Scales::of(&Settings::default(), (1920, 1080), (304, 184))
+        Scales::of(&Settings::default(), (1920, 1080), (304, 184), 3)
     }
 
     fn open() -> (Menu, Settings) {
@@ -601,18 +601,18 @@ mod tests {
         assert_eq!(s.panel_scale(), Some(8), "wraps");
         m.key(Key::Enter, &mut s);
         assert_eq!(s.panel_scale(), None, "Enter steps forward: Auto");
-        // a click on the layout line's `<`, then on its label
+        // a click on the plaque scale line's `<`, then on its label
         let (lines, _) = m.lines(&s, &sc);
-        let row = 3;
-        assert!(lines[row].starts_with("PORTRAIT LAYOUT"), "{lines:?}");
+        let row = 2;
+        assert!(lines[row].starts_with("MENU AND PLAQUE SCALE"), "{lines:?}");
         let lt = lines[row].find('<').unwrap();
         assert_eq!(
             m.click(row, Some(lt), &mut s, &sc),
-            Outcome::Changed(Id::Layout)
+            Outcome::Changed(Id::PlaqueScale)
         );
-        assert_eq!(s.layout(), 1);
+        assert_eq!(s.plaque_scale(), Some(8), "back from Auto wraps");
         m.click(row, Some(0), &mut s, &sc);
-        assert_eq!(s.layout(), 0);
+        assert_eq!(s.plaque_scale(), None);
         assert_eq!(m.page(), Some((Page::Group(Group::Interface), row)));
         // back from a page opened directly leads through the options to the main page
         m.key(Key::Back, &mut s);
@@ -627,10 +627,13 @@ mod tests {
         let s = Settings::default();
         m.open_at(Page::Group(Group::Interface));
         let (lines, style) = m.lines(&s, &sc());
-        assert_eq!(lines[1].trim_end(), "PLAYER PANEL SCALE     < AUTO (4X) >");
+        assert_eq!(lines[1].trim_end(), "PLAYER PANEL SCALE     < AUTO (3X) >");
         assert_eq!(lines[2].trim_end(), "MENU AND PLAQUE SCALE  < AUTO (4X) >");
-        assert_eq!(lines[3].find('<'), lines[1].find('<'));
-        assert_eq!(lines.last().unwrap(), "SCREEN PIXELS PER RETAIL PIXEL");
+        assert_eq!(lines[2].find('<'), lines[1].find('<'));
+        assert_eq!(
+            lines.last().unwrap(),
+            "PANELS AND SHEETS: SCREEN PX PER RETAIL PX"
+        );
         let w = lines.iter().map(|l| l.len()).max().unwrap();
         assert_eq!(lines[0].len(), w);
         let ui::Style::Menu {
@@ -661,7 +664,7 @@ mod tests {
     #[test]
     fn pages_fit_720p() {
         let s = Settings::default();
-        let sc = Scales::of(&s, (1280, 720), (304, 184));
+        let sc = Scales::of(&s, (1280, 720), (304, 184), 2);
         for p in [
             Page::Main,
             Page::ConfirmQuit,

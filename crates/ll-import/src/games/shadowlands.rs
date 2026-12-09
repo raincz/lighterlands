@@ -1,7 +1,9 @@
 //! Shadowlands (1992): its files (DOS install or Amiga data disk) and its retail type ids
 //! (`ll_formats::module::TYPE_NAMES`) → engine archetypes.
 
-use super::{Beyond, PanelPart, PanelPieces, Pieces, Sources, TypeEntry, TypeInfo};
+use super::{
+    Beyond, InventoryPieces, PanelPart, PanelPieces, Pieces, Sources, TypeEntry, TypeInfo,
+};
 use crate::audio::AudioPieces;
 use anyhow::{Context, Result};
 use ll_formats::{level, module};
@@ -160,6 +162,7 @@ pub fn load(s: &Sources) -> Result<Pieces> {
             right: 4,
             dark: 7,
         }),
+        inventory: inventory(s, &mut provenance),
         provenance,
     })
 }
@@ -332,6 +335,224 @@ fn panel(
     })
 }
 
+/// The inventory screen's art (docs/ui.md, Inventory screen), from the Amiga SKR main program
+/// (runtime addresses, loaded at `$1000`), in the inventory palette. Only the SKR build is
+/// known; another program or a DOS-only source (DOS keeps the screen in `INVENT3.PAK`, not
+/// traced) gives none.
+fn inventory(s: &Sources, provenance: &mut Vec<(String, String)>) -> Option<InventoryPieces> {
+    let (m, main) = s.amiga_main()?;
+    let pieces = inventory_pieces(main);
+    match &pieces {
+        Some(_) => provenance.push(("inventory screen".into(), m.id.clone())),
+        None => eprintln!(
+            "warning: {}: not the SKR program, no inventory art (ui/inventory.json)",
+            m.id
+        ),
+    }
+    pieces
+}
+
+/// The inventory screen's pieces from the SKR main program's bytes (`None` for another build).
+fn inventory_pieces(main: &[u8]) -> Option<InventoryPieces> {
+    let at = |addr: usize, n: usize| main.get(addr - 0x1000..addr - 0x1000 + n);
+    // the screen's set-up `$F1DC` has `lea $24A44,a0; lea $4B020,a1` at `$F1E2`: the SKR layout
+    if at(0xF1E2, 12)? != [0x41, 0xF9, 0, 2, 0x4A, 0x44, 0x43, 0xF9, 0, 4, 0xB0, 0x20] {
+        return None;
+    }
+    // the background: a ByteKiller stream (the object lists' decruncher `$43DC`, which reads
+    // backwards from a0) ending at `$24A44`, unpacked to `$4B020` and converted from ST
+    // word-interleaved to the screen's planes (`$DF78`); redrawn from there (`$18338`)
+    let end = 0x24A44 - 0x1000;
+    let bg = match ll_formats::bytekiller::decode_stream(main, 0, end) {
+        Ok(d) if d.len() == 32000 => ll_formats::st::interleaved(&d, 320, 200, 4),
+        Ok(d) => {
+            eprintln!(
+                "warning: inventory screen unpacked to {} bytes, not 32000",
+                d.len()
+            );
+            return None;
+        }
+        Err(e) => {
+            eprintln!("warning: inventory screen: {e}");
+            return None;
+        }
+    };
+    let masked = |px: Vec<u8>| -> Vec<Option<u8>> {
+        px.into_iter().map(|c| (c != 0).then_some(c)).collect()
+    };
+    // 16-wide pieces (`$6578` → `icon_blit16` `$65CC`): ST word-interleaved rows of 8
+    // bytes, colour 0 transparent
+    let st16 = |addr: usize, rows: usize| {
+        at(addr, rows * 8).map(|d| masked(ll_formats::st::interleaved(d, 16, rows, 4)))
+    };
+    // 32-wide pieces (`$6906`): per row the four planes one after another, 4 bytes each
+    let planar32 = |addr: usize| {
+        let d = at(addr, 16 * 16)?;
+        Some(masked(
+            (0..16 * 32)
+                .map(|i| {
+                    let (r, x) = (i / 32, i % 32);
+                    (0..4).fold(0u8, |c, p| {
+                        let b = d[r * 16 + p * 4 + x / 8];
+                        c | ((b >> (7 - x % 8)) & 1) << p
+                    })
+                })
+                .collect(),
+        ))
+    };
+    let mut sprites = vec![
+        // `$F60E`: the frame of every slot box left of x `$108` (the ring, the chest/book
+        // boxes), and of the hand and shield boxes beside the portraits
+        ("slot_frame", 16, st16(0x24A44, 16)?),
+        ("slot_frame_portrait", 16, st16(0x26792, 16)?),
+        // `$F2D2`: the ring rotation arrows beside a portrait, 16×6 (`$263B2` forward,
+        // `$263EA` back; `+$70` lit while clicked, `$E242`)
+        ("ring_forward", 16, st16(0x263B2, 6)?),
+        ("ring_back", 16, st16(0x263EA, 6)?),
+        ("ring_forward_lit", 16, st16(0x26422, 6)?),
+        ("ring_back_lit", 16, st16(0x2645A, 6)?),
+        // `$F25A`: the FORCE button, the scales, by `$E243`: level, tipped while FORCE goes
+        // into the hand item (1), tipped the other way while the item's charge goes into
+        // FORCE (2)
+        ("force", 32, planar32(0x26492)?),
+        ("force_fill", 32, planar32(0x26592)?),
+        ("force_drain", 32, planar32(0x26692)?),
+        // `$F27E`: the eye (sleep; `+$80` closed while asleep, object `+$07` bit 5), the
+        // disk (save/load), the mouth (eat/drink; `+$80` its second frame, toggled 5 times
+        // when something is consumed, `$E314`/`$E316`)
+        ("sleep", 16, st16(0x26812, 16)?),
+        ("sleep_asleep", 16, st16(0x26892, 16)?),
+        ("disk", 16, st16(0x26912, 16)?),
+        ("mouth", 16, st16(0x26A12, 16)?),
+        ("mouth_eating", 16, st16(0x26A92, 16)?),
+    ];
+    // `$F5E6`: a formation grid cell's marker by its value n (1-4), `$24A44 + n·$80`
+    for (n, name) in [
+        "formation_marker_1",
+        "formation_marker_2",
+        "formation_marker_3",
+        "formation_marker_4",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        sprites.push((name, 16, st16(0x24A44 + 0x80 * (n + 1), 16)?));
+    }
+    Some(InventoryPieces {
+        background: (320, 200, bg),
+        sprites,
+        colours: vec![
+            // `text_small` colours: labels (8), values (14; a current value below its
+            // maximum 6, above it 11), the hand item's name (10), the weight figure (6)
+            ("label", vec![8]),
+            ("value", vec![14]),
+            ("value_low", vec![6]),
+            ("value_high", vec![11]),
+            ("item_name", vec![10]),
+            ("weight", vec![6]),
+            // `$F8E6`..: FOOD, WATER, FORCE bars; food and water turn 11 below 30
+            ("bar_food", vec![12]),
+            ("bar_water", vec![13]),
+            ("bar_force", vec![10]),
+            ("bar_low", vec![11]),
+            // names and the shown member's frame: 11 + member (as the main panel)
+            ("member", vec![11, 12, 13, 14]),
+            ("clear", vec![0]),
+        ],
+        layout: inventory_layout(),
+    })
+}
+
+/// The retail inventory screen as data (docs/ui.md, Inventory screen): positions are pixels of
+/// the 320×200 screen, `[x, y]` or zones `[x, y, w, h]`.
+fn inventory_layout() -> serde_json::Value {
+    serde_json::json!({
+        "screen": [320, 200],
+        // `$12D38`: slot 0 (the hand) and slots 1-15 (the pack, four rows), 16×16 boxes
+        "slot_size": [16, 16],
+        "hand": [140, 48],
+        "pack": [[59, 30], [40, 30], [21, 30],
+                 [21, 47], [40, 47], [59, 47], [78, 47],
+                 [78, 64], [59, 64], [40, 64], [21, 64],
+                 [21, 81], [40, 81], [59, 81], [78, 81]],
+        // `$12D98`: a chest's or book's six boxes (its `+$12 +$18 +$1C +$20 +$22 +$24`),
+        // only while one is in the hand
+        "container": [[168, 31], [187, 31], [206, 31], [168, 48], [187, 48], [206, 48]],
+        // the portrait strip (`$E322`): per member a 54×47 zone (`$12E4C`, a left click shows
+        // that member), its hand and shield boxes (`$12D78`, `$12D88`: the drop targets for
+        // giving and the shield), the ring arrows (`$12E5E`, 8×8 zones), the name on a black
+        // 49×6 bar, and the shown member's frame (`$1E64`, 74×47 lines, colour member)
+        "portraits": [
+            {"zone": [265, 0, 54, 47], "hand": [264, 13], "shield": [293, 7],
+             "ring": [[253, 12], [253, 23]], "name": [266, 38], "frame": [246, 0, 74, 47]},
+            {"zone": [265, 49, 54, 47], "hand": [264, 62], "shield": [293, 56],
+             "ring": [[253, 61], [253, 72]], "name": [266, 87], "frame": [246, 49, 74, 47]},
+            {"zone": [265, 98, 54, 47], "hand": [264, 111], "shield": [293, 105],
+             "ring": [[253, 110], [253, 121]], "name": [266, 136], "frame": [246, 98, 74, 47]},
+            {"zone": [265, 147, 54, 47], "hand": [264, 160], "shield": [293, 154],
+             "ring": [[253, 159], [253, 170]], "name": [266, 185], "frame": [246, 147, 74, 47]},
+        ],
+        // `$12E80`, `$12E8E`: the buttons (FORCE repeats while held; interaction.md)
+        "buttons": [
+            {"name": "force", "at": [137, 31], "zone": [137, 31, 32, 16],
+             "images": ["force", "force_fill", "force_drain"]},
+            {"name": "sleep", "at": [125, 165], "zone": [125, 165, 16, 16],
+             "images": ["sleep", "sleep_asleep"]},
+            {"name": "mouth", "at": [148, 165], "zone": [148, 165, 16, 16],
+             "images": ["mouth", "mouth_eating"]},
+            {"name": "disk", "at": [186, 165], "zone": [186, 165, 16, 16],
+             "images": ["disk"]},
+        ],
+        // `text_small`: 6-row lines; codes 1 newline, 2 c colour, 3 n skip n pixels
+        "text": {
+            // `$F83A`/`$F824`: the hand item's name, then WEIGHT: and for a module with
+            // `+$36` bit 0 clear MAGIK FORCE:charge/max
+            "item_name": {"at": [123, 69], "colour": "item_name"},
+            "item_weight": {"at": [123, 77], "colour": "label"},
+            // `$E0FC`: TOTAL / WEIGHT:000.00 KG. (colour 11 when overloaded)
+            "total_weight": {"at": [14, 101], "colour": "value"},
+            // `$F850`: COMBAT LVL, MAGIK LVL, STRENGTH, HEALTH, ARMOUR; values from (189, 101)
+            "stats": {"at": [123, 101], "colour": "label", "values_at": [189, 101]},
+            // `$F8D4`: FOOD, WATER, FORCE
+            "bars_label": {"at": [129, 134], "colour": "label"},
+            // `$F526`: the shown member's name under the formation grids
+            "member_name": {"at": [24, 182], "colour": "member"},
+            "save_load": {"at": [206, 165], "colour": "value", "lines": ["SAVE/", "LOAD", "GAME"]},
+            "presets": {"at": [17, 123], "lines": ["F1 F2 F3 F4 F5"]},
+        },
+        // `$169A` fills: x 160, 4 rows, length = the value (0-70)
+        "bars": [
+            {"name": "food", "at": [160, 134], "h": 4, "colour": "bar_food", "low_below": 30},
+            {"name": "water", "at": [160, 140], "h": 4, "colour": "bar_water", "low_below": 30},
+            {"name": "force", "at": [160, 146], "h": 4, "colour": "bar_force"},
+        ],
+        // the formation editor (party.md, Formations): 11×11 cells, preset buttons 18×6
+        "formation": {
+            "grids": [[9, 131], [66, 131]], "cell": [11, 11], "cells": [4, 4],
+            "presets": [[13, 123], [31, 123], [49, 123], [67, 123], [85, 123]],
+            "preset_size": [18, 6],
+        },
+        // pieces of the background worth reusing, `[x, y, w, h]` in background.png
+        "regions": {
+            // the crest with its ribbons, and the whole top band with the corner scrolls
+            "crest": [48, 4, 141, 53],
+            "header": [3, 4, 242, 53],
+            // the rope the frames are made of: a 2×6 vertical and a 6×2 horizontal tile
+            "rope_v": [9, 42, 2, 6],
+            "rope_h": [120, 93, 6, 2],
+            // the rope-framed panes (outer rope included): the pack and total weight, the
+            // hand and item line (under the crest), the stats and bars, the buttons; the
+            // formation grids; the portrait strip (four figures)
+            "pane_pack": [9, 12, 110, 106],
+            "pane_hand": [117, 12, 122, 83],
+            "pane_stats": [117, 93, 122, 68],
+            "pane_buttons": [117, 159, 122, 30],
+            "formation_grids": [9, 131, 100, 44],
+            "portrait_strip": [246, 0, 74, 196],
+        },
+    })
+}
+
 /// An attached-sprite pointer image: 16 lines of 8 bytes (sprite A's two words, then sprite
 /// B's), colour = A0 | A1 << 1 | B0 << 2 | B1 << 3, 0 transparent.
 fn pointer(d: &[u8]) -> Vec<Option<u8>> {
@@ -398,4 +619,35 @@ fn panel_layout() -> serde_json::Value {
             {"name": "corners", "origins": [[0, 16], [256, 16], [0, 140], [256, 140]]},
         ],
     })
+}
+
+#[cfg(test)]
+mod tests {
+    /// The inventory screen's art comes out of the SKR program whole: the background unpacks
+    /// (its checksum holds) to 320×200, every button names baked pieces, and the layout has
+    /// 15 pack slots, 6 container boxes and 4 portraits. Skipped without the game data.
+    #[test]
+    fn inventory_pieces_from_the_amiga_program() {
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../gamedata/shadowlands/amiga/disk1.adf");
+        let Ok(adf) = std::fs::read(&p) else {
+            eprintln!("skipping: {} not present", p.display());
+            return;
+        };
+        let main = ll_formats::amiga::program_disk(&adf).unwrap().main;
+        let inv = super::inventory_pieces(&main).expect("SKR program");
+        let (w, h, bg) = &inv.background;
+        assert_eq!((*w, *h, bg.len()), (320, 200, 64000));
+        let names: Vec<&str> = inv.sprites.iter().map(|s| s.0).collect();
+        for b in inv.layout["buttons"].as_array().unwrap() {
+            for i in b["images"].as_array().unwrap() {
+                assert!(names.contains(&i.as_str().unwrap()), "{i}");
+            }
+        }
+        assert_eq!(inv.layout["pack"].as_array().unwrap().len(), 15);
+        assert_eq!(inv.layout["container"].as_array().unwrap().len(), 6);
+        assert_eq!(inv.layout["portraits"].as_array().unwrap().len(), 4);
+        // another build (here: the bytes shifted) gives none
+        assert!(super::inventory_pieces(&main[32..]).is_none());
+    }
 }

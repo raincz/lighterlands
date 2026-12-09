@@ -1,0 +1,1402 @@
+//! The inventory sheets (design.md, Front ends: the plan decided 2026-12-09): each member's
+//! inventory is a sheet that takes the place of that member's corner panel (the corner
+//! flips from the panel to the sheet and back), anchored at the window's corner and
+//! reaching toward its centre, inside the main view, while the game runs on. Retail's inventory screen is a
+//! separate full screen without the 3D view (party.md, The inventory screen; ui.md,
+//! Inventory screen); its parts are re-homed here, one sheet per member, all four open at
+//! once if wanted (deviations.md D-C11, D-C12):
+//! - the pack's 15 slots in retail's snake, the hand box, the ring's rotation arrows (held:
+//!   again every `HOLD`), the worn shield's box;
+//! - the FORCE scales (held: one `World::force_button` step per retail frame, 50 Hz), the
+//!   eye (sleep / wake) and the mouth (drop food or a flask there to eat or drink it);
+//! - the name strip, which stands for the member's panel while the sheet replaces it: a
+//!   click makes the member the leader, an item dropped there is eaten or drunk, else goes
+//!   into the hand (`cursor::portrait_drop`, as on the panel);
+//! - the six boxes of a chest or book in the hand, the item line (what the item under the
+//!   pointer is, else the one on the cursor, else the hand's: name, numbers, weight), the
+//!   total weight and its limit, the stats strip (combat and magic level and XP, strength,
+//!   health, armour; food, water and FORCE as bars with their numbers) and the member's name
+//!   and state.
+//!
+//! The look: retail's inventory art from the bake (`ui/inventory.json`, `ui/inventory/*.png`:
+//! the rope frames cut from its background, the slot frames, arrows, scales, eye and mouth),
+//! in the inventory palette, on the player panel's translucent black with its soft
+//! backdrop (`player_panel::backdrop`). A bake without the art (Shadoworlds) gets the same
+//! sheet drawn with plain lines and labelled boxes. Our own layout, in retail pixels (`W` ×
+//! `H`), at the player panel scale (one scale for both: `fit` caps the Auto scale so that a
+//! sheet fits its quarter of the window, `settings::Scales::of`), placed by `place`.
+//!
+//! Items move by the cursor (D-C11): a click (or a press) picks an item up, a click on
+//! another slot (or the release of a drag over it) puts it there, swapping. Another member's
+//! sheet takes it too (`World::give`, D-C17) while that member is in giving reach of the
+//! item's owner (`World::can_give`, D-C16); a sheet out of reach of the member whose item is
+//! on the cursor (with none, of the leader) is dimmed, live, and refuses drops.
+
+use crate::player_panel::{self, MARGIN, OUTER_ALPHA, Rect4};
+use ll_render::Gpu;
+use ll_render::assets::{Image, load_png};
+use ll_render::ui::{Anchor, Canvas, Font, Overlay, Sprites};
+use ll_sim::World;
+use ll_sim::behaviour::ItemKind;
+use ll_sim::items::{ARMOUR_SLOT, HAND};
+use ll_sim::sheet::Life;
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+/// A sheet's size in retail pixels.
+pub const W: i32 = 234;
+pub const H: i32 = 140;
+
+/// Half the gap kept between the window's quarters, in window pixels.
+const HALF_GAP: i32 = MARGIN / 2;
+
+/// The opening's length in seconds: the sheet fades in and grows out of its corner.
+const OPEN_TIME: f32 = 0.15;
+/// The sheet's size when it starts to open (and ends closing), as a share of its full
+/// size: about the corner panel's width.
+const GROW_FROM: f32 = 0.25;
+/// A dimmed sheet's opacity (out of giving reach).
+const DIM_OPACITY: f32 = 0.6;
+
+// Where things are, in sheet pixels. The left column (x 0–110) holds the pack, the totals
+// and the buttons; the right one (x 109–234) the hand's pane and the stats. Positions keep
+// retail's spacing (ui.md, Inventory screen): the pack's snake and the hand pane's boxes
+// are retail's moved by (−9, −22) and (−7, −22).
+const PACK: [(i32, i32); 15] = [
+    (50, 8),
+    (31, 8),
+    (12, 8),
+    (12, 25),
+    (31, 25),
+    (50, 25),
+    (69, 25),
+    (69, 42),
+    (50, 42),
+    (31, 42),
+    (12, 42),
+    (12, 59),
+    (31, 59),
+    (50, 59),
+    (69, 59),
+];
+const HAND_AT: (i32, i32) = (133, 26);
+const SHIELD_AT: (i32, i32) = (113, 6);
+/// The ring's arrows, 16×6: the upper turns the ring forward (slot 1 into the hand), the
+/// lower back (retail's portrait, `$253`/`$12`, `$23` beside the hand box).
+const RING_AT: [(i32, i32); 2] = [(113, 26), (113, 36)];
+const FORCE_AT: (i32, i32) = (130, 9);
+const CONTAINER: [(i32, i32); 6] = [
+    (161, 9),
+    (180, 9),
+    (199, 9),
+    (161, 26),
+    (180, 26),
+    (199, 26),
+];
+/// The item line: name, numbers, weight.
+const ITEM_AT: (i32, i32) = (114, 46);
+const RIGHT_RULE: i32 = 65;
+const STATS_AT: (i32, i32) = (114, 69);
+const BAR_X: i32 = 146;
+/// The health bar's colour.
+const HEALTH_BAR: [u8; 3] = [200, 48, 40];
+/// The drop shadow under the numbers on the bars.
+const SHADOW: [u8; 3] = [16, 10, 6];
+const TOTAL_AT: (i32, i32) = (5, 79);
+const LEFT_RULE: i32 = 93;
+const SLEEP_AT: (i32, i32) = (8, 99);
+const MOUTH_AT: (i32, i32) = (30, 99);
+const NAME_AT: (i32, i32) = (5, 121);
+/// The name strip's zone (`Target::Member`): the left column below the eye and the mouth.
+const MEMBER_ZONE: Rect4 = (2, 117, COLUMN - 2, H - 2 - 117);
+const COLUMN: i32 = 109;
+const ROW: i32 = 6;
+
+/// A sheet's zones: rects in sheet pixels and what each is.
+type Zones = Vec<(Rect4, Target)>;
+
+/// What a point of a sheet is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Target {
+    /// One of the member's 17 slots (0 the hand, 16 the worn shield).
+    Slot(usize),
+    /// Box `k` of the chest or book in the hand.
+    Content(usize),
+    /// The ring's arrows: turn it by this many steps (`World::rotate_ring`).
+    Ring(i32),
+    /// The FORCE scales.
+    Force,
+    /// The eye: sleep or wake.
+    Sleep,
+    /// The mouth: eat or drink.
+    Mouth,
+    /// The name strip, standing for the member's panel: leader, or the panel's drop.
+    Member,
+}
+
+// ----------------------------------------------------------------------------------------
+// The bake's art (`ui/inventory.json`; importer.md)
+
+#[derive(Deserialize)]
+struct Spec {
+    images: HashMap<String, ImageSpec>,
+    #[serde(default)]
+    colours: HashMap<String, Vec<[u8; 3]>>,
+    #[serde(default)]
+    regions: HashMap<String, [i32; 4]>,
+}
+
+#[derive(Deserialize)]
+struct ImageSpec {
+    file: String,
+}
+
+/// The bake's inventory art: its pieces, the background (rope tiles are cut from it), the
+/// named colours.
+pub struct Art {
+    images: HashMap<String, Image>,
+    colours: HashMap<String, Vec<[u8; 3]>>,
+    regions: HashMap<String, [i32; 4]>,
+}
+
+impl Art {
+    /// The bake's inventory art, if it has some (Shadoworlds' isn't traced: ui.md).
+    pub fn load(dir: &Path) -> Option<Art> {
+        let text = std::fs::read_to_string(dir.join("ui/inventory.json")).ok()?;
+        let spec: Spec = match serde_json::from_str(&text) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("ui/inventory.json: {e}; the sheets are drawn plain");
+                return None;
+            }
+        };
+        let images = spec
+            .images
+            .iter()
+            .filter_map(|(k, v)| Some((k.clone(), load_png(&dir.join(&v.file)).ok()?)))
+            .collect();
+        Some(Art {
+            images,
+            colours: spec.colours,
+            regions: spec.regions,
+        })
+    }
+
+    fn image(&self, name: &str) -> Option<&Image> {
+        self.images.get(name)
+    }
+
+    /// Colour `name` (its `k`th for a list such as `member`).
+    fn colour(&self, name: &str, k: usize) -> Option<[u8; 3]> {
+        let l = self.colours.get(name)?;
+        l.get(k).or(l.first()).copied()
+    }
+}
+
+/// The colours a sheet is drawn in: the bake's, else ours (close to retail's).
+#[derive(Clone, Copy)]
+struct Ink {
+    clear: [u8; 3],
+    label: [u8; 3],
+    value: [u8; 3],
+    low: [u8; 3],
+    high: [u8; 3],
+    item: [u8; 3],
+    food: [u8; 3],
+    water: [u8; 3],
+    force: [u8; 3],
+    bar_low: [u8; 3],
+    member: [u8; 3],
+    /// The plain frames, without art.
+    rope: [u8; 3],
+}
+
+impl Ink {
+    fn of(art: Option<&Art>, member: usize) -> Ink {
+        let c = |name: &str, k: usize, d: [u8; 3]| art.and_then(|a| a.colour(name, k)).unwrap_or(d);
+        Ink {
+            clear: c("clear", 0, [0, 0, 0]),
+            label: c("label", 0, [218, 255, 255]),
+            value: c("value", 0, [182, 182, 145]),
+            low: c("value_low", 0, [218, 182, 109]),
+            high: c("value_high", 0, [182, 72, 0]),
+            item: c("item_name", 0, [182, 145, 72]),
+            food: c("bar_food", 0, [72, 109, 36]),
+            water: c("bar_water", 0, [36, 72, 145]),
+            force: c("bar_force", 0, [182, 145, 72]),
+            bar_low: c("bar_low", 0, [182, 72, 0]),
+            member: c("member", member, [182, 182, 145]),
+            rope: [145, 109, 36],
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------------------
+// Placement
+
+/// A sheet's size in retail pixels for `font`: `W` × `H` with retail's small font (6 pixels
+/// a character); a wider font (the 8×8 one, Shadoworlds) stretches the whole layout by its
+/// advance, so its text keeps to its places.
+pub fn size(font: Option<&Font>) -> (i32, i32) {
+    let u = unit(font);
+    (W * u / 6, H * u / 6)
+}
+
+/// The layout's unit: the font's advance, at least the small font's 6.
+fn unit(font: Option<&Font>) -> i32 {
+    font.map_or(6, |f| f.advance().max(f.height())).max(6)
+}
+
+/// The room a sheet has, in window pixels, on a `window`-sized window: its quarter less the
+/// margin at the window's edge and half the gap between the quarters; `corners`: one per
+/// corner (the player panels' corners layout), else one sheet alone in the top-left corner
+/// (no panel art: Shadoworlds), which may reach down the window's left half.
+pub fn room((ww, wh): (u32, u32), corners: bool) -> (i32, i32) {
+    let (ww, wh) = (ww as i32, wh as i32);
+    let w = ww / 2 - HALF_GAP - MARGIN;
+    let h = if corners {
+        wh / 2 - HALF_GAP - MARGIN
+    } else {
+        wh - 2 * MARGIN
+    };
+    (w, h)
+}
+
+/// The largest whole scale (at least 1) at which a sheet of `(sw, sh)` retail pixels
+/// (`size`) fits its `room`: the cap on the Auto player panel scale (`settings::Scales`).
+pub fn fit(window: (u32, u32), (sw, sh): (i32, i32), corners: bool) -> u32 {
+    let (w, h) = room(window, corners);
+    (w / sw.max(1)).min(h / sh.max(1)).max(1) as u32
+}
+
+/// Where a member's sheet of `(sw, sh)` retail pixels (`size`) stands in place of its corner
+/// panel `panel` (a window rect; without panel art a zero-size rect at the top-left margin):
+/// its top-left window pixel and scale (screen pixels per retail pixel). Its outer edges are
+/// the panel's (the window's corner, at the margin); it reaches toward the window's centre.
+/// The scale is the player panel scale `scale`, kept small enough for the whole window (a
+/// large chosen scale; at Auto, `fit` keeps it inside its quarter).
+pub fn place(
+    panel: Rect4,
+    (ww, wh): (u32, u32),
+    scale: u32,
+    (sw, sh): (i32, i32),
+) -> (i32, i32, u32) {
+    let (ww, wh) = (ww as i32, wh as i32);
+    let (px, py, pw, ph) = panel;
+    let left = 2 * px + pw < ww;
+    let top = 2 * py + ph < wh;
+    let whole = ((ww - 2 * MARGIN) / sw.max(1))
+        .min((wh - 2 * MARGIN) / sh.max(1))
+        .max(1) as u32;
+    let scale = scale.clamp(1, whole);
+    let (sw, sh) = (sw * scale as i32, sh * scale as i32);
+    let x = if left { px } else { px + pw - sw };
+    let y = if top { py } else { py + ph - sh };
+    (x, y, scale)
+}
+
+// ----------------------------------------------------------------------------------------
+// The sheets on the window
+
+/// What the sheets show besides the world: the front end's state.
+pub struct Input {
+    /// The item on the cursor: its owner and slot.
+    pub held: Option<(usize, usize)>,
+    pub cursor: Option<(f32, f32)>,
+    /// The member whose giving reach decides which sheets are dimmed: the owner of the item
+    /// on the cursor, else the leader.
+    pub reach_of: usize,
+    /// The FORCE scales held: the member, and whether its last step changed anything.
+    pub force: Option<(usize, bool)>,
+    /// A ring arrow held: the member and the direction.
+    pub ring: Option<(usize, i32)>,
+}
+
+/// One open (or closing) sheet.
+struct Open {
+    member: usize,
+    /// Made on the first `update` (it needs the GPU).
+    overlay: Option<Overlay>,
+    zones: Vec<(Rect4, Target)>,
+    /// How far open, 0–1, and whether it is opening (else closing).
+    t: f32,
+    opening: bool,
+    dimmed: bool,
+}
+
+pub struct Sheets {
+    art: Option<Art>,
+    font: Option<Font>,
+    sprites: Sprites,
+    open: Vec<Open>,
+    dir: PathBuf,
+    format: ll_render::wgpu::TextureFormat,
+    /// Show the XP lines (wizard mode, for debugging): retail shows only the levels.
+    pub show_xp: bool,
+}
+
+impl Sheets {
+    pub fn new(dir: &Path, format: ll_render::wgpu::TextureFormat) -> Sheets {
+        Sheets {
+            art: Art::load(dir),
+            font: Font::load(dir),
+            sprites: Sprites::new(dir),
+            open: Vec::new(),
+            dir: dir.to_path_buf(),
+            format,
+            show_xp: false,
+        }
+    }
+
+    /// Does member `m`'s corner show its sheet (open or opening), in place of its panel?
+    pub fn is_open(&self, m: usize) -> bool {
+        self.open.iter().any(|o| o.member == m && o.opening)
+    }
+
+    /// A sheet's size in retail pixels (`size`).
+    pub fn size(&self) -> (i32, i32) {
+        size(self.font.as_ref())
+    }
+
+    /// Is any sheet open?
+    pub fn any_open(&self) -> bool {
+        self.open.iter().any(|o| o.opening)
+    }
+
+    /// Flip member `m`'s corner: to its sheet, or back to its panel; whether it now shows
+    /// the sheet.
+    pub fn toggle(&mut self, m: usize) -> bool {
+        let open = !self.is_open(m);
+        self.set(m, open, false);
+        open
+    }
+
+    /// Open or close member `m`'s sheet; `at_once`: no animation (a shot).
+    pub fn set(&mut self, m: usize, open: bool, at_once: bool) {
+        match self.open.iter_mut().find(|o| o.member == m) {
+            Some(o) => {
+                o.opening = open;
+                if at_once {
+                    o.t = if open { 1.0 } else { 0.0 };
+                }
+            }
+            None if open => {
+                self.open.push(Open {
+                    member: m,
+                    overlay: None,
+                    zones: Vec::new(),
+                    t: if at_once { 1.0 } else { 0.0 },
+                    opening: true,
+                    dimmed: false,
+                });
+            }
+            None => {}
+        }
+    }
+
+    /// Close every sheet; whether one was open.
+    pub fn close_all(&mut self) -> bool {
+        let any = self.any_open();
+        for o in &mut self.open {
+            o.opening = false;
+        }
+        any
+    }
+
+    /// Compose and place the open sheets for this frame, `dt` seconds after the last.
+    /// `panel_of(m)`: member `m`'s corner panel's window rect (None: no panel, the sheet
+    /// stands in the top-left corner); `max_scale`: the player panel scale.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update(
+        &mut self,
+        gpu: &Gpu,
+        world: &World,
+        input: &Input,
+        size: (u32, u32),
+        panel_of: &dyn Fn(usize) -> Option<Rect4>,
+        max_scale: u32,
+        dt: f32,
+    ) {
+        self.open.retain(|o| o.opening || o.t > 0.0);
+        self.open.retain(|o| o.member < world.party.len());
+        for k in 0..self.open.len() {
+            let (m, opening) = (self.open[k].member, self.open[k].opening);
+            let step = dt / OPEN_TIME;
+            let o = &mut self.open[k];
+            o.t = if opening {
+                (o.t + step).min(1.0)
+            } else {
+                (o.t - step).max(0.0)
+            };
+            let panel = panel_of(m).unwrap_or((MARGIN, MARGIN, 0, 0));
+            let dims = self::size(self.font.as_ref());
+            let (x, y, scale) = place(panel, size, max_scale, dims);
+            let ease = 1.0 - (1.0 - o.t) * (1.0 - o.t);
+            // it grows out of its corner: the outer edges stay, the inner ones move out
+            let grow = GROW_FROM + (1.0 - GROW_FROM) * ease;
+            let s = scale as f32 * grow;
+            let (fw, fh) = (dims.0 * scale as i32, dims.1 * scale as i32);
+            let (gw, gh) = (dims.0 as f32 * s, dims.1 as f32 * s);
+            let left = 2 * panel.0 + panel.2 < size.0 as i32;
+            let top = 2 * panel.1 + panel.3 < size.1 as i32;
+            let gx = if left { x } else { x + fw - gw.round() as i32 };
+            let gy = if top { y } else { y + fh - gh.round() as i32 };
+            if o.overlay.is_none() {
+                match Overlay::new(gpu, &self.dir, self.format) {
+                    Ok(ov) => o.overlay = Some(ov),
+                    Err(e) => {
+                        eprintln!("sheet: {e:#}");
+                        continue;
+                    }
+                }
+            }
+            let ov = o.overlay.as_mut().unwrap();
+            ov.anchor = Anchor::At(gx, gy);
+            ov.scale = Some(s);
+            let dimmed = m != input.reach_of && !world.can_give(input.reach_of, m);
+            o.dimmed = dimmed;
+            ov.opacity = ease * if dimmed { DIM_OPACITY } else { 1.0 };
+            let hovered = input.cursor.and_then(|c| {
+                let ov = self.open[k].overlay.as_ref()?;
+                let (sx, sy) = ov.point_at(c, size.0, size.1, 1.0)?;
+                zone_at(&self.open[k].zones, sx, sy)
+            });
+            let (mut c, zones) = self.compose(world, m, input, hovered, dimmed);
+            if dimmed {
+                grey(&mut c);
+            }
+            let o = &mut self.open[k];
+            o.zones = zones;
+            let Some(ov) = o.overlay.as_mut() else {
+                continue;
+            };
+            ov.set_canvas(gpu, Some(&c));
+            let ink = Ink::of(self.art.as_ref(), 0);
+            ov.backdrop = ov
+                .rect(size.0, size.1, 1.0)
+                .map(|r| player_panel::backdrop(r, scale, size, ink.clear));
+        }
+    }
+
+    /// Draw the sheets (under the corner panels and the cursor item).
+    pub fn draw(&self, gpu: &Gpu, view: &ll_render::wgpu::TextureView, w: u32, h: u32) {
+        for ov in self.open.iter().filter_map(|o| o.overlay.as_ref()) {
+            ov.draw(gpu, view, w, h, 1.0);
+        }
+    }
+
+    /// Is window pixel `p` on an open sheet (so a click there isn't a click on the world)?
+    pub fn covers(&self, p: (f32, f32), (w, h): (u32, u32)) -> bool {
+        self.open
+            .iter()
+            .any(|o| o.opening && o.overlay.as_ref().is_some_and(|v| v.contains(p, w, h, 1.0)))
+    }
+
+    /// The member whose open sheet window pixel `p` is on, whether it is dimmed, and what
+    /// is there.
+    pub fn hit(&self, p: (f32, f32), (w, h): (u32, u32)) -> Option<(usize, bool, Option<Target>)> {
+        let o = self
+            .open
+            .iter()
+            .find(|o| o.opening && o.overlay.as_ref().is_some_and(|v| v.contains(p, w, h, 1.0)))?;
+        let (x, y) = o.overlay.as_ref()?.point_at(p, w, h, 1.0)?;
+        Some((o.member, o.dimmed, zone_at(&o.zones, x, y)))
+    }
+
+    /// Member `m`'s sheet in retail pixels, and its zones.
+    fn compose(
+        &mut self,
+        world: &World,
+        m: usize,
+        input: &Input,
+        hovered: Option<Target>,
+        dimmed: bool,
+    ) -> (Canvas, Zones) {
+        let font = self.font.take();
+        let f = font.as_ref();
+        let art = self.art.take();
+        let a = art.as_ref();
+        let mut d = Draw {
+            c: {
+                let (w, h) = self::size(f);
+                Canvas::new(w as u32, h as u32)
+            },
+            u: unit(f),
+            zones: Vec::new(),
+            art: a,
+            font: f,
+            sprites: &mut self.sprites,
+            ink: Ink::of(a, art_member(world, m)),
+            show_xp: self.show_xp,
+        };
+        d.sheet(world, m, input, hovered, dimmed);
+        let Draw { c, zones, .. } = d;
+        self.art = art;
+        self.font = font;
+        (c, zones)
+    }
+}
+
+/// The art member (colour) of member `m`: the quick-start template its sheet was made from
+/// (`player_panel::Seat::for_party`'s rule).
+fn art_member(world: &World, m: usize) -> usize {
+    player_panel::Seat::for_party(world, m + 1)
+        .get(m)
+        .map_or(0, |s| s.art)
+}
+
+fn zone_at(zones: &[(Rect4, Target)], x: i32, y: i32) -> Option<Target> {
+    zones
+        .iter()
+        .find(|((zx, zy, zw, zh), _)| x >= *zx && y >= *zy && x < zx + zw && y < zy + zh)
+        .map(|&(_, t)| t)
+}
+
+/// A dimmed sheet: every colour greyed and darkened (the opacity drops too, `DIM_OPACITY`).
+fn grey(c: &mut Canvas) {
+    for y in 0..c.h {
+        for x in 0..c.w {
+            let [r, g, b, a] = c.pixel(x, y);
+            if a == 0 {
+                continue;
+            }
+            let l = (r as u32 * 3 + g as u32 * 6 + b as u32) / 10;
+            let v = (l * 3 / 5) as u8;
+            c.put(x, y, [v, v, v]);
+            c.set_alpha(x, y, a);
+        }
+    }
+}
+
+/// One sheet being drawn.
+struct Draw<'a> {
+    c: Canvas,
+    zones: Vec<(Rect4, Target)>,
+    art: Option<&'a Art>,
+    font: Option<&'a Font>,
+    sprites: &'a mut Sprites,
+    ink: Ink,
+    /// The layout's unit (`unit`): positions are in sixths of it.
+    u: i32,
+    show_xp: bool,
+}
+
+impl Draw<'_> {
+    /// A layout length in canvas pixels.
+    fn k(&self, v: i32) -> i32 {
+        v * self.u / 6
+    }
+
+    /// A layout point in canvas pixels.
+    fn p(&self, (x, y): (i32, i32)) -> (i32, i32) {
+        (self.k(x), self.k(y))
+    }
+
+    fn sheet(
+        &mut self,
+        world: &World,
+        m: usize,
+        input: &Input,
+        hovered: Option<Target>,
+        dimmed: bool,
+    ) {
+        // the translucent ground, as the player panel's outer fill
+        let clear = self.ink.clear;
+        let (cw, ch) = (self.c.w, self.c.h);
+        self.c.fill(0, 0, cw, ch, clear);
+        for y in 0..ch {
+            for x in 0..cw {
+                self.c.set_alpha(x, y, OUTER_ALPHA);
+            }
+        }
+        self.frames();
+        let mb = &world.party[m];
+        let here = mb.level == world.level.index;
+        let held = input.held.filter(|&(hm, _)| hm == m).map(|(_, s)| s);
+        // a drop target lights while an item is on the cursor, unless the sheet refuses it
+        let lit = |t: Target| input.held.is_some() && !dimmed && hovered == Some(t);
+        // the pack, the hand, the worn shield
+        for (k, &p) in PACK.iter().enumerate() {
+            let p = self.p(p);
+            self.slot(
+                world,
+                m,
+                k + 1,
+                p,
+                "slot_frame",
+                held,
+                lit(Target::Slot(k + 1)),
+                here,
+            );
+        }
+        let hand = self.p(HAND_AT);
+        self.slot(
+            world,
+            m,
+            HAND,
+            hand,
+            "slot_frame",
+            held,
+            lit(Target::Slot(HAND)),
+            here,
+        );
+        let shield_lit = lit(Target::Slot(ARMOUR_SLOT));
+        let shield = self.p(SHIELD_AT);
+        self.slot(
+            world,
+            m,
+            ARMOUR_SLOT,
+            shield,
+            "slot_frame_portrait",
+            held,
+            shield_lit,
+            here,
+        );
+        // the ring's arrows
+        for (k, (name, n)) in [("ring_forward", 1), ("ring_back", -1)]
+            .into_iter()
+            .enumerate()
+        {
+            let (x, y) = self.p(RING_AT[k]);
+            let on = input.ring == Some((m, n));
+            let img = if on {
+                format!("{name}_lit")
+            } else {
+                name.to_string()
+            };
+            if !self.piece(&img, x, y) {
+                let label = if n > 0 { "^" } else { "V" };
+                self.text(
+                    x + 5,
+                    y,
+                    label,
+                    if on { self.ink.label } else { self.ink.value },
+                );
+            }
+            let (w, h) = (self.k(16), self.k(6));
+            self.zones.push(((x, y, w, h), Target::Ring(n)));
+        }
+        // the FORCE scales: level, or filling or draining the hand item while held and acting
+        let force = match input.force {
+            Some((fm, true)) if fm == m => {
+                let into = world
+                    .slot_object(m, HAND)
+                    .and_then(|o| o.item_kind())
+                    .is_some_and(|k| matches!(k, ItemKind::Book | ItemKind::Scroll));
+                if into { "force_fill" } else { "force_drain" }
+            }
+            _ => "force",
+        };
+        let (fx, fy) = self.p(FORCE_AT);
+        let (fw, fh) = (self.k(32), self.k(16));
+        if !self.piece(force, fx, fy) {
+            self.button(
+                fx,
+                fy,
+                fw,
+                fh,
+                "FORCE",
+                input.force.is_some_and(|(fm, _)| fm == m),
+            );
+        }
+        self.zones.push(((fx, fy, fw, fh), Target::Force));
+        self.containers(world, m, held, &lit, here);
+        self.item_line(world, m, held, hovered, here);
+        self.stats(world, m);
+        self.totals(world, m);
+        // the eye and the mouth
+        let (sx, sy) = self.p(SLEEP_AT);
+        let eye = if mb.asleep { "sleep_asleep" } else { "sleep" };
+        let b = self.k(16);
+        if !self.piece(eye, sx, sy) {
+            self.button(sx, sy, b, b, "Z", mb.asleep);
+        }
+        self.zones.push(((sx, sy, b, b), Target::Sleep));
+        let (mx, my) = self.p(MOUTH_AT);
+        let eating = input
+            .held
+            .is_some_and(|(hm, s)| crate::cursor::edible(world, hm, s))
+            && hovered == Some(Target::Mouth);
+        let mouth = if eating { "mouth_eating" } else { "mouth" };
+        let mw = if self.piece(mouth, mx, my) {
+            b
+        } else {
+            self.button(mx, my, self.k(24), b, "EAT", eating);
+            self.k(24)
+        };
+        self.zones.push(((mx, my, mw, b), Target::Mouth));
+        // the name and state
+        let (nx, ny) = self.p(NAME_AT);
+        let name = mb.sheet.name.to_uppercase();
+        let member = self.ink.member;
+        self.text(nx, ny, &name, member);
+        let state = match mb.life {
+            Life::Dying(_) => "DYING",
+            Life::Dead => "DEAD",
+            Life::Reviving(_) => "REVIVING",
+            Life::Alive if !here => "AWAY",
+            Life::Alive if mb.asleep => "ASLEEP",
+            Life::Alive if mb.overloaded => "OVERLOADED",
+            Life::Alive if mb.attack.is_some() => "ATTACKING",
+            Life::Alive => "",
+        };
+        let high = self.ink.high;
+        self.text(nx, ny + self.k(ROW) + 1, state, high);
+        // the name strip stands for the member's panel: lit as a drop target (the panel's
+        // drop: eat or drink, else into the hand)
+        let (zx, zy, zw, zh) = MEMBER_ZONE;
+        let zone = (self.k(zx), self.k(zy), self.k(zw), self.k(zh));
+        if lit(Target::Member) {
+            let label = self.ink.label;
+            self.outline(zone.0, zone.1, zone.2, zone.3, label);
+        }
+        self.zones.push((zone, Target::Member));
+    }
+
+    /// The rope frames: around the sheet, between its columns and their panes (tiles cut
+    /// from the background's ropes; plain lines without art).
+    fn frames(&mut self) {
+        let (w, h) = (self.c.w, self.c.h);
+        let (col, left, right) = (self.k(COLUMN), self.k(LEFT_RULE), self.k(RIGHT_RULE));
+        let edges = [
+            (0, 0, w, true),
+            (0, h - 2, w, true),
+            (0, left, col, true),
+            (col, right, w - col, true),
+            (0, 0, h, false),
+            (w - 2, 0, h, false),
+            (col, 0, h, false),
+        ];
+        for (x, y, len, across) in edges {
+            self.rope(x, y, len, across);
+        }
+    }
+
+    /// A rope `len` long from (x, y), across or down, 2 pixels thick.
+    fn rope(&mut self, x: i32, y: i32, len: i32, across: bool) {
+        let tile = self.art.and_then(|a| {
+            let key = if across { "rope_h" } else { "rope_v" };
+            Some((a.image("background")?, *a.regions.get(key)?))
+        });
+        let Some((bg, [tx, ty, tw, th])) = tile else {
+            let rope = self.ink.rope;
+            if across {
+                self.c.fill(x, y, len, 2, rope);
+            } else {
+                self.c.fill(x, y, 2, len, rope);
+            }
+            return;
+        };
+        for k in 0..len {
+            let (ox, oy) = if across { (k % tw, 0) } else { (0, k % th) };
+            for j in 0..if across { th } else { tw } {
+                let (sx, sy) = if across {
+                    (tx + ox, ty + j)
+                } else {
+                    (tx + j, ty + oy)
+                };
+                let i = ((sy * bg.w as i32 + sx) * 4) as usize;
+                let px = &bg.rgba[i..i + 4];
+                if px[3] < 128 || px[..3] == [0, 0, 0] {
+                    continue;
+                }
+                let (dx, dy) = if across {
+                    (x + k, y + j)
+                } else {
+                    (x + j, y + k)
+                };
+                self.c.put(dx, dy, [px[0], px[1], px[2]]);
+            }
+        }
+    }
+
+    /// Piece `name` of the art at (x, y); false if the bake has none.
+    fn piece(&mut self, name: &str, x: i32, y: i32) -> bool {
+        match self.art.and_then(|a| a.image(name)) {
+            Some(img) => {
+                self.c.image(img, x, y);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Piece `name` in one colour (a lit frame).
+    fn tinted(&mut self, name: &str, x: i32, y: i32, ink: [u8; 3]) -> bool {
+        let Some(img) = self.art.and_then(|a| a.image(name)) else {
+            return false;
+        };
+        for yy in 0..img.h as i32 {
+            for xx in 0..img.w as i32 {
+                if img.rgba[((yy * img.w as i32 + xx) * 4 + 3) as usize] >= 128 {
+                    self.c.put(x + xx, y + yy, ink);
+                }
+            }
+        }
+        true
+    }
+
+    /// A plain box with a label (no art): its outline, lit or not.
+    fn button(&mut self, x: i32, y: i32, w: i32, h: i32, label: &str, on: bool) {
+        let ink = if on { self.ink.label } else { self.ink.rope };
+        self.outline(x, y, w, h, ink);
+        let tw = self.font.map_or(0, |f| f.width(label));
+        let th = self.font.map_or(0, |f| f.height());
+        self.text(x + (w - tw) / 2 + 1, y + (h - th) / 2 + 1, label, ink);
+    }
+
+    fn outline(&mut self, x: i32, y: i32, w: i32, h: i32, ink: [u8; 3]) {
+        self.c.fill(x, y, w, 1, ink);
+        self.c.fill(x, y + h - 1, w, 1, ink);
+        self.c.fill(x, y, 1, h, ink);
+        self.c.fill(x + w - 1, y, 1, h, ink);
+    }
+
+    fn text(&mut self, x: i32, y: i32, s: &str, ink: [u8; 3]) {
+        self.c.text(self.font, x, y, s, ink);
+    }
+
+    /// `s` ending at x (right-aligned).
+    fn text_right(&mut self, x: i32, y: i32, s: &str, ink: [u8; 3]) {
+        let w = self.font.map_or(0, |f| f.width(s));
+        self.text(x - w, y, s, ink);
+    }
+
+    /// Member `m`'s slot `s` at `p`: its frame (lit as a drop target), its item (faded while
+    /// on the cursor), and its zone.
+    #[allow(clippy::too_many_arguments)]
+    fn slot(
+        &mut self,
+        world: &World,
+        m: usize,
+        s: usize,
+        (x, y): (i32, i32),
+        frame: &str,
+        held: Option<usize>,
+        lit: bool,
+        here: bool,
+    ) {
+        let drawn = if lit {
+            let label = self.ink.label;
+            self.tinted(frame, x, y, label)
+        } else {
+            self.piece(frame, x, y)
+        };
+        if !drawn {
+            let ink = if lit { self.ink.label } else { self.ink.rope };
+            corners(&mut self.c, x - 1, y - 1, 18, 18, ink);
+        }
+        if let Some(i) = world.slot(m, s).filter(|_| here) {
+            self.item(world, m, i, (x, y), held == Some(s));
+        }
+        self.zones.push(((x, y, 16, 16), Target::Slot(s)));
+    }
+
+    /// Item `i`'s icon in the 16×16 box at (x, y); `faded`: it is on the cursor.
+    fn item(&mut self, world: &World, m: usize, i: usize, (x, y): (i32, i32), faded: bool) {
+        let before = faded.then(|| {
+            (0..16 * 16)
+                .map(|k| self.c.pixel(x + k % 16, y + k / 16))
+                .collect::<Vec<_>>()
+        });
+        crate::hud::draw_item(
+            self.sprites,
+            &mut self.c,
+            world,
+            i,
+            (x - 1, y - 1, 18, 18),
+            Some(m),
+        );
+        if let Some(before) = before {
+            for (k, b) in before.into_iter().enumerate() {
+                let (px, py) = (x + k as i32 % 16, y + k as i32 / 16);
+                if self.c.pixel(px, py) != b {
+                    self.c.set_alpha(px, py, 96);
+                }
+            }
+        }
+    }
+
+    /// The six boxes of a chest or book in the hand (only those open, interaction.md); a
+    /// book's current page's frame in the high colour (a drop target's lit frame over it).
+    fn containers(
+        &mut self,
+        world: &World,
+        m: usize,
+        held: Option<usize>,
+        lit: &dyn Fn(Target) -> bool,
+        here: bool,
+    ) {
+        let hand = world.slot_object(m, HAND).filter(|_| here);
+        let kind = hand.and_then(|o| o.item_kind());
+        if !matches!(kind, Some(ItemKind::Chest | ItemKind::Book)) {
+            return;
+        }
+        let _ = held;
+        let page = hand
+            .filter(|_| kind == Some(ItemKind::Book))
+            .map(|o| o.page as usize);
+        let inside = world
+            .slot(m, HAND)
+            .map(|i| world.contents(i).to_vec())
+            .unwrap_or_default();
+        let n = world
+            .rules
+            .rules()
+            .items
+            .container_slots
+            .min(CONTAINER.len());
+        for (k, &at) in CONTAINER.iter().enumerate().take(n) {
+            let (x, y) = self.p(at);
+            let on = lit(Target::Content(k)) || page == Some(k);
+            let drawn = if on {
+                let ink = if page == Some(k) && !lit(Target::Content(k)) {
+                    self.ink.high
+                } else {
+                    self.ink.label
+                };
+                self.tinted("slot_frame", x, y, ink)
+            } else {
+                self.piece("slot_frame", x, y)
+            };
+            if !drawn {
+                let ink = if on { self.ink.label } else { self.ink.rope };
+                corners(&mut self.c, x - 1, y - 1, 18, 18, ink);
+            }
+            if let Some(&i) = inside.get(k) {
+                self.item(world, m, i, (x, y), false);
+            }
+            self.zones.push(((x, y, 16, 16), Target::Content(k)));
+        }
+    }
+
+    /// The item line: the item under the pointer, else the one on the cursor (this member's),
+    /// else the hand's: its name, its numbers, its weight.
+    fn item_line(
+        &mut self,
+        world: &World,
+        m: usize,
+        held: Option<usize>,
+        hovered: Option<Target>,
+        here: bool,
+    ) {
+        if !here {
+            return;
+        }
+        let shown = match hovered {
+            Some(Target::Slot(s)) => world.slot(m, s),
+            Some(Target::Content(k)) => world
+                .slot(m, HAND)
+                .and_then(|i| world.contents(i).get(k).copied()),
+            _ => held.or(Some(HAND)).and_then(|s| world.slot(m, s)),
+        };
+        let Some(i) = shown else { return };
+        let (name, detail) = describe_parts(world, m, i);
+        let (x, y) = self.p(ITEM_AT);
+        let row = self.k(ROW);
+        let (item, label, value) = (self.ink.item, self.ink.label, self.ink.value);
+        self.text(x, y, &name, item);
+        self.text(x, y + row, &detail, value);
+        let kg = world.item_weight(i) as f32 / world.rules.rules().party.weight_units_per_kg as f32;
+        self.text(x, y + 2 * row, &format!("WEIGHT: {kg:.2} KG."), label);
+    }
+
+    /// The stats strip: labels left, values right; a current value at its maximum in the
+    /// value colour, below it in the low colour, above it in the high one (retail's 14, 6,
+    /// 11). The XP lines only in wizard mode (retail shows the levels alone). Then food,
+    /// water, FORCE and health as bars a full row high, touching, out to the sheet's right
+    /// edge, each number centred on its bar (food and water low below 30, as retail; health
+    /// as a red bar, ours: retail shows it as a number among the stats).
+    fn stats(&mut self, world: &World, m: usize) {
+        let mb = &world.party[m];
+        let sh = &mb.sheet;
+        let r = world.rules.rules();
+        let xp = &r.experience;
+        let (label, value) = (self.ink.label, self.ink.value);
+        let vs = |v: i32, max: i32, ink: &Ink| {
+            if v == max {
+                ink.value
+            } else if v < max {
+                ink.low
+            } else {
+                ink.high
+            }
+        };
+        let mut rows = vec![("COMBAT LVL:", format!("{:02}", sh.combat_level), value)];
+        if self.show_xp {
+            rows.push((
+                "COMBAT XP:",
+                format!("{}/{}", sh.combat_xp, xp.combat_to_next(sh.combat_level)),
+                value,
+            ));
+        }
+        rows.push(("MAGIK LVL:", format!("{:02}", sh.magic_level), value));
+        if self.show_xp {
+            rows.push((
+                "MAGIK XP:",
+                format!("{}/{}", sh.magic_xp, xp.magic_to_next(sh.magic_level)),
+                value,
+            ));
+        }
+        rows.push((
+            "STRENGTH:",
+            format!("{}/{}", sh.strength, sh.max_strength),
+            vs(sh.strength, sh.max_strength, &self.ink),
+        ));
+        rows.push(("ARMOUR:", format!("{:02}", world.armour(m)), value));
+        let (x, y) = self.p(STATS_AT);
+        let (row, right) = (self.k(ROW), self.c.w - 4);
+        for (k, (l, v, ink)) in rows.iter().enumerate() {
+            let yy = y + k as i32 * row;
+            self.text(x, yy, l, label);
+            self.text_right(right, yy, v, *ink);
+        }
+        let p = &r.party;
+        let bars = [
+            (
+                "FOOD",
+                sh.food,
+                p.max_food,
+                self.ink.food,
+                true,
+                sh.food.to_string(),
+            ),
+            (
+                "WATER",
+                sh.water,
+                p.max_water,
+                self.ink.water,
+                true,
+                sh.water.to_string(),
+            ),
+            (
+                "FORCE",
+                sh.force,
+                p.max_force,
+                self.ink.force,
+                false,
+                sh.force.to_string(),
+            ),
+            (
+                "HEALTH",
+                sh.hp,
+                sh.max_hp,
+                HEALTH_BAR,
+                false,
+                format!("{}/{}", sh.hp, sh.max_hp),
+            ),
+        ];
+        // the bars sit at the bottom of the strip, below the stats, inside the rope frame
+        // (the same 4-pixel inset as the values); they start after the longest label
+        let inset = 4;
+        let top = (y + rows.len() as i32 * row).max(self.c.h - inset - 4 * row + 1);
+        let gap = self.font.map_or(0, |f| f.width(" "));
+        let bx = (x + self.font.map_or(0, |f| f.width("HEALTH")) + gap).max(self.k(BAR_X));
+        let bw = self.c.w - inset - bx;
+        for (k, (l, v, max, ink, low, n)) in bars.into_iter().enumerate() {
+            let yy = top + k as i32 * row;
+            self.text(x, yy, l, label);
+            let ink = if low && v < 30 { self.ink.bar_low } else { ink };
+            let len = (bw * v.clamp(0, max) / max.max(1)).max(i32::from(v > 0));
+            // a full row high: the glyphs' 5 rows plus the gap, so the bars touch
+            self.c.fill(bx, yy - 1, len, row, ink);
+            // the number centred on the bar, with a dark drop shadow so it reads on any bar
+            // colour and on the empty part
+            let w = self.font.map_or(0, |f| f.width(&n));
+            let nx = bx + (bw - w) / 2;
+            self.text(nx + 1, yy + 1, &n, SHADOW);
+            self.text(nx, yy, &n, value);
+        }
+    }
+
+    /// The total weight (high colour when overloaded) and the limit.
+    fn totals(&mut self, world: &World, m: usize) {
+        let p = &world.rules.rules().party;
+        let mb = &world.party[m];
+        let kg = |u: i32| u as f32 / p.weight_units_per_kg as f32;
+        let total = kg(world.carried_weight(m));
+        let cap = kg(p.capacity(mb.sheet.strength));
+        let (x, y) = self.p(TOTAL_AT);
+        let ink = if mb.overloaded {
+            self.ink.high
+        } else {
+            self.ink.value
+        };
+        let label = self.ink.label;
+        self.text(x, y, &format!("WEIGHT:{total:06.2} KG."), ink);
+        self.text(x, y + self.k(ROW), &format!("LIMIT: {cap:06.2} KG."), label);
+    }
+}
+
+/// Retail's slot frame drawn plainly: the four corners of the box (x, y, w, h).
+fn corners(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, ink: [u8; 3]) {
+    for (cx, cy, dx, dy) in [
+        (x, y, 1, 1),
+        (x + w - 1, y, -1, 1),
+        (x, y + h - 1, 1, -1),
+        (x + w - 1, y + h - 1, -1, -1),
+    ] {
+        for k in 0..3 {
+            c.put(cx + dx * k, cy, ink);
+            c.put(cx, cy + dy * k, ink);
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------------------
+// The item line
+
+/// A scroll's spell and power for member `m`: the spell's name if `m` has the magic level
+/// for it, else "SCROLL" (as retail names it, `$1902`), then its power, or SPENT.
+fn describe_scroll(world: &World, m: usize, i: usize) -> (String, String) {
+    let Some(o) = world.level.objects.get(i) else {
+        return (String::new(), String::new());
+    };
+    let magic = &world.rules.rules().magic;
+    let level = world.party.get(m).map_or(0, |mb| mb.sheet.magic_level);
+    let name = o
+        .spell()
+        .and_then(|s| magic.spells.get(s))
+        .filter(|sp| sp.min_level <= level)
+        .map_or("SCROLL", |sp| sp.name.as_str());
+    let power = if o.spent() {
+        "SPENT".to_string()
+    } else {
+        format!("{}/{}", o.charges, o.max_charges)
+    };
+    (name.to_string(), power)
+}
+
+/// What an item (member `m`'s, shown on its sheet) is: its name and what its numbers mean
+/// for its kind. A scroll: its spell and power; a book: its current page (of its six) and
+/// that page's scroll.
+pub fn describe_parts(world: &World, m: usize, i: usize) -> (String, String) {
+    let Some(o) = world.level.objects.get(i) else {
+        return (String::new(), String::new());
+    };
+    match o.item_kind() {
+        Some(ItemKind::Scroll) => return describe_scroll(world, m, i),
+        Some(ItemKind::Book) => {
+            let page = match world.book_page(i) {
+                Some(s) => {
+                    let (n, p) = describe_scroll(world, m, s);
+                    format!("{n} {p}")
+                }
+                None => "EMPTY".to_string(),
+            };
+            return (format!("BOOK P{}", o.page + 1), page);
+        }
+        _ => {}
+    }
+    let name = o.type_name.to_uppercase();
+    let it = o.beh.item;
+    let detail = match it.map(|it| it.kind) {
+        Some(ItemKind::Torch) => format!("FUEL {}{}", o.charges, if o.lit { " LIT" } else { "" }),
+        Some(ItemKind::Food) => format!("FOOD +{}", o.charges),
+        Some(ItemKind::Flask) => {
+            let pot = &world.rules.rules().potions.frames;
+            let what = pot.get(o.frame as usize).map_or("?", String::as_str);
+            format!("{} {}", what.to_uppercase(), o.charges)
+        }
+        Some(ItemKind::Key) => format!("CODE {}", o.code),
+        Some(ItemKind::Coin) => ["GOLD", "SILVER", "COPPER"]
+            .get(o.frame as usize)
+            .map_or(String::new(), |s| s.to_string()),
+        Some(ItemKind::Shield) => format!(
+            "ARMOUR {}",
+            world.rules.rules().armour.shields.at(o.frame as i32)
+        ),
+        Some(ItemKind::Bow) => format!("CHARGES {}", o.charges),
+        Some(ItemKind::Chest | ItemKind::Book) => format!("HOLDS {}", o.contents.len()),
+        _ if it.and_then(|it| it.melee).is_some() => format!("CONDITION {}", o.charges),
+        _ => String::new(),
+    };
+    (name, detail)
+}
+
+/// The item line in one: name and numbers.
+#[cfg(test)]
+pub fn describe_item(world: &World, m: usize, i: usize) -> String {
+    let (name, detail) = describe_parts(world, m, i);
+    if detail.is_empty() {
+        name
+    } else {
+        format!("{name} {detail}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common;
+    use crate::settings::{Id, Scales, Settings};
+
+    /// The item line names a scroll by its spell (or SCROLL, beyond the member's magic
+    /// level, as retail), with its power or SPENT; a book by its current page.
+    #[test]
+    fn scrolls_and_books_described() {
+        let Some(mut w) = common::kitted_wizard_in("....\n....", 0.5, 0.5) else {
+            return;
+        };
+        let book = w.slot(0, 13).unwrap();
+        assert_eq!(describe_item(&w, 0, book), "BOOK P1 FIREBALL 50/50");
+        w.level.objects[book].page = 4;
+        assert_eq!(describe_item(&w, 0, book), "BOOK P5 FREEZE 50/50");
+        let freeze = w.contents(book)[4];
+        w.level.objects[freeze].charges = 1;
+        assert_eq!(describe_item(&w, 0, freeze), "FREEZE SPENT");
+        w.party[0].sheet.magic_level = 1;
+        assert_eq!(describe_item(&w, 0, freeze), "SCROLL SPENT");
+        let last = w.slot(0, 15).unwrap();
+        w.level.objects[last].page = 5;
+        assert_eq!(describe_item(&w, 0, last), "BOOK P6 EMPTY");
+    }
+
+    type R = (i32, i32, i32, i32);
+
+    fn overlap(a: R, b: R) -> bool {
+        a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3
+    }
+
+    fn inside(a: R, b: R) -> bool {
+        a.0 >= b.0 && a.1 >= b.1 && a.0 + a.2 <= b.0 + b.2 && a.1 + a.3 <= b.1 + b.3
+    }
+
+    /// The user's rule (2026-12-09): the player panel and the sheets share one scale; Auto
+    /// is the largest whole scale at which a sheet fits its quarter of the window (with the
+    /// margins), never above the player panel steps' choice.
+    #[test]
+    fn one_scale_for_panels_and_sheets() {
+        let Some(dir) = common::bake("shadowlands") else {
+            return;
+        };
+        let Some(art) = player_panel::Art::load(&dir) else {
+            return;
+        };
+        let sheets = Sheets::new(&dir, ll_render::COLOR_FORMAT);
+        assert_eq!(sheets.size(), (W, H), "retail's small font");
+        let auto = |size| {
+            let fit = fit(size, sheets.size(), true);
+            Scales::of(&Settings::default(), size, art.span(), fit).panel
+        };
+        for (size, want) in [
+            ((1280, 720), 2),
+            ((1280, 800), 2),
+            ((1366, 768), 2),
+            ((1920, 1080), 3),
+            ((2560, 1440), 5),
+            ((3840, 2160), 7),
+        ] {
+            assert_eq!(auto(size), want, "{size:?}");
+        }
+        // a chosen scale holds for both (the sheets may then overlap)
+        let mut s = Settings::default();
+        s.set(Id::PanelScale, 4);
+        let size = (1280, 720);
+        let sc = Scales::of(&s, size, art.span(), fit(size, (W, H), true));
+        assert_eq!((sc.panel, sc.auto_panel), (4, 2));
+        let p = art.slot_rect(0, size, sc.panel).unwrap();
+        assert_eq!(place(p, size, sc.panel, (W, H)).2, 4);
+        // but never past the whole window
+        assert_eq!(place(p, size, 8, (W, H)).2, 5);
+    }
+
+    /// Without panel art (Shadoworlds: one sheet, the 8×8 font's wider layout) the sheet
+    /// stands in the top-left corner and may reach down the window's left half.
+    #[test]
+    fn plain_sheet_alone() {
+        let dims = (W * 8 / 6, H * 8 / 6);
+        assert_eq!(fit((1280, 800), dims, false), 2);
+        assert_eq!(fit((1920, 1080), dims, false), 3);
+        assert_eq!(fit((1920, 1080), dims, true), 2);
+        assert_eq!(place((8, 8, 0, 0), (1280, 720), 2, dims), (8, 8, 2));
+    }
+
+    /// A corner flips to its member's sheet and back, each member on its own.
+    #[test]
+    fn flip_per_member() {
+        let mut s = Sheets::new(Path::new("/nonexistent"), ll_render::COLOR_FORMAT);
+        assert!(!s.any_open());
+        assert!(s.toggle(0));
+        assert!(s.toggle(2));
+        assert!(s.is_open(0) && s.is_open(2));
+        assert!(!s.is_open(1) && !s.is_open(3));
+        assert!(!s.toggle(0), "flips back");
+        assert!(!s.is_open(0) && s.is_open(2));
+        assert!(s.toggle(0), "and again");
+        assert!(s.close_all());
+        assert!(!s.any_open() && !s.is_open(2));
+        assert!(!s.close_all(), "nothing left to close");
+    }
+
+    /// The plan (design.md, Front ends): four open sheets, one in each corner in place of
+    /// its panel, at the Auto scale (the panels' too), each inside its quarter of the
+    /// window, none overlapping another sheet or another corner's panel, the window's centre
+    /// left free; the sheet's outer edges are its panel's.
+    #[test]
+    fn four_sheets_fit() {
+        let Some(dir) = common::bake("shadowlands") else {
+            return;
+        };
+        let Some(art) = player_panel::Art::load(&dir) else {
+            return;
+        };
+        for size in [
+            (1280, 720),
+            (1280, 800),
+            (1920, 1080),
+            (2560, 1440),
+            (3840, 2160),
+        ] {
+            let fit = fit(size, (W, H), true);
+            let scale = Scales::of(&Settings::default(), size, art.span(), fit).panel;
+            let (ww, wh) = (size.0 as i32, size.1 as i32);
+            let panels: Vec<R> = (0..4)
+                .map(|k| art.slot_rect(k, size, scale).unwrap())
+                .collect();
+            let sheets: Vec<R> = panels
+                .iter()
+                .map(|&p| {
+                    let (x, y, s) = place(p, size, scale, (W, H));
+                    assert_eq!(s, scale, "{size:?}: one scale");
+                    (x, y, W * s as i32, H * s as i32)
+                })
+                .collect();
+            let quarters: [R; 4] = [
+                (0, 0, ww / 2, wh / 2),
+                (ww / 2, 0, ww / 2, wh / 2),
+                (0, wh / 2, ww / 2, wh / 2),
+                (ww / 2, wh / 2, ww / 2, wh / 2),
+            ];
+            for k in 0..4 {
+                assert!(
+                    inside(sheets[k], quarters[k]),
+                    "{size:?} sheet {k} {:?}",
+                    sheets[k]
+                );
+                assert!(inside(panels[k], quarters[k]), "{size:?} panel {k}");
+                assert!(
+                    inside(panels[k], sheets[k]),
+                    "{size:?} panel {k} under its sheet"
+                );
+                for j in 0..4 {
+                    if j != k {
+                        assert!(!overlap(sheets[k], sheets[j]), "{size:?} sheets {k} {j}");
+                        assert!(
+                            !overlap(sheets[k], panels[j]),
+                            "{size:?} sheet {k} panel {j}"
+                        );
+                    }
+                }
+                // the window's centre stays free
+                let c = (ww / 2 - 4, wh / 2 - 4, 8, 8);
+                assert!(!overlap(sheets[k], c), "{size:?} sheet {k} on the centre");
+            }
+            // the outer edges are the panels': the window's corners at the margin
+            assert_eq!((sheets[0].0, sheets[0].1), (MARGIN, MARGIN));
+            assert_eq!(sheets[3].0 + sheets[3].2, ww - MARGIN);
+            assert_eq!(sheets[3].1 + sheets[3].3, wh - MARGIN);
+        }
+    }
+}

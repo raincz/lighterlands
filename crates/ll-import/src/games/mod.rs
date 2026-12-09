@@ -106,6 +106,25 @@ pub struct Pieces {
     /// The colours of the box a sign's message is shown in (docs/ui.md, Messages), if the
     /// game's is traced. The bake writes them per level palette into `ui/message.json`.
     pub message: Option<MessageColours>,
+    /// The inventory screen's art (docs/ui.md, Inventory screen), if the source has it. The
+    /// bake writes it in the inventory palette (`ui/inventory.json`, `ui/inventory/`); without
+    /// it there is no `ui/inventory.json` and the game keeps its own look.
+    pub inventory: Option<InventoryPieces>,
+}
+
+/// The inventory screen's art as palette indices of the inventory palette, and the game's
+/// description of the retail screen. The bake colours and writes it (`ui/inventory/`,
+/// `ui/inventory.json`, docs/importer.md).
+pub struct InventoryPieces {
+    /// The full screen the pieces are drawn on: `w`×`h` palette indices, drawn opaque.
+    pub background: (usize, usize, Vec<u8>),
+    /// Small pieces: name, width, pixels (`None`: transparent).
+    pub sprites: Vec<(&'static str, usize, Vec<Option<u8>>)>,
+    /// Named palette indices the description refers to.
+    pub colours: Vec<(&'static str, Vec<u8>)>,
+    /// The game's description (pieces' meaning, positions on the retail screen, zones, text
+    /// and colours); the bake adds file names and RGB colours.
+    pub layout: serde_json::Value,
 }
 
 /// A message box's colours as palette indices of the level's palette (Shadowlands

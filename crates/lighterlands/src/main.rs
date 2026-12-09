@@ -3,8 +3,8 @@
 //! running world. Development controls live in the editor, `ll-editor`.
 //!
 //!   Q / E   rotate        wheel / Z / X   zoom        R   reset the view
-//!   click   read a sign   Esc             close (message, cursor item, inventory, panel
-//!                                         cursor, tool), one per press; with
+//!   click   read a sign   Esc             close (message, cursor item, the open sheets,
+//!                                         panel cursor, tool), one per press; with
 //!                                         nothing left, asks whether to quit
 //!   P       pause: the game menu (P again resumes)
 //!   Alt+Enter  fullscreen / window, anywhere (the menu's window mode, saved)
@@ -27,9 +27,10 @@
 //!       DARKNESS), a monster any other spell, and a book page that can't be cast turns
 //!     Shift+click     throw the item on the cursor, else the hand item, toward that point
 //!     Ctrl+click      shoot the bow in the hand at that point
-//!     the player panel (bottom left; Tab switches to the corners layout, as the menu's
-//!     portrait layout does): retail's figure
-//!     (ui.md); its body parts are buttons, for the wizard as for the leader:
+//!     the player panels (one per member, in the window's corners; the wizard's top left):
+//!     retail's figure (ui.md); a left click makes that member the leader (the one the
+//!     cursor modes, world clicks and keys act for); its body parts are buttons, for the
+//!     leader:
 //!       arrows      rotate the ring of slots (held: again every 0.6 s)
 //!       right leg   walk cursor: a click walks there
 //!       left leg    walk-in-formation cursor (one member: as walk)
@@ -47,21 +48,30 @@
 //!       head        examine cursor: read, drink at a fountain, eat or drink food on the
 //!                   floor (then no cursor); in the attack/use cursor with food or a flask
 //!                   in hand: eat or drink it now
-//!       with no part lit the normal cursor (above) acts; right click: the inventory
-//!     the character panel (top, right of the player panel): name, HP (the wizard's may go
-//!     below 0), FORCE, food and water, the hand and the worn shield; click it (or press I)
-//!     to open or close the inventory: the ring of slots 0-15 (0 is the hand), the worn
-//!     shield, the boxes of a chest or book in the hand, the sheet, and EAT / LIGHT / SLEEP
-//!     buttons
-//!     an item on the cursor: click a slot (panel or inventory) to pick its item up, another
-//!       slot to swap them, the same slot to put it back; then
-//!       click the character    eat or drink it
+//!       with no part lit the normal cursor (above) acts
+//!     right click on a member's panel: its corner flips to that member's inventory sheet
+//!     (in the panel's place, from the corner toward the window's centre; all four can be
+//!     open; the panel and its buttons are gone until the corner flips back); right click
+//!     on the sheet: back to the panel; I: the leader's corner
+//!     a sheet (sheets.rs): the pack's 15 slots, the hand, the worn shield, the ring's
+//!     arrows (held: again every 0.6 s), the FORCE scales (held: FORCE into the hand item,
+//!     or the item into FORCE), the eye (sleep / wake), the mouth, the boxes of a chest or
+//!     book in the hand, what the item under the pointer is, the weights and the stats;
+//!     the name strip stands for the panel: a click makes the member the leader;
+//!     a sheet out of giving reach of the member whose item is on the cursor (else of the
+//!     leader) is dimmed and takes no item
+//!     an item on the cursor: click (or press and drag from) a slot to pick its item up,
+//!       click another slot (or let go over it) to put it there, swapping, the same slot
+//!       to put it back; another member's slot gives it (in reach); then
+//!       the mouth, or a member's panel or sheet's name strip   eat or drink it (a
+//!                                        panel or name strip: anything else goes into
+//!                                        its hand)
 //!       click a container box  put it into the chest or book in the hand (a box with no
 //!                              item on the cursor takes its item out to a free slot)
-//!       click a lock, slot, fountain or altar   put it in the hand and use it there
-//!       click the floor        put it in the hand, walk there and put it down
-//!     I inventory   F eat or drink the hand item   T light or put out the hand torch
-//!     [ / ] rotate the ring of slots
+//!       click a lock, slot, fountain or altar   its owner puts it in the hand and uses it
+//!       click the floor        its owner puts it in the hand, walks there and puts it down
+//!     F eat or drink the leader's hand item   T light or put out its hand torch
+//!     [ / ] rotate its ring of slots
 //!     the WIZARD panel (top right): the wizard's step size in percent of a cell per tick
 //!     (retail 12.5; click < or >, or press , and ., in steps of 6.25 = 16 units, the
 //!     monsters' lattice, up to 50), its magic level (< or >; a game with magic), the
@@ -81,7 +91,8 @@
 //!
 //! usage: lighterlands [--game shadowlands|shadoworlds] [--data <BAKE_DIR>] [--level N]
 //!                     [--wizard [--at X,Y] [--tool N] [--inventory] [--press B]
-//!                     [--layout L] [--magic N] [--cast SPELL:X,Y] [--shoot X,Y]]
+//!                     [--magic N] [--cast SPELL:X,Y] [--shoot X,Y] [--companions]
+//!                     [--open M]... [--place M:X,Y]... [--chest] [--hold M:S]]
 //!                     [--size WxH]
 //!                     [--set KEY=VALUE]... [--menu PAGE]
 //!                     [--shot out.png [--ticks N]]
@@ -90,9 +101,14 @@
 //!   --level N: start on level N (a developer switch until there is a party and saving)
 //!   --wizard: play the wizard; --at X,Y puts it there (in cells; default: the free spot
 //!             nearest the level's centre); --tool N starts with tool N selected;
-//!             --inventory starts with the inventory open; --press B presses player panel
-//!             button B (0-6, retail's order) at start (repeatable, in order); --layout L
-//!             starts in panel layout L (0 bottom row, 1 corners); --magic N sets the
+//!             --inventory starts with the leader's sheet open; --press B presses player
+//!             panel button B (0-6, retail's order) at start (repeatable, in order);
+//!             --companions: the other quick-start members (MAGICIAN, ORC, PRIEST) join as
+//!             idle members beside the wizard (a dev aid for the sheets and giving);
+//!             --open M opens member M's sheet (repeatable); --place M:X,Y puts member M
+//!             at X,Y (cells); --chest puts a new chest into the wizard's hand holding its
+//!             spare torch and ration; --hold M:S puts member M's slot S on the cursor
+//!             (shots: the sheets dim by its owner's reach); --magic N sets the
 //!             wizard's magic level (default the rules', 4: every spell); --cast SPELL:X,Y
 //!             takes the scroll or book page of SPELL into the hand and casts it at X,Y
 //!             (cells) at start, as a click of the cast cursor (e.g. --cast FIREBALL:22.5,54.5);
@@ -111,6 +127,7 @@ mod hud;
 mod menu;
 mod player_panel;
 mod settings;
+mod sheets;
 
 /// The simulation tests' helpers (a wizard on a synthetic level, items to give), for the
 /// front end's own tests.
@@ -131,8 +148,9 @@ use ll_sim::magic::{CastClick, CastTarget};
 use ll_sim::panel::{Button, Mode};
 use ll_sim::{CELL, Game, TICK_HZ, World};
 use menu::{Menu, MenuLayer, Outcome, Page};
-use player_panel::{Control, Panels, PartyLayout, Seat};
+use player_panel::{Control, Panels, Seat};
 use settings::{Id, Scales, Settings};
+use sheets::{Sheets, Target};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -145,12 +163,20 @@ struct Args {
     at: Option<(f32, f32)>,
     /// The wizard tool selected at start (index into `TOOLS`).
     tool: Option<usize>,
-    /// Start with the inventory open.
+    /// Start with the leader's sheet open.
     inventory: bool,
     /// Player panel buttons pressed at start, in order (retail's numbers, 0–6).
     press: Vec<usize>,
-    /// The player panels' layout at start (else the settings').
-    layout: Option<usize>,
+    /// The other quick-start members join (`World::spawn_companions`).
+    companions: bool,
+    /// Members whose sheets are open at start.
+    open: Vec<usize>,
+    /// Members put somewhere at start: member, x, y (cells).
+    place: Vec<(usize, f32, f32)>,
+    /// A new chest into the wizard's hand, holding its spare torch and ration.
+    chest: bool,
+    /// The item on the cursor at start: member, slot.
+    hold: Option<(usize, usize)>,
     /// The wizard's magic level (else the rules' `wizard.magic_level`).
     magic: Option<i32>,
     /// A cast ordered at start: the spell (by name) and the point in cells.
@@ -206,7 +232,22 @@ fn parse_args() -> Result<Args> {
                 anyhow::ensure!(n < Button::ALL.len(), "--press 0-{}", Button::ALL.len() - 1);
                 a.press.push(n);
             }
-            "--layout" => a.layout = Some(v()?.parse()?),
+            "--companions" => a.companions = true,
+            "--open" => a.open.push(v()?.parse()?),
+            "--place" => {
+                let s = v()?;
+                let (m, at) = s.split_once(':').context("--place M:X,Y")?;
+                let (x, y) = at.split_once(',').context("--place M:X,Y")?;
+                a.place.push((m.parse()?, x.parse()?, y.parse()?));
+            }
+            "--chest" => a.chest = true,
+            "--hold" => {
+                let s = v()?;
+                let (m, k) = s.split_once(':').context("--hold M:S")?;
+                let k: usize = k.parse()?;
+                anyhow::ensure!(k < SLOTS, "--hold M:S, S 0-{}", SLOTS - 1);
+                a.hold = Some((m.parse()?, k));
+            }
             "--magic" => a.magic = Some(v()?.parse()?),
             "--cast" => {
                 let s = v()?;
@@ -246,8 +287,14 @@ fn parse_args() -> Result<Args> {
         }
     }
     anyhow::ensure!(
-        a.wizard || (a.magic.is_none() && a.cast.is_none() && a.shoot.is_none()),
-        "--magic, --cast and --shoot need --wizard"
+        a.wizard
+            || (a.magic.is_none()
+                && a.cast.is_none()
+                && a.shoot.is_none()
+                && !a.companions
+                && !a.chest
+                && a.place.is_empty()),
+        "--magic, --cast, --shoot, --companions, --chest and --place need --wizard"
     );
     a.data = match data {
         Some(d) => d,
@@ -269,16 +316,13 @@ fn initial_camera(world: &World) -> Camera {
     cam
 }
 
-/// The settings for this run: `file`'s, with the flags' over them (`--set`, `--layout`,
-/// `--size`: windowed).
+/// The settings for this run: `file`'s, with the flags' over them (`--set`, `--size`:
+/// windowed).
 fn session_settings(args: &Args, file: &Settings) -> Settings {
     let mut s = *file;
     for (k, v) in &args.set {
         // checked when parsed
         let _ = s.set_by_key(k, v);
-    }
-    if let Some(l) = args.layout {
-        s.set(Id::Layout, l);
     }
     // a size asks for a window: it wins over a fullscreen in the file, for this run
     if args.size.is_some() {
@@ -309,6 +353,17 @@ fn main() -> Result<()> {
         if let Some(l) = args.magic {
             world.party[ME].sheet.magic_level = l;
         }
+        if args.companions {
+            world.spawn_companions();
+        }
+        for &(m, x, y) in &args.place {
+            anyhow::ensure!(m < world.party.len(), "--place: no member {m}");
+            let (x, y) = ((x * CELL as f32) as i32, (y * CELL as f32) as i32);
+            world.move_member_to(m, level, x, y);
+        }
+        if args.chest {
+            chest_at_start(&mut world)?;
+        }
         if let Some((spell, x, y)) = &args.cast {
             cast_at_start(&mut world, spell, (*x, *y))?;
         }
@@ -316,6 +371,13 @@ fn main() -> Result<()> {
             shoot_at_start(&mut world, at)?;
         }
     }
+    let held = args.hold.filter(|&(m, k)| world.slot(m, k).is_some());
+    // the sheets open at start: --inventory the leader's, --open M
+    let mut open: Vec<usize> = args.open.clone();
+    if args.inventory {
+        open.push(world.leader);
+    }
+    open.retain(|&m| m < world.party.len());
     // the settings: the file's, then the flags for this run; a shot reads no file, so its
     // picture doesn't depend on the user's settings
     let path = if args.shot.is_some() {
@@ -354,29 +416,45 @@ fn main() -> Result<()> {
             r.render(&gpu, &world, &cam, view, w, h, 0.0)?;
             let mut panels = None;
             if !world.party.is_empty() {
-                panels = Panels::new(&gpu, &args.data, fmt, &SEATS, PartyLayout(0))?;
+                let seats = Seat::for_party(&world, 4);
+                panels = Panels::new(&gpu, &args.data, fmt, &seats)?;
             }
             let span = panels.as_ref().map_or((0, 0), |p| p.art.span());
-            let sc = Scales::of(&session, size, span);
+            let mut sheets = Sheets::new(&args.data, fmt);
+            let fit = sheets::fit(size, sheets.size(), panels.is_some());
+            let sc = Scales::of(&session, size, span, fit);
             if !world.party.is_empty() {
                 let mut hud = Hud::new(&gpu, &args.data, fmt)?;
                 hud.set_scale(sc.plaque);
                 let lines = menu_lines(&world.party[0], has_magic(&world));
                 if let Some(p) = &mut panels {
-                    p.layout = PartyLayout(session.layout().min(p.art.layouts().saturating_sub(1)));
                     p.scale = sc.panel;
                 }
+                sheets.show_xp = args.wizard;
+                for &m in &open {
+                    sheets.set(m, true, true);
+                }
+                let input = sheets::Input {
+                    held,
+                    cursor: None,
+                    reach_of: held.map_or(world.leader, |h| h.0),
+                    force: None,
+                    ring: None,
+                };
+                let panel_of = |m| panels.as_ref().and_then(|p| p.rect_of(m, size));
+                sheets.update(&gpu, &world, &input, size, &panel_of, sc.panel, 0.0);
                 let v = View {
-                    member: Some(0),
-                    inventory: args.inventory,
-                    held: None,
+                    held,
                     menu: Some((&lines, menu_style(args.tool, has_magic(&world)))),
                     message: None,
                     cursor: None,
-                    left: panels.as_ref().map_or(8, |p| p.left_edge()),
+                    menu_band: panels.as_ref().and_then(|p| menu_band(p, &sheets, size)),
+                    scale: sc.plaque,
                 };
+                sheets.draw(&gpu, view, w, h);
                 if let Some(p) = &mut panels {
-                    p.update(&gpu, &world, &controls, ME, size);
+                    let flipped = |m| sheets.is_open(m);
+                    p.update(&gpu, &world, &controls, world.leader, size, &flipped);
                     p.draw(&gpu, view, w, h);
                 }
                 hud.update(&gpu, &world, &v, size, cam.zoom);
@@ -396,11 +474,11 @@ fn main() -> Result<()> {
     let event_loop = EventLoop::new()?;
     let app_wizard = !world.party.is_empty();
     let args_tool = args.tool.filter(|_| app_wizard).map(|k| TOOLS[k].0);
-    let inventory = args.inventory && app_wizard;
     let mut menu = Menu::default();
     if let Some(p) = args.menu {
         menu.open_at(p);
     }
+    let members = world.party.len();
     let mut app = App {
         cam: initial_camera(&world),
         follow: ll_input::CameraFollow::new(initial_camera(&world).focus),
@@ -417,16 +495,18 @@ fn main() -> Result<()> {
         start: Instant::now(),
         clock: 0.0,
         acc: 0.0,
+        dt: 0.0,
         cursor: None,
         key_walking: false,
         shown: None,
         shown_sign: None,
         tool: args_tool,
-        inventory,
-        held: None,
+        open_at_start: open,
+        held,
         held_item: None,
-        panel_input: vec![Control::default(); if app_wizard { 1 } else { 0 }],
-        leader: ME,
+        drag: None,
+        sheet_hold: None,
+        panel_input: vec![Control::default(); members],
         pointers: HashMap::new(),
         pointer: None,
         shift: false,
@@ -438,6 +518,7 @@ fn main() -> Result<()> {
         saved,
         settings_path: path,
     };
+    app.follow_held();
     event_loop.run_app(&mut app)?;
     Ok(())
 }
@@ -465,6 +546,8 @@ struct App {
     /// menu), so a held panel button's hold doesn't run on through a pause.
     clock: f32,
     acc: f32,
+    /// The last frame's length in seconds (the sheets' opening).
+    dt: f32,
     cursor: Option<(f32, f32)>,
     /// The wizard is walking because WASD / arrows are held.
     key_walking: bool,
@@ -475,21 +558,25 @@ struct App {
     shown_sign: Option<(u16, bool)>,
     /// The wizard's cursor tool; None is the normal cursor.
     tool: Option<Tool>,
-    /// The inventory panel is open.
-    inventory: bool,
-    /// The slot whose item is on the cursor. The item stays in its slot until it is placed
-    /// (deviations.md D-C11).
-    held: Option<usize>,
+    /// The sheets to open once the window is up (`--inventory`, `--open`).
+    open_at_start: Vec<usize>,
+    /// The item on the cursor: its owner and slot. The item stays in its slot until it is
+    /// placed (deviations.md D-C11).
+    held: cursor::Held,
     /// The object on the cursor, so `held` follows it when the inventory shifts (a put or
     /// throw rotates the ring, a take replaces the hand).
     held_item: Option<usize>,
+    /// A press that picked an item up, and where: letting go over another slot (or a
+    /// member's panel) puts it there (a drag).
+    drag: Option<Spot>,
+    /// A sheet's button held: the FORCE scales, a ring arrow.
+    sheet_hold: Option<SheetHold>,
     /// Each member's player panel input: its cursor mode and the button held. Only the
     /// leader's mode is ever set: retail has one cursor mode, reset when the leader changes
-    /// (`$A67E`).
+    /// (`$A67E`). The leader (retail's `party_leader`, set by a click on a member's panel,
+    /// `$A68A`) is `World::leader`: the member the cursor modes, world clicks and keys act
+    /// for (a world click with an item on the cursor acts for the item's owner).
     panel_input: Vec<Control>,
-    /// The member the cursor modes and the world clicks act for (retail's `party_leader`,
-    /// set by a click on a member's panel, `$A68A`). With the wizard alone, always it.
-    leader: usize,
     /// The retail pointers made into window cursors: by gauntlet (else sword), palette and
     /// size.
     pointers: HashMap<(bool, u16, u32), winit::window::CustomCursor>,
@@ -520,6 +607,8 @@ struct WindowState {
     hud: Hud,
     /// The player panels (None when the bake has no panel art: Shadoworlds).
     panels: Option<Panels>,
+    /// The members' inventory sheets.
+    sheets: Sheets,
     /// The game menu's overlay.
     menu: MenuLayer,
 }
@@ -535,6 +624,29 @@ enum Pointer {
     /// (ui.md, The pointer), in the level's palette, at the player panel scale.
     Retail(bool, u16, u32),
 }
+
+/// Where the pointer is, for a drag: a sheet's target, a panel zone, a member's panel.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Spot {
+    Sheet(usize, Option<Target>),
+    Hud(Zone),
+    Portrait(usize),
+    Elsewhere,
+}
+
+/// A sheet's button held: since when (play clock), when it last acted, the FORCE steps'
+/// time left over and whether the last step did anything.
+#[derive(Clone, Copy, Debug)]
+struct SheetHold {
+    member: usize,
+    target: Target,
+    last: f32,
+    acc: f32,
+    acting: bool,
+}
+
+/// Retail's frame rate, at which a held FORCE button steps (`$EBA6` runs once a frame).
+const FORCE_HZ: f32 = 50.0;
 
 /// What a left click on the world does (`App::planned_click`): points in position units.
 #[derive(Clone, Copy, Debug)]
@@ -576,15 +688,6 @@ const TOOL_DAMAGE: u32 = 25;
 /// The member the player controls (the wizard; the party comes later).
 const ME: usize = 0;
 
-/// The panels shown: the wizard's, drawn as retail's member 1 (the quick-start WARRIOR the
-/// wizard's sheet is: green, the warrior's face), in the place of retail's member 0 (the
-/// left of the bottom row, the top left of the corners).
-const SEATS: [Seat; 1] = [Seat {
-    member: ME,
-    art: 1,
-    slot: 0,
-}];
-
 impl App {
     fn init(&mut self, el: &ActiveEventLoop) -> Result<()> {
         let title = format!("Lighterlands: {}", self.world.data.game.title());
@@ -593,12 +696,19 @@ impl App {
         let renderer = Renderer::new(&win.gpu, &self.args.data, win.format())?;
         let hud = Hud::new(&win.gpu, &self.args.data, win.format())?;
         let menu = MenuLayer::new(&win.gpu, &self.args.data, win.format())?;
+        // one seat per member, in the corners: the wizard's top left, drawn as the quick-start
+        // WARRIOR its sheet is (retail's member 1: green, the warrior's face)
         let panels = if self.wizard() {
-            let layout = PartyLayout(self.settings.layout());
-            Panels::new(&win.gpu, &self.args.data, win.format(), &SEATS, layout)?
+            let seats = Seat::for_party(&self.world, 4);
+            Panels::new(&win.gpu, &self.args.data, win.format(), &seats)?
         } else {
             None
         };
+        let mut sheets = Sheets::new(&self.args.data, win.format());
+        sheets.show_xp = self.args.wizard;
+        for &m in &self.open_at_start {
+            sheets.set(m, true, true);
+        }
         if let Some(c) = self.panel_input.get_mut(ME) {
             for &b in &self.args.press {
                 c.press(&mut self.world, ME, Button::ALL[b], 0.0);
@@ -610,6 +720,7 @@ impl App {
             renderer,
             hud,
             panels,
+            sheets,
             menu,
         });
         if self.settings.fullscreen() {
@@ -626,12 +737,13 @@ impl App {
     /// The scales in effect for the window now (`settings::Scales`).
     fn scales(&self) -> Scales {
         let size = self.state.as_ref().map_or((1280, 800), |s| s.win.size());
-        let span = self
+        let panels = self.state.as_ref().and_then(|s| s.panels.as_ref());
+        let span = panels.map_or((0, 0), |p| p.art.span());
+        let fit = self
             .state
             .as_ref()
-            .and_then(|s| s.panels.as_ref())
-            .map_or((0, 0), |p| p.art.span());
-        Scales::of(&self.settings, size, span)
+            .map_or(1, |s| sheets::fit(size, s.sheets.size(), panels.is_some()));
+        Scales::of(&self.settings, size, span, fit)
     }
 
     /// Open the game menu: held keys and panel buttons let go (the world waits).
@@ -641,6 +753,7 @@ impl App {
         for c in &mut self.panel_input {
             c.release();
         }
+        self.sheet_hold = None;
     }
 
     /// What a menu input did: quit, or a setting changed (kept in the file too, and
@@ -653,7 +766,7 @@ impl App {
         }
     }
 
-    /// Setting `id` changed in the menu (or by Tab): write it to the file and apply it.
+    /// Setting `id` changed in the menu (or by Alt+Enter): write it to the file and apply it.
     /// The scales and smooth movement are read every frame.
     fn setting_changed(&mut self, id: Id) {
         self.saved.set(id, self.settings.get(id));
@@ -700,6 +813,7 @@ impl App {
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f32().min(0.25);
         self.last = now;
+        self.dt = dt;
         let width = self.state.as_ref().map_or(1280, |s| s.win.config.width) as f32;
         // the world waits while a message is up or the game menu is open: no ticks, and
         // the play clock (the panel buttons' holds) stands still; the view may settle
@@ -709,15 +823,16 @@ impl App {
         }
         self.controls
             .update(&mut self.cam, &self.world, dt, width, false);
-        // the wizard walks in the held keys' direction (renewed each frame: the view may turn)
+        // the leader walks in the held keys' direction (renewed each frame: the view may turn)
         if self.wizard() {
             let held = ll_input::walk_direction(&self.cam, &self.controls.held);
+            let me = self.world.leader;
             if let Some(dir) = held {
-                self.world.order_heading(ME, Some(dir));
+                self.world.order_heading(me, Some(dir));
                 self.key_walking = true;
             } else if self.key_walking {
                 self.key_walking = false;
-                self.world.order_stop(ME);
+                self.world.order_stop(me);
             }
         }
         // the panel buttons held (the ring's repeat, the torch), not while the world waits;
@@ -730,6 +845,9 @@ impl App {
             if self.world.party.get(m).is_none_or(|mb| !mb.alive()) {
                 c.mode = None;
             }
+        }
+        if !paused {
+            self.sheet_hold_tick(dt);
         }
         // the world runs at a fixed tick
         if !paused {
@@ -750,7 +868,9 @@ impl App {
         } else {
             1.0
         };
-        let drawn = self.world.members_here().next().map(|m| {
+        let lead = self.world.party.get(self.world.leader);
+        let here = lead.filter(|m| m.level == self.world.level.index);
+        let drawn = here.or(self.world.members_here().next()).map(|m| {
             let (x, y) = ll_render::drawn_at(m, self.cam.tick_alpha);
             Vec2::new(x as f32 / CELL as f32, y as f32 / CELL as f32)
         });
@@ -769,26 +889,64 @@ impl App {
     }
 
     /// Keep the cursor on the same item: newly picked up, remember which object it is; when
-    /// the inventory has shifted, find its slot again; when no slot holds it any more (eaten,
-    /// thrown, burnt out, put down, the wizard died…), clear the cursor. Run after every
-    /// click and every tick.
+    /// the inventory has shifted, find its slot again (its owner's); when no slot holds it
+    /// any more (eaten, thrown, burnt out, put down, its owner died…), clear the cursor. Run
+    /// after every click and every tick.
     fn follow_held(&mut self) {
-        let slot = |s: usize| self.world.slot(ME, s);
+        let slot = |m: usize, s: usize| self.world.slot(m, s);
         match (self.held, self.held_item) {
             (None, _) => self.held_item = None,
-            (Some(s), None) => {
-                self.held_item = slot(s);
+            (Some((m, s)), None) => {
+                self.held_item = slot(m, s);
                 if self.held_item.is_none() {
                     self.held = None;
                 }
             }
-            (Some(s), Some(obj)) if slot(s) == Some(obj) => {}
-            (Some(_), Some(obj)) => {
-                self.held = (0..ll_sim::items::SLOTS).find(|&k| slot(k) == Some(obj));
+            (Some((m, s)), Some(obj)) if slot(m, s) == Some(obj) => {}
+            (Some((m, _)), Some(obj)) => {
+                self.held = (0..SLOTS)
+                    .find(|&k| slot(m, k) == Some(obj))
+                    .map(|k| (m, k));
                 if self.held.is_none() {
                     self.held_item = None;
                 }
             }
+        }
+    }
+
+    /// A sheet's held button, every frame (not while the world waits): the FORCE scales
+    /// step once per retail frame (`FORCE_HZ`, `World::force_button`); a ring arrow turns
+    /// the ring again every `player_panel::HOLD`, as the player panel's.
+    /// Only while the pointer stays on the button (retail tests the zone under the pointer
+    /// each frame, `$EB5A`): off it, nothing steps; back on it, the hold goes on.
+    fn sheet_hold_tick(&mut self, dt: f32) {
+        let now = self.clock;
+        let on = self.sheet_hold.is_some_and(
+            |h| matches!(self.spot(), Spot::Sheet(m, Some(t)) if m == h.member && t == h.target),
+        );
+        let Some(h) = &mut self.sheet_hold else {
+            return;
+        };
+        if !on {
+            h.acc = 0.0;
+            h.acting = false;
+            return;
+        }
+        match h.target {
+            Target::Force => {
+                h.acc += dt;
+                while h.acc >= 1.0 / FORCE_HZ {
+                    h.acc -= 1.0 / FORCE_HZ;
+                    h.acting = self.world.force_button(h.member);
+                }
+            }
+            Target::Ring(n) => {
+                if now - h.last >= player_panel::HOLD {
+                    h.last = now;
+                    self.world.rotate_ring(h.member, n);
+                }
+            }
+            _ => self.sheet_hold = None,
         }
     }
 
@@ -823,25 +981,49 @@ impl App {
 
     /// The cursor mode the leader's panel buttons turned on.
     fn mode(&self) -> Option<Mode> {
-        self.panel_input.get(self.leader).and_then(|c| c.mode)
+        self.panel_input.get(self.world.leader).and_then(|c| c.mode)
     }
 
     fn set_mode(&mut self, mode: Option<Mode>) {
-        if let Some(c) = self.panel_input.get_mut(self.leader) {
+        if let Some(c) = self.panel_input.get_mut(self.world.leader) {
             c.mode = mode;
         }
     }
 
-    /// Open or close the inventory; opening clears the cursor mode and its lit part (retail
-    /// opens the inventory screen: `$A72A`, `$A730`).
-    fn set_inventory(&mut self, open: bool) {
-        self.inventory = open;
-        if open {
+    /// The member a world click acts for: the owner of the item on the cursor, else the
+    /// leader.
+    fn actor(&self) -> usize {
+        self.held.map_or(self.world.leader, |(m, _)| m)
+    }
+
+    /// Flip member `m`'s corner between its panel and its sheet. Opening clears the cursor
+    /// mode and its lit part (retail opens the inventory screen: `$A72A`, `$A730`), so no
+    /// forced mode stays on with its buttons out of reach; the panel's held button lets go.
+    fn toggle_sheet(&mut self, m: usize) {
+        let Some(st) = &mut self.state else { return };
+        if m >= self.world.party.len() {
+            return;
+        }
+        if st.sheets.toggle(m) {
             self.set_mode(None);
+            if let Some(c) = self.panel_input.get_mut(m) {
+                c.release();
+            }
         }
     }
 
-    /// Is window pixel `p` on any panel (the stand-ins or the player panels)?
+    /// The member whose player panel window pixel `p` is on, and the button there: not a
+    /// panel whose corner shows the member's sheet.
+    fn panel_hit(&self, p: (f32, f32)) -> Option<(usize, Option<Button>)> {
+        let st = self.state.as_ref()?;
+        let size = st.win.size();
+        st.panels
+            .as_ref()?
+            .hit(p, size)
+            .filter(|&(m, _)| !st.sheets.is_open(m))
+    }
+
+    /// Is window pixel `p` on any panel (the WIZARD panel, the player panels, the sheets)?
     fn on_panel(&self, p: (f32, f32)) -> bool {
         let Some(st) = &self.state else {
             return false;
@@ -849,6 +1031,25 @@ impl App {
         let size = st.win.size();
         st.hud.covers(p, size, self.cam.zoom)
             || st.panels.as_ref().is_some_and(|q| q.covers(p, size))
+            || st.sheets.covers(p, size)
+    }
+
+    /// What is under the pointer, for a drag.
+    fn spot(&self) -> Spot {
+        let (Some(st), Some(c)) = (&self.state, self.cursor) else {
+            return Spot::Elsewhere;
+        };
+        let size = st.win.size();
+        if let Some(z) = st.hud.zone_at(c, size, self.cam.zoom) {
+            return Spot::Hud(z);
+        }
+        if let Some((m, _, t)) = st.sheets.hit(c, size) {
+            return Spot::Sheet(m, t);
+        }
+        if let Some((m, _)) = self.panel_hit(c) {
+            return Spot::Portrait(m);
+        }
+        Spot::Elsewhere
     }
 
     /// The window size and the cursor, when the cursor is on the world (not on a panel).
@@ -863,10 +1064,11 @@ impl App {
         if !self.wizard() || self.shift || self.ctrl {
             return None;
         }
-        let holding = self.held.and_then(|s| self.world.slot(ME, s));
+        let holding = self.held.and_then(|(m, s)| self.world.slot(m, s));
+        let me = self.actor();
         match self.mode() {
-            Some(m) => pick_mode_intent(&self.world, &self.cam, (size, c), ME, m, holding),
-            None => pick_intent(&self.world, &self.cam, size, c, ME, holding),
+            Some(m) => pick_mode_intent(&self.world, &self.cam, (size, c), me, m, holding),
+            None => pick_intent(&self.world, &self.cam, size, c, me, holding),
         }
     }
 
@@ -942,8 +1144,11 @@ impl App {
             self.panel_click(z);
             return;
         }
-        let hit = st.panels.as_ref().and_then(|p| p.hit(c, size));
-        if let Some((m, b)) = hit {
+        if let Some((m, _, t)) = st.sheets.hit(c, size) {
+            self.sheet_click(m, t);
+            return;
+        }
+        if let Some((m, b)) = self.panel_hit(c) {
             self.player_panel_click(m, b);
             return;
         }
@@ -997,7 +1202,7 @@ impl App {
         };
         let forced = !self.shift && !self.ctrl && self.mode().is_some();
         if self.act(plan) && forced {
-            self.panel_input[self.leader].acted();
+            self.panel_input[self.world.leader].acted();
         }
     }
 
@@ -1024,7 +1229,7 @@ impl App {
         if !self.wizard() || self.tool.is_some() {
             return None;
         }
-        let me = self.leader;
+        let me = self.actor();
         let sight = ll_input::Sight::of(&self.world, me);
         let floor = ll_input::floor_click(&self.world, &self.cam, size, c, &sight);
         // walking goes anywhere on the map, seen or not (unlike retail's visible cells)
@@ -1077,7 +1282,7 @@ impl App {
 
     /// Carry out a planned world click (`planned_click`). Whether it gave an order.
     fn act(&mut self, plan: WorldClick) -> bool {
-        let me = self.leader;
+        let me = self.actor();
         match plan {
             WorldClick::Cast(aim) => self.cast_click(aim),
             WorldClick::Intent(Intent::Read(i)) => {
@@ -1113,25 +1318,96 @@ impl App {
         }
     }
 
-    /// A left click on member `m`'s player panel, on button `b`: that member becomes the
-    /// leader (with the wizard alone, it is) and presses the button (ui.md, Buttons:
+    /// A left click on member `m`'s player panel, on button `b`. With an item on the cursor
+    /// it is dropped there (`cursor::portrait_drop`: eaten or drunk, else into the member's
+    /// hand). Else that member becomes the leader and presses the button (ui.md, Buttons:
     /// `$A68A`, `$A7DA`). A press leaves the tools.
     fn player_panel_click(&mut self, m: usize, b: Option<Button>) {
         if m >= self.panel_input.len() {
             return;
         }
-        if m != self.leader {
-            // retail has one cursor mode, reset to 0 on a leader change (`$A67E`): the old
-            // leader's goes, the new one starts with none
-            self.set_mode(None);
-            self.leader = m;
-            self.set_mode(None);
+        if self.held.is_some() {
+            cursor::portrait_drop(&mut self.world, &mut self.held, m);
+            return;
         }
+        self.make_leader(m);
         let (Some(b), Some(c)) = (b, self.panel_input.get_mut(m)) else {
             return;
         };
         c.press(&mut self.world, m, b, self.clock);
         self.tool = None;
+    }
+
+    /// Member `m` becomes the leader (a click on its panel, or its sheet's name strip).
+    fn make_leader(&mut self, m: usize) {
+        if m != self.world.leader {
+            // retail has one cursor mode, reset to 0 on a leader change (`$A67E`): the old
+            // leader's goes, the new one starts with none
+            self.set_mode(None);
+            // a key walk was the old leader's: it stops (the held keys move the new one)
+            if self.key_walking {
+                self.key_walking = false;
+                self.world.order_stop(self.world.leader);
+            }
+            self.world.leader = m;
+            self.set_mode(None);
+        }
+    }
+
+    /// A left click on member `m`'s sheet, on `t` (sheets.rs): slots pick up, put back, swap
+    /// and give (`cursor::slot_click`), container boxes take or give out, the mouth eats or
+    /// drinks, the eye puts to sleep or wakes; the ring's arrows and the FORCE scales act at
+    /// once and again while held (`sheet_hold_tick`).
+    fn sheet_click(&mut self, m: usize, t: Option<Target>) {
+        let Some(t) = t else { return };
+        // the name strip: the panel's own click (the panel is flipped away)
+        if t == Target::Member {
+            if self.held.is_some() {
+                cursor::portrait_drop(&mut self.world, &mut self.held, m);
+            } else {
+                self.make_leader(m);
+            }
+            return;
+        }
+        let w = &mut self.world;
+        // a member on another level: its items are in that level's list (the sheet shows
+        // none), so only the eye acts
+        let here = w.party.get(m).is_some_and(|mb| mb.level == w.level.index);
+        if !here && t != Target::Sleep {
+            return;
+        }
+        match t {
+            Target::Slot(s) => cursor::slot_click(w, &mut self.held, m, s),
+            Target::Content(k) => cursor::content_click(w, &mut self.held, m, k),
+            Target::Mouth => {
+                cursor::mouth(w, &mut self.held, m);
+            }
+            Target::Sleep => {
+                let asleep = w.party[m].asleep;
+                w.set_asleep(m, !asleep);
+            }
+            Target::Ring(n) => {
+                w.rotate_ring(m, n);
+                self.sheet_hold = Some(SheetHold {
+                    member: m,
+                    target: t,
+                    last: self.clock,
+                    acc: 0.0,
+                    acting: false,
+                });
+            }
+            Target::Force => {
+                let acting = w.force_button(m);
+                self.sheet_hold = Some(SheetHold {
+                    member: m,
+                    target: t,
+                    last: self.clock,
+                    acc: 0.0,
+                    acting,
+                });
+            }
+            Target::Member => {}
+        }
     }
 
     /// Would a left click on the world act now (retail's gauntlet, ui.md, The pointer)? Exactly
@@ -1210,9 +1486,10 @@ impl App {
         self.pointer = Some(want);
     }
 
-    /// Put the item on the cursor into the hand (`cursor::bring_to_hand`).
+    /// Put the item on the cursor into its owner's hand (`cursor::bring_to_hand`).
     fn bring_to_hand(&mut self) -> bool {
-        cursor::bring_to_hand(&mut self.world, ME, &mut self.held)
+        let me = self.actor();
+        cursor::bring_to_hand(&mut self.world, me, &mut self.held)
     }
 
     /// The spell item a cast click would use (magic.md, The click): the item on the cursor
@@ -1223,8 +1500,8 @@ impl App {
             return None;
         }
         let item = match self.held {
-            Some(s) => self.world.slot(self.leader, s)?,
-            None => self.world.slot(self.leader, HAND)?,
+            Some((m, s)) => self.world.slot(m, s)?,
+            None => self.world.slot(self.world.leader, HAND)?,
         };
         let kind = self.world.level.objects[item].item_kind();
         matches!(kind, Some(ItemKind::Scroll | ItemKind::Book)).then_some(item)
@@ -1234,9 +1511,10 @@ impl App {
     fn cast_preview(&self) -> Option<(ll_input::CastAim, CastClick)> {
         let item = self.spell_item()?;
         let (size, c) = self.world_cursor()?;
-        let aim = ll_input::cast_aim(&self.world, &self.cam, size, c, self.leader);
+        let me = self.actor();
+        let aim = ll_input::cast_aim(&self.world, &self.cam, size, c, me);
         let (x, y) = aim.point;
-        let click = self.world.cast_click(self.leader, item, x, y, aim.target);
+        let click = self.world.cast_click(me, item, x, y, aim.target);
         Some((aim, click))
     }
 
@@ -1254,7 +1532,7 @@ impl App {
         if !aim.on_figure {
             return None;
         }
-        cursor::context_cast_fits(&self.world, self.leader, &aim, click).then_some(aim)
+        cursor::context_cast_fits(&self.world, self.actor(), &aim, click).then_some(aim)
     }
 
     /// A cast click (the attack/use cursor with a spell item, or `context_cast`): the item on
@@ -1266,11 +1544,11 @@ impl App {
             return false;
         };
         let (x, y) = aim.point;
-        if self.world.cast_click(self.leader, item, x, y, aim.target) == CastClick::Refused {
+        let me = self.actor();
+        if self.world.cast_click(me, item, x, y, aim.target) == CastClick::Refused {
             return false;
         }
-        self.bring_to_hand()
-            && self.world.order_cast(self.leader, x, y, aim.target) != CastClick::Refused
+        self.bring_to_hand() && self.world.order_cast(me, x, y, aim.target) != CastClick::Refused
     }
 
     /// A click on a panel.
@@ -1302,39 +1580,17 @@ impl App {
                     Some(Line::Damage) | None => {}
                 }
             }
-            Zone::Slot(t) => cursor::slot_click(w, ME, &mut self.held, t),
-            Zone::Content(k) => cursor::content_click(w, ME, &mut self.held, k),
-            Zone::Body => match self.held.take() {
-                Some(s) => {
-                    w.consume(ME, s);
-                }
-                None => self.set_inventory(!self.inventory),
-            },
-            Zone::Rotate(n) => {
-                w.rotate_ring(ME, n);
-                self.held = None;
-            }
-            Zone::Eat => {
-                w.consume(ME, HAND);
-            }
-            Zone::Torch => {
-                w.toggle_torch(ME);
-            }
-            Zone::Sleep => {
-                let asleep = w.party[ME].asleep;
-                w.set_asleep(ME, !asleep);
-            }
         }
     }
 
-    /// Esc: close the message, else drop the item off the cursor, else close the
-    /// inventory, else leave the tool; false when there was nothing to close.
+    /// Esc: close the message, else drop the item off the cursor, else close the open
+    /// sheets, else the cursor mode, else leave the tool; false when there was nothing to
+    /// close.
     fn escape(&mut self) -> bool {
         if self.shown.take().is_some() || self.held.take().is_some() {
             return true;
         }
-        if self.inventory {
-            self.inventory = false;
+        if self.state.as_mut().is_some_and(|s| s.sheets.close_all()) {
             return true;
         }
         if self.mode().is_some() {
@@ -1395,20 +1651,18 @@ impl App {
             }
             KeyCode::KeyP if !repeat => self.open_menu(),
             KeyCode::KeyR => ll_input::reset_view(&mut self.cam),
-            KeyCode::Tab if !repeat => {
-                let has_panels = self.state.as_ref().is_some_and(|s| s.panels.is_some());
-                if has_panels {
-                    self.settings.cycle(Id::Layout, 1);
-                    self.setting_changed(Id::Layout);
-                }
-            }
             KeyCode::Comma if wizard => self.change_step(-1),
             KeyCode::Period if wizard => self.change_step(1),
-            KeyCode::KeyI if wizard && !repeat => self.set_inventory(!self.inventory),
-            KeyCode::KeyF if wizard && !repeat => self.panel_click(Zone::Eat),
-            KeyCode::KeyT if wizard && !repeat => self.panel_click(Zone::Torch),
-            KeyCode::BracketLeft if wizard => self.panel_click(Zone::Rotate(-1)),
-            KeyCode::BracketRight if wizard => self.panel_click(Zone::Rotate(1)),
+            KeyCode::KeyI if wizard && !repeat => self.toggle_sheet(self.world.leader),
+            KeyCode::KeyF if wizard && !repeat => {
+                let me = self.world.leader;
+                cursor::mouth(&mut self.world, &mut None, me);
+            }
+            KeyCode::KeyT if wizard && !repeat => {
+                self.world.toggle_torch(self.world.leader);
+            }
+            KeyCode::BracketLeft if wizard => self.world.rotate_ring(self.world.leader, -1),
+            KeyCode::BracketRight if wizard => self.world.rotate_ring(self.world.leader, 1),
             _ if !repeat && wizard && tool_key.is_some() => {
                 self.toggle_tool(TOOLS[tool_key.unwrap()].0);
             }
@@ -1516,7 +1770,13 @@ impl ApplicationHandler for App {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,
                 ..
-            } => self.click(),
+            } => {
+                // a press that picks an item up may become a drag
+                let before = self.held;
+                let at = self.spot();
+                self.click();
+                self.drag = (before.is_none() && self.held.is_some()).then_some(at);
+            }
             WindowEvent::MouseInput {
                 state: ElementState::Released,
                 button: MouseButton::Left,
@@ -1525,21 +1785,33 @@ impl ApplicationHandler for App {
                 for c in &mut self.panel_input {
                     c.release();
                 }
+                self.sheet_hold = None;
+                // a drag let go over another slot, box, mouth or member's panel puts the item
+                // there, as a click would
+                if let Some(from) = self.drag.take() {
+                    let to = self.spot();
+                    let drop = match to {
+                        Spot::Sheet(_, Some(_)) | Spot::Portrait(_) => true,
+                        Spot::Sheet(_, None) | Spot::Hud(_) | Spot::Elsewhere => false,
+                    };
+                    if drop && to != from && self.held.is_some() {
+                        self.click();
+                    }
+                }
             }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: MouseButton::Right,
                 ..
             } => {
-                // right click: on a player panel, open or close the inventory (retail opens
-                // that member's inventory screen, clearing the lit part: `$A730`); anywhere,
-                // put the cursor item back
+                // right click: on a member's player panel, flip its corner to the member's
+                // sheet (retail opens that member's inventory screen, clearing the lit part:
+                // `$A730`); on a sheet, flip it back to the panel; anywhere, put the cursor
+                // item back
                 self.held = None;
-                let on_player_panel = self.state.as_ref().zip(self.cursor).is_some_and(|(s, c)| {
-                    s.panels.as_ref().is_some_and(|p| p.covers(c, s.win.size()))
-                });
-                if on_player_panel {
-                    self.set_inventory(!self.inventory);
+                self.drag = None;
+                if let Spot::Portrait(m) | Spot::Sheet(m, _) = self.spot() {
+                    self.toggle_sheet(m);
                 }
             }
             WindowEvent::MouseWheel { .. } if self.menu.is_open() => {}
@@ -1563,25 +1835,24 @@ impl ApplicationHandler for App {
                 let time = self.start.elapsed().as_secs_f32();
                 let magic = has_magic(&self.world);
                 let lines = self.world.party.first().map(|m| menu_lines(m, magic));
-                let v = View {
-                    member: self.wizard().then_some(ME),
-                    inventory: self.inventory,
-                    held: self.held,
-                    menu: lines.as_deref().map(|l| {
-                        let tool = self
-                            .tool
-                            .and_then(|t| TOOLS.iter().position(|&(x, _)| x == t));
-                        (l, menu_style(tool, magic))
-                    }),
-                    message: None,
-                    cursor: self.cursor,
-                    left: 8,
-                };
                 let sc = self.scales();
+                let dt = self.dt;
+                let input = sheets::Input {
+                    held: self.held,
+                    cursor: self.cursor,
+                    reach_of: self.actor(),
+                    force: self
+                        .sheet_hold
+                        .filter(|h| h.target == Target::Force)
+                        .map(|h| (h.member, h.acting)),
+                    ring: self.sheet_hold.and_then(|h| match h.target {
+                        Target::Ring(n) => Some((h.member, n)),
+                        _ => None,
+                    }),
+                };
                 let Some(s) = &mut self.state else { return };
-                let mut v = v;
                 s.hud.set_scale(sc.plaque);
-                v.message = self.shown.as_deref().map(|l| {
+                let message = self.shown.as_deref().map(|l| {
                     let style = match self.shown_sign {
                         Some((pal, dark)) => s.hud.sign_style(pal, dark),
                         None => ui::Style::Plaque,
@@ -1590,9 +1861,31 @@ impl ApplicationHandler for App {
                 });
                 if let Some(p) = &mut s.panels {
                     p.scale = sc.panel;
-                    p.layout = PartyLayout(self.settings.layout().min(p.art.layouts().max(1) - 1));
-                    v.left = p.left_edge();
                 }
+                let size = s.win.size();
+                {
+                    let panels = &s.panels;
+                    let panel_of = |m| panels.as_ref().and_then(|p| p.rect_of(m, size));
+                    let gpu = &s.win.gpu;
+                    s.sheets
+                        .update(gpu, &self.world, &input, size, &panel_of, sc.panel, dt);
+                }
+                let v = View {
+                    held: self.held,
+                    menu: lines.as_deref().map(|l| {
+                        let tool = self
+                            .tool
+                            .and_then(|t| TOOLS.iter().position(|&(x, _)| x == t));
+                        (l, menu_style(tool, magic))
+                    }),
+                    message,
+                    cursor: self.cursor,
+                    menu_band: s
+                        .panels
+                        .as_ref()
+                        .and_then(|p| menu_band(p, &s.sheets, size)),
+                    scale: sc.plaque,
+                };
                 s.menu.update(&s.win.gpu, &self.menu, &self.settings, &sc);
                 let Some(frame) = s.win.frame() else { return };
                 let view = frame.texture.create_view(&Default::default());
@@ -1603,13 +1896,17 @@ impl ApplicationHandler for App {
                 {
                     eprintln!("render: {e:#}");
                 }
+                s.sheets.draw(&s.win.gpu, &view, w, h);
                 if let Some(p) = &mut s.panels {
+                    let sheets = &s.sheets;
+                    let flipped = |m| sheets.is_open(m);
                     p.update(
                         &s.win.gpu,
                         &self.world,
                         &self.panel_input,
-                        self.leader,
+                        self.world.leader,
                         (w, h),
+                        &flipped,
                     );
                     p.draw(&s.win.gpu, &view, w, h);
                 }
@@ -1662,6 +1959,25 @@ fn cast_at_start(world: &mut World, spell: &str, (x, y): (f32, f32)) -> Result<(
     }
 }
 
+/// `--chest`: a new chest into the wizard's hand (the hand item into the pack), holding its
+/// spare torch and ration (moved from the pack), so a shot shows a chest open in the hand.
+fn chest_at_start(world: &mut World) -> Result<()> {
+    if world.slot(ME, HAND).is_some() {
+        let moved = (1..SLOTS).any(|k| world.slot(ME, k).is_none() && world.move_slot(ME, HAND, k));
+        anyhow::ensure!(moved, "--chest: no free pack slot for the hand item");
+    }
+    world
+        .give_new_item(ME, "tchest", HAND, serde_json::json!({}))
+        .context("--chest: no chest type")?;
+    for k in 1..SLOTS {
+        let kind = world.slot_object(ME, k).and_then(|o| o.item_kind());
+        if matches!(kind, Some(ItemKind::Torch | ItemKind::Food)) {
+            world.slot_to_container(ME, k);
+        }
+    }
+    Ok(())
+}
+
 /// `--shoot`: the hand item goes into the pack, a new bow (50 charges) into the hand, and it
 /// shoots once at the floor point `at` (cells), as a Ctrl+click.
 fn shoot_at_start(world: &mut World, (x, y): (f32, f32)) -> Result<()> {
@@ -1683,6 +1999,29 @@ fn shoot_at_start(world: &mut World, (x, y): (f32, f32)) -> Result<()> {
         "--shoot: the bow doesn't fire"
     );
     Ok(())
+}
+
+/// The rows the WIZARD panel keeps to when a member's panel holds the top-right corner: at
+/// the right edge, between what stands in the top-right and bottom-right corners (the
+/// panel, or the sheet in its place), with the margin each side.
+fn menu_band(p: &Panels, sheets: &Sheets, size: (u32, u32)) -> Option<(i32, i32)> {
+    if !p.slot_taken(1) {
+        return None;
+    }
+    let m = player_panel::MARGIN;
+    let reach = |slot: usize| -> Option<i32> {
+        let r = p.art.slot_rect(slot, size, p.scale)?;
+        let member = p.seats().find(|s| s.slot == slot).map(|s| s.member);
+        let sheet = member.filter(|&k| sheets.is_open(k)).map(|_| {
+            let dims = sheets.size();
+            let (_, _, s) = sheets::place(r, size, p.scale, dims);
+            dims.1 * s as i32
+        });
+        Some(sheet.unwrap_or(r.3) + m)
+    };
+    let top = m + reach(1)?;
+    let bottom = size.1 as i32 - m - reach(3).unwrap_or(0);
+    Some((top, bottom))
 }
 
 /// Where the wizard stands (cells), if there is one on the current level.
@@ -1841,13 +2180,11 @@ mod tests {
         let mut file = Settings::default();
         file.set(Id::WindowMode, 1);
         let a = Args {
-            layout: Some(1),
             set: vec![("plaque_scale".into(), "2".into())],
             ..Args::default()
         };
         let s = session_settings(&a, &file);
         assert!(s.fullscreen());
-        assert_eq!(s.layout(), 1);
         assert_eq!(s.get(Id::PlaqueScale), 2);
         let a = Args {
             size: Some((1024, 600)),

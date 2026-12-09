@@ -244,6 +244,10 @@ max = 99                    # potion and spell boosts cap at 99 (combat.md "Armo
 # (combat.md $1143A: a = min(d/2 + 1, FORCE))
 soak_div = 2
 soak_add = 1
+# interaction.md "Containers, giving, FORCE": the FORCE button drains 1 point of the hand
+# item's condition for FORCE by magic level (table $ECB1): 1 at level 1, 2 at 2-4, 3 at 5-9,
+# 4 at 10+ (the level is clamped to 10)
+button_gain = [[0, 1], [2, 2], [5, 3], [10, 4]]
 
 # ---------------------------------------------------------------------------------------------
 [survival]
@@ -281,6 +285,9 @@ fade_per_tick = 16          # lighting raises the light by 16 a tick, putting ou
 # party.md "Winning": using the code-14 key on the code-14 lock (level 13) plays the ending
 ending_key_code = 14
 container_slots = 6         # interaction.md "Containers": a chest's or book's six slots
+# interaction.md "Containers, giving, FORCE": retail gives within |dx| <= $C0, |dy| <= $100
+# ($E558, $E568), both inclusive; ours is symmetric, $100 both ways (deviations.md D-C16)
+give_reach = [0x100, 0x100]
 
 # ---------------------------------------------------------------------------------------------
 [magic]

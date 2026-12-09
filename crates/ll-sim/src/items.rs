@@ -36,6 +36,9 @@ use crate::{CELL, Mount};
 pub const SLOTS: usize = 17;
 pub const HAND: usize = 0;
 pub const ARMOUR_SLOT: usize = 16;
+/// The potions a flask's frame can name (`Rules::potions.frames`) that `consume` drinks;
+/// any other name is an empty flask.
+const POTIONS: [&str; 5] = ["water", "force", "heal", "strength", "armour"];
 /// The ring of slots 0–15.
 pub const RING: usize = 16;
 
@@ -209,6 +212,13 @@ impl World {
             .flatten()
             .map(|&i| item_weight(lvl, i, mul, 0))
             .sum()
+    }
+
+    /// Item `i`'s weight (current level) with what it holds, in weight units, bones counted
+    /// as in `carried_weight` (the inventory's item line).
+    pub fn item_weight(&self, i: usize) -> i32 {
+        let mul = self.rules.rules().party.bones_weight_mul;
+        item_weight(&self.level, i, mul, 0)
     }
 
     /// Object `i` (current level) can be taken (`order_take`): a visible item on the floor
@@ -713,6 +723,119 @@ impl World {
         true
     }
 
+    /// Can member `from` give an item to member `to` (interaction.md, Containers, giving,
+    /// FORCE: `$E4F2`)? Both here and alive, `to` on a cell `from` sees (the visibility
+    /// flood from `from`'s cell; retail tests the view's, deviations.md D-C16) and within
+    /// `Rules::items.give_reach` on each axis, inclusive (retail `$C0` across, `$100` down;
+    /// ours symmetric, D-C16). Never to oneself. Live: the front end asks every frame (retail
+    /// only on a redraw).
+    pub fn can_give(&self, from: usize, to: usize) -> bool {
+        if from == to || !self.can_act(from) || !self.can_act(to) {
+            return false;
+        }
+        let (a, b) = (&self.party[from].body, &self.party[to].body);
+        let [rx, ry] = self.rules.rules().items.give_reach;
+        (b.x - a.x).abs() <= rx
+            && (b.y - a.y).abs() <= ry
+            && crate::light::visible_cells(&self.level, a.cell()).contains(&b.cell())
+    }
+
+    /// Move the item in member `from`'s slot `from_slot` into member `to`'s slot `to_slot`,
+    /// swapping with what is there (`move_slot`'s rules: the armour slot takes only a shield,
+    /// either way; a container takes its contents along). Retail gives only into the hand,
+    /// swapping (into the hand this is that give); any slot is ours (D-C17). Refused unless
+    /// `can_give`; with `from == to` it is `move_slot`.
+    pub fn give(&mut self, from: usize, from_slot: usize, to: usize, to_slot: usize) -> bool {
+        if from == to {
+            return self.move_slot(from, from_slot, to_slot);
+        }
+        if from_slot >= SLOTS || to_slot >= SLOTS || !self.can_give(from, to) {
+            return false;
+        }
+        let (Some(i), j) = (
+            self.party[from].slots[from_slot],
+            self.party[to].slots[to_slot],
+        ) else {
+            return false;
+        };
+        let shield = |i: Option<usize>| {
+            i.is_none_or(|i| self.level.objects[i].item_kind() == Some(ItemKind::Shield))
+        };
+        if (to_slot == ARMOUR_SLOT && !shield(Some(i))) || (from_slot == ARMOUR_SLOT && !shield(j))
+        {
+            return false;
+        }
+        self.party[to].slots[to_slot] = Some(i);
+        self.party[from].slots[from_slot] = j;
+        self.carry_sync();
+        true
+    }
+
+    /// One step of the FORCE button (interaction.md, Containers, giving, FORCE: `$EBA6`) on
+    /// member `m`'s hand item; retail runs it once a frame while the button is held. A book:
+    /// +1 charge to each scroll in it that isn't full, −1 FORCE each, until FORCE runs out. A
+    /// scroll: +1 charge, −1 FORCE. Anything else with a condition (not `no_condition`) above
+    /// 1: −1 condition and FORCE + `Rules::force.button_gain` by magic level, capped at max
+    /// FORCE; nothing at max FORCE. Whether anything changed.
+    pub fn force_button(&mut self, m: usize) -> bool {
+        if !self.can_act(m) {
+            return false;
+        }
+        let Some(i) = self.slot(m, HAND) else {
+            return false;
+        };
+        let r = self.rules.rules();
+        let max_force = r.party.max_force;
+        let gain = r
+            .force
+            .button_gain
+            .get(self.party[m].sheet.magic_level.min(10));
+        // retail tests `!=` the maximum; `<` keeps an overfull scroll from growing
+        let not_full = |o: &Object| o.charges < o.max_charges;
+        let o = &self.level.objects[i];
+        let Some(item) = o.beh.item else {
+            return false;
+        };
+        match item.kind {
+            ItemKind::Book => {
+                let mut changed = false;
+                for c in o.contents.clone() {
+                    if !self.level.objects.get(c).is_some_and(not_full) {
+                        continue;
+                    }
+                    let sh = &mut self.party[m].sheet;
+                    if sh.force <= 0 {
+                        break;
+                    }
+                    sh.force -= 1;
+                    self.level.objects[c].charges += 1;
+                    changed = true;
+                }
+                changed
+            }
+            ItemKind::Scroll => {
+                let sh = &mut self.party[m].sheet;
+                if !not_full(o) || sh.force <= 0 {
+                    return false;
+                }
+                sh.force -= 1;
+                self.level.objects[i].charges += 1;
+                true
+            }
+            // retail stops at exactly 1 (a 0 would wrap); we stop at 1 and below
+            _ if o.charges <= 1 || item.no_condition => false,
+            _ => {
+                let sh = &mut self.party[m].sheet;
+                if sh.force >= max_force {
+                    return false;
+                }
+                sh.force = (sh.force + gain).min(max_force);
+                self.level.objects[i].charges -= 1;
+                true
+            }
+        }
+    }
+
     /// Rotate member `m`'s ring (slots 0–15, empty ones too) by `steps`: positive moves
     /// every item one slot down, so slot 1 becomes the hand (panel buttons 0 and 1).
     pub fn rotate_ring(&mut self, m: usize, steps: i32) {
@@ -794,6 +917,25 @@ impl World {
         };
         self.party[m].asleep = false;
         self.eat_or_drink(m, i)
+    }
+
+    /// Would item `i` be eaten or drunk (`consume`)? Food, or a flask holding a potion
+    /// (an empty flask is not).
+    pub fn consumable(&self, i: usize) -> bool {
+        let Some(o) = self.level.objects.get(i) else {
+            return false;
+        };
+        match o.item_kind() {
+            Some(ItemKind::Food) => true,
+            Some(ItemKind::Flask) => self
+                .rules
+                .rules()
+                .potions
+                .frames
+                .get(o.frame as usize)
+                .is_some_and(|s| POTIONS.contains(&s.as_str())),
+            _ => false,
+        }
     }
 
     fn eat_or_drink(&mut self, m: usize, i: usize) -> bool {
