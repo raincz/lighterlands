@@ -64,6 +64,10 @@ pub struct Pieces {
     pub audio: crate::audio::AudioPieces,
     /// Which medium each piece came from: (piece, medium id).
     pub provenance: Vec<(String, String)>,
+    /// The three 16-entry colour-index remap tables the game makes every resident floor and
+    /// wall tile's light copies with: dark, dim, full (party.md, Light, Drawing). Not in any
+    /// data file; each profile reproduces its program's.
+    pub light_luts: &'static [[u8; 16]; 3],
     /// Floor tiles (`floorsc.huf` indices) that show the sky, not ground: the engine draws
     /// a background there instead of a floor (Shadoworlds' starfield).
     pub sky_floor_tiles: &'static [u8],

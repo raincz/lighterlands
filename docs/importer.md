@@ -59,11 +59,11 @@ Content ids of the dumps in `reference/`:
 | `sw-amiga-prog-c560ce7c` | Shadoworlds Amiga program (M5 original) |
 | `sw-amiga-data-39bf8b2b` | Shadoworlds Amiga data disk |
 
-## Bake output (`assets/baked/<game>/`, format 37)
+## Bake output (`assets/baked/<game>/`, format 40)
 
 | Path | Content |
 |---|---|
-| `tiles/floor/NN.pP.lL.png` | floor diamonds, 32×16 RGBA; P = palette (only pairs some level uses), L = 0 source colours, 1–3 the engine's light-remap variants |
+| `tiles/floor/NN.pP.lL.png` | floor diamonds, 32×16 RGBA; P = palette (only pairs some level uses), L = 0 source colours, 1–3 the game's light-remap copies: dark, dim, full (the profile's `light_luts`, each game its own since format 40; party.md, Light, Drawing). Together they reproduce retail's three cell looks exactly, with no palette |
 | `tiles/wall/NN.pP.lL.png` | wall faces, **unsheared** to 16×32 (entries 62–63: 16×47), same P/L scheme |
 | `levels/NN.json` | 14 levels: `palette`, width, height, `floor_ids`/`wall_ids` slot tables, `extra`, per-cell arrays `floor` (floor slot, or −1: outside the level or sky; engine.md), `north`, `west` (wall slot or −1), `sky` (the background image) on levels with sky cells, `ground` (the endless ground around the level) where the game has one, `daylight` (outdoors: the day phase sets the base light; the profile's rule: Shadowlands palette 1, Shadoworlds word `+0x24` ≠ 0 except level index 4) |
 | `tiles/sky/NN.pP.png` | a sky floor tile (the profile's `sky_floor_tiles`) at full light, as a seamless rectangle: Shadoworlds' sky |

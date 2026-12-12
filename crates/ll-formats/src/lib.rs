@@ -72,7 +72,9 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// 37 = magic: the `spell_effect`, `undead`, `freeze_proof` and `ward` components.
 /// 38 = the inventory screen's art (`ui/inventory.json`, `ui/inventory/`).
 /// 39 = the party's sprite per member look (`sprites/<type>/F_NN.mM.pP.png`, `member_looks`).
-pub const BAKE_FORMAT: u32 = 39;
+/// 40 = light remap tables per game (`Pieces::light_luts`): Shadoworlds' tile copies (`.l1`–`.l3`)
+///      and ground tiles now use its own tables (they used Shadowlands').
+pub const BAKE_FORMAT: u32 = 40;
 
 pub(crate) fn be32(d: &[u8], off: usize) -> Result<u32> {
     d.get(off..off + 4)

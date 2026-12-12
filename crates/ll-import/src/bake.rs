@@ -39,15 +39,6 @@ use serde::Serialize;
 use std::fs;
 use std::path::Path;
 
-/// The three 16-entry colour-index remap tables the game applies to every resident floor and
-/// wall tile (Amiga main $3AF0/$3B00/$3B10, routine $3D3A). They are not in any data file, so
-/// they are reproduced here. Entry 0 is identity: transparency survives.
-const LIGHT_LUTS: [[u8; 16]; 3] = [
-    [0, 7, 7, 1, 7, 7, 1, 1, 7, 7, 15, 15, 7, 15, 15, 1],
-    [0, 7, 1, 3, 1, 14, 2, 2, 7, 15, 10, 5, 7, 5, 5, 2],
-    [0, 1, 3, 8, 2, 8, 3, 12, 7, 5, 6, 14, 15, 4, 10, 9],
-];
-
 fn write_png(path: &Path, w: u32, h: u32, rgba: &[u8]) -> Result<()> {
     let f = fs::File::create(path)?;
     let mut e = png::Encoder::new(std::io::BufWriter::new(f), w, h);
@@ -324,11 +315,13 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
             let pal = palettes
                 .get(p)
                 .with_context(|| format!("level palette {p} out of range"))?;
-            for l in 0..=LIGHT_LUTS.len() {
+            for l in 0..=pc.light_luts.len() {
                 let lit: Vec<u8> = if l == 0 {
                     px.clone()
                 } else {
-                    px.iter().map(|&c| LIGHT_LUTS[l - 1][c as usize]).collect()
+                    px.iter()
+                        .map(|&c| pc.light_luts[l - 1][c as usize])
+                        .collect()
                 };
                 let rgba = to_rgba(&lit, pal);
                 write_png(
@@ -437,7 +430,7 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
         fs::create_dir_all(&dir)?;
         for (t, p) in set {
             let px = arc.decode_pixels(t as usize)?;
-            let lit: Vec<u8> = px.iter().map(|&c| LIGHT_LUTS[2][c as usize]).collect();
+            let lit: Vec<u8> = px.iter().map(|&c| pc.light_luts[2][c as usize]).collect();
             let pal = palettes
                 .get(p as usize)
                 .with_context(|| format!("palette {p}"))?;

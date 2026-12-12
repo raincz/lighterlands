@@ -90,7 +90,8 @@
 //!     the WIZARD panel (top right): the wizard's step size in percent of a cell per tick
 //!     (retail 12.5; click < or >, or press , and ., in steps of 6.25 = 16 units, the
 //!     monsters' lattice, up to 50), its magic level (< or >; a game with magic), the
-//!     damage it has taken in all, then
+//!     time of day (TIME: < or > jumps to the start of the previous or next phase, DAWN,
+//!     DAY, DUSK, NIGHT; outdoor levels show it), the damage it has taken in all, then
 //!     the cursor tools; tools override the normal cursor;
 //!     click a tool or press its number to select it, again to go back to the normal cursor
 //!     (Esc also does):
@@ -108,7 +109,7 @@
 //!                     [--wizard [--at X,Y] [--tool N] [--inventory] [--press B]
 //!                     [--magic N] [--cast SPELL:X,Y] [--shoot X,Y] [--companions]
 //!                     [--place M:X,Y]... [--chest]] [--open M]... [--hold M:S]
-//!                     [--walk X,Y] [--kill M]...
+//!                     [--walk X,Y] [--kill M]... [--time PHASE] [--torch]
 //!                     [--size WxH]
 //!                     [--set KEY=VALUE]... [--menu PAGE]
 //!                     [--shot out.png [--ticks N]]
@@ -135,6 +136,9 @@
 //!             walks there, the party following; in wizard mode the leader alone)
 //!   --kill M: member M dies at start, as from a blow (repeatable; a shot of the skull,
 //!             --kill 0..3 of the game over)
+//!   --time PHASE: the day clock at the start of PHASE (dawn, day, dusk, night; default
+//!             day, as a new game); outdoor levels show it
+//!   --torch: a new full torch, lit, into the leader's hand
 //!   --size WxH: a window of this size for this run (over the settings' mode and size)
 //!   --set KEY=VALUE: a setting for this run only, as the settings file writes it
 //!             (e.g. --set player_panel_scale=3, --set plaque_scale=auto)
@@ -165,6 +169,7 @@ use ll_render::winit;
 use ll_render::{Camera, Renderer, ui};
 use ll_sim::behaviour::ItemKind;
 use ll_sim::items::{HAND, Place, SLOTS};
+use ll_sim::light::Phase;
 use ll_sim::magic::{CastClick, CastTarget};
 use ll_sim::panel::{Button, Mode};
 use ll_sim::{CELL, Game, TICK_HZ, World};
@@ -196,6 +201,8 @@ struct Args {
     place: Vec<(usize, f32, f32)>,
     /// A new chest into the wizard's hand, holding its spare torch and ration.
     chest: bool,
+    /// A new lit torch into the leader's hand.
+    torch: bool,
     /// The item on the cursor at start: member, slot.
     hold: Option<(usize, usize)>,
     /// The wizard's magic level (else the rules' `wizard.magic_level`).
@@ -216,6 +223,8 @@ struct Args {
     menu: Option<Page>,
     shot: Option<PathBuf>,
     ticks: u64,
+    /// The day clock set to the start of this phase at start.
+    time: Option<Phase>,
 }
 
 fn parse_args() -> Result<Args> {
@@ -267,6 +276,7 @@ fn parse_args() -> Result<Args> {
                 a.place.push((m.parse()?, x.parse()?, y.parse()?));
             }
             "--chest" => a.chest = true,
+            "--torch" => a.torch = true,
             "--hold" => {
                 let s = v()?;
                 let (m, k) = s.split_once(':').context("--hold M:S")?;
@@ -303,6 +313,13 @@ fn parse_args() -> Result<Args> {
                 a.at = Some((x.parse()?, y.parse()?));
             }
             "--ticks" => a.ticks = v()?.parse()?,
+            "--time" => {
+                let t = v()?;
+                a.time = Some(
+                    Phase::parse(&t)
+                        .with_context(|| format!("--time {t:?}: dawn, day, dusk or night"))?,
+                );
+            }
             "-h" | "--help" => {
                 println!(
                     "{}",
@@ -416,6 +433,12 @@ fn main() -> Result<()> {
         "--walk and --kill need a party ({} has none without --wizard)",
         world.data.game.title()
     );
+    if let Some(p) = args.time {
+        world.set_time(p);
+    }
+    if args.torch {
+        torch_at_start(&mut world)?;
+    }
     for &m in &args.kill {
         anyhow::ensure!(m < world.party.len(), "--kill: no member {m}");
         world.damage_member(m, KILL_DAMAGE);
@@ -471,6 +494,7 @@ fn main() -> Result<()> {
         if !session.smooth_motion() {
             cam.tick_alpha = 1.0;
         }
+        cam.residual = session.residual_light();
         let size = args.size.unwrap_or(session.window_size());
         let (w, h) = size;
         let fmt = ll_render::COLOR_FORMAT;
@@ -492,7 +516,7 @@ fn main() -> Result<()> {
             if !world.party.is_empty() {
                 let mut hud = Hud::new(&gpu, &args.data, fmt)?;
                 hud.set_scale(sc.plaque);
-                let lines = menu_lines(&world.party[0], has_magic(&world));
+                let lines = menu_lines(&world.party[0], has_magic(&world), world.day.phase);
                 let pal = world.data.levels[world.level.index].palette;
                 if let Some(p) = &mut panels {
                     p.scale = sc.panel;
@@ -972,6 +996,7 @@ impl App {
         // drawn position, smoothly every frame (`CameraFollow`); on another level it is
         // there at once
         // (the improvement can be turned off: retail draws them at their tick positions)
+        self.cam.residual = self.settings.residual_light();
         self.cam.tick_alpha = if self.settings.smooth_motion() {
             (self.acc * TICK_HZ).clamp(0.0, 1.0)
         } else {
@@ -1755,19 +1780,23 @@ impl App {
             Zone::Menu(n, col) => {
                 let magic = has_magic(w);
                 match menu(magic).get(n) {
-                    Some(&l @ (Line::Step | Line::Magic)) => {
+                    Some(&l @ (Line::Step | Line::Magic | Line::Time)) => {
                         // the arrows
-                        let line = &menu_lines(&w.party[ME], magic)[n];
+                        let line = &menu_lines(&w.party[ME], magic, w.day.phase)[n];
                         let at = |ch| line.find(ch).map(|i| line[..i].chars().count());
                         let d = match col {
                             c if c.is_some() && c == at('<') => -1,
                             c if c.is_some() && c == at('>') => 1,
                             _ => return,
                         };
-                        if l == Line::Step {
-                            self.change_step(d);
-                        } else {
-                            self.change_magic(d);
+                        match l {
+                            Line::Step => self.change_step(d),
+                            Line::Magic => self.change_magic(d),
+                            _ => {
+                                let p = self.world.day.phase.index() as i32 + d;
+                                self.world
+                                    .set_time(Phase::from_index(p.rem_euclid(4) as usize));
+                            }
                         }
                     }
                     Some(Line::Tool(t)) => self.toggle_tool(*t),
@@ -2045,9 +2074,10 @@ impl ApplicationHandler for App {
                 };
                 let time = self.start.elapsed().as_secs_f32();
                 let magic = has_magic(&self.world);
+                let phase = self.world.day.phase;
                 let lines = (self.world.party.first())
                     .filter(|_| self.wizard_mode())
-                    .map(|m| menu_lines(m, magic));
+                    .map(|m| menu_lines(m, magic, phase));
                 let over = self.game_over().then(|| game_over_lines(&self.world));
                 let sc = self.scales();
                 let dt = self.dt;
@@ -2191,6 +2221,27 @@ fn chest_at_start(world: &mut World) -> Result<()> {
     Ok(())
 }
 
+/// `--torch`: a new full torch into the leader's hand (the hand item into the pack), lit (it
+/// rises to its full light over its first ticks).
+fn torch_at_start(world: &mut World) -> Result<()> {
+    let m = world.leader;
+    anyhow::ensure!(m < world.party.len(), "--torch needs a party");
+    if world.slot(m, HAND).is_some() {
+        let moved = (1..SLOTS).any(|k| world.slot(m, k).is_none() && world.move_slot(m, HAND, k));
+        anyhow::ensure!(moved, "--torch: no free pack slot for the hand item");
+    }
+    world
+        .give_new_item(
+            m,
+            "ttorch",
+            HAND,
+            serde_json::json!({"charges": 36, "max": 36}),
+        )
+        .context("--torch: no torch type")?;
+    anyhow::ensure!(world.toggle_torch(m), "--torch: the torch doesn't light");
+    Ok(())
+}
+
 /// `--shoot`: the hand item goes into the pack, a new bow (50 charges) into the hand, and it
 /// shoots once at the floor point `at` (cells), as a Ctrl+click.
 fn shoot_at_start(world: &mut World, (x, y): (f32, f32)) -> Result<()> {
@@ -2260,6 +2311,8 @@ enum Line {
     Step,
     /// The magic level, with arrows (a game with magic).
     Magic,
+    /// The day phase, with arrows: each jumps to the start of the next or previous phase.
+    Time,
     /// The damage taken in all.
     Damage,
     Tool(Tool),
@@ -2267,13 +2320,14 @@ enum Line {
     Recharge,
 }
 
-/// The wizard panel's lines, in order: the step size, the magic level, the damage taken, the
-/// tools, RECHARGE; the magic ones only in a game with magic.
+/// The wizard panel's lines, in order: the step size, the magic level, the day phase, the
+/// damage taken, the tools, RECHARGE; the magic ones only in a game with magic.
 fn menu(magic: bool) -> Vec<Line> {
     let mut v = vec![Line::Step];
     if magic {
         v.push(Line::Magic);
     }
+    v.push(Line::Time);
     v.push(Line::Damage);
     v.extend(TOOLS.iter().map(|&(t, _)| Line::Tool(t)));
     if magic {
@@ -2287,16 +2341,18 @@ fn has_magic(w: &World) -> bool {
     w.rules.rules().magic.available
 }
 
-/// The wizard panel's text (`menu`): the step size in percent of a cell per tick and the
-/// magic level, with arrows to change them, the damage taken in all, the tools with their
-/// keys, RECHARGE with its key.
-fn menu_lines(m: &ll_sim::party::Member, magic: bool) -> Vec<String> {
+/// The wizard panel's text (`menu`): the step size in percent of a cell per tick, the
+/// magic level and the day phase `time`, with arrows to change them, the damage taken in
+/// all, the tools with their keys, RECHARGE with its key.
+fn menu_lines(m: &ll_sim::party::Member, magic: bool, time: Phase) -> Vec<String> {
     let pct = m.step as f32 * 100.0 / CELL as f32;
     menu(magic)
         .into_iter()
         .map(|l| match l {
             Line::Step => format!("STEP: < {} >", trim_pct(pct)),
             Line::Magic => format!("MAGIK: < {} >", m.sheet.magic_level),
+            // padded to NIGHT's width so the panel and its arrows stay put while cycling
+            Line::Time => format!("TIME: < {:^5} >", time.name()),
             Line::Damage => format!("DMG: {}", m.damage_taken),
             Line::Tool(t) => {
                 let k = TOOLS.iter().position(|&(x, _)| x == t).unwrap_or(0);
@@ -2362,11 +2418,13 @@ mod tests {
         let Some(w) = common::kitted_wizard_in("....\n....", 0.5, 0.5) else {
             return;
         };
-        let l = menu_lines(&w.party[ME], true);
+        let l = menu_lines(&w.party[ME], true, w.day.phase);
         assert_eq!(l[1], "MAGIK: < 4 >");
+        assert_eq!(l[2], "TIME: <  DAY  >", "a new world starts at day");
         assert_eq!(l.last().map(String::as_str), Some("5 RECHARGE"));
-        let l = menu_lines(&w.party[ME], false);
-        assert_eq!(l.len(), 2 + TOOLS.len());
+        let l = menu_lines(&w.party[ME], false, Phase::Dusk);
+        assert_eq!(l.len(), 3 + TOOLS.len());
+        assert_eq!(l[1], "TIME: < DUSK  >");
         assert!(!l.iter().any(|t| t.starts_with("MAGIK")));
         let rules = |magic| match menu_style(Some(0), magic) {
             ui::Style::Menu {
@@ -2374,8 +2432,8 @@ mod tests {
             } => (rules, selected),
             _ => unreachable!(),
         };
-        assert_eq!(rules(true), (1 << 2, Some(3)));
-        assert_eq!(rules(false), (1 << 1, Some(2)));
+        assert_eq!(rules(true), (1 << 3, Some(4)));
+        assert_eq!(rules(false), (1 << 2, Some(3)));
     }
 
     /// `--cast`: the book holding the spell goes into the hand, open at its page, and the

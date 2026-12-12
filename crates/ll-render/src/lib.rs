@@ -3,6 +3,7 @@
 //! headless capture (screenshots and tests) and window surface setup.
 
 pub mod assets;
+pub mod light;
 mod render;
 pub mod surface;
 pub mod ui;

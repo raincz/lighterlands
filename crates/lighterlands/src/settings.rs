@@ -73,6 +73,7 @@ pub enum Id {
     PanelScale,
     PlaqueScale,
     SmoothMotion,
+    Darkness,
 }
 
 /// One setting: how it is stored, shown and offered.
@@ -119,7 +120,7 @@ const VOLUMES: &[(&str, &str)] = &[
 ];
 
 /// Every setting, in menu order within its page.
-pub const SETTINGS: [Setting; 7] = [
+pub const SETTINGS: [Setting; 8] = [
     // read by main.rs (`App::apply_window`): at start and when changed
     Setting {
         id: Id::WindowMode,
@@ -223,6 +224,17 @@ pub const SETTINGS: [Setting; 7] = [
         help: "DRAW CHARACTERS BETWEEN THEIR TICK STEPS",
         inert: false,
     },
+    // read every frame by main.rs (`App::update`: `Camera::residual`); deviations.md D-L8
+    Setting {
+        id: Id::Darkness,
+        key: "darkness",
+        label: "DARKNESS",
+        group: Group::Enhancements,
+        choices: &[("retail", "RETAIL"), ("pitch", "PITCH BLACK")],
+        default: 0,
+        help: "PITCH BLACK: NOTHING SHOWS WHERE NO LIGHT IS",
+        inert: false,
+    },
 ];
 
 impl Id {
@@ -308,6 +320,16 @@ impl Settings {
 
     pub fn smooth_motion(&self) -> bool {
         self.get(Id::SmoothMotion) == 0
+    }
+
+    /// The least light floors and walls get in the lit view (`Camera::residual`): retail's
+    /// faint dark cells, or nothing (pitch black).
+    pub fn residual_light(&self) -> f32 {
+        if self.get(Id::Darkness) == 1 {
+            0.0
+        } else {
+            ll_render::RESIDUAL_LIGHT
+        }
     }
 
     /// Read `key = value` lines (`#` comments, values bare or in double quotes). A line that
@@ -599,6 +621,11 @@ mod tests {
         assert_eq!(s.panel_scale(), None);
         assert_eq!(s.plaque_scale(), None);
         assert!(s.smooth_motion());
+        assert_eq!(
+            s.residual_light(),
+            ll_render::RESIDUAL_LIGHT,
+            "retail darkness"
+        );
         assert_eq!(s.get(Id::MusicVolume), 8, "80");
         // the registry is in `Id` order
         for (k, st) in SETTINGS.iter().enumerate() {
@@ -617,9 +644,12 @@ mod tests {
         s.set(Id::MusicVolume, 3);
         s.set(Id::PanelScale, 4);
         s.set(Id::SmoothMotion, 1);
+        s.set(Id::Darkness, 1);
         let text = s.serialize();
         assert!(text.contains("music_volume = 30\n"), "{text}");
         assert!(text.contains("window_mode = \"fullscreen\"\n"), "{text}");
+        assert!(text.contains("darkness = \"pitch\"\n"), "{text}");
+        assert_eq!(s.residual_light(), 0.0);
         let (back, warnings) = Settings::parse(&text);
         assert_eq!(back, s);
         assert!(warnings.is_empty(), "{warnings:?}");

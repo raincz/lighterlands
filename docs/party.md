@@ -104,7 +104,7 @@ Read by hand from the executables; not yet independently reviewed.
 ## Light
 
 **Map flag bits 0–1 = light: 0 dark, 1 dim, 2 bright.** Nothing writes 3.
-- **Rendering.** `draw_floor` picks the floor tile copy at slot base + `(bits << 8)`, and those copies are made with the remap tables `$3AF0`/`$3B00`/`$3B10` (dark, dim, full; levels.md). Walls read the same bits.
+- **Rendering.** The bits pick one of three pre-remapped copies of each floor and wall tile, and decide whether an object is drawn or blacked out. A dark cell is black but for faint detail in two near-black colours, and what stands in it is a black shape (see Drawing below).
 - **Monsters.** The monster light-zone rule (movement.md) therefore means: light-sensitive monsters keep to lit cells.
 
 **When light is recomputed.** `light_dirty` (`$33070`) is consumed once per main-loop iteration: `light_reset` `$B70E`, then `light_sources` `$B646`. It is set by:
@@ -135,6 +135,29 @@ A lit object that moves without any of these leaves its old light pattern behind
 - Intensity I makes a cell bright when I ≥ its threshold. A cell that fails the threshold becomes dim, unless it is already bright, and the spread stops there.
 - Walls block, including diagonal corners (a diagonal passes if either L-shaped path is open).
 - **So:** a bright disc of radius ≈ I/16 cells and a one-cell dim rim. Light never darkens a cell.
+- **The tree's format** (`light_spread_node` `$B80E`): a node is a mask byte (bit 7 N, 6 NE, 5 E, 4 SE, 3 S, 2 SW, 1 W, 0 NW; edge tests `$B86A`), a threshold byte, then one word per set bit from bit 7 down: the child node's offset from `$B932`, or a negative word for a leaf. The root (`$FF`, threshold 0) always makes the source's own cell bright. A leaf child is made bright with no threshold of its own, once its parent passed and the edge is open. The dim test reads the cell's bits as they were before this spread reached it, so dim never overwrites bright **[static]**.
+- **Per cell, in open ground,** the tree reduces to two thresholds per offset from the source: the cell is bright when I ≥ B, dim when D ≤ I < B (D is the parent's threshold), dark below D. Both tables are symmetric under mirroring and swapping x and y. They reach 15 cells (I up to `$E2`), and a cell's level only rises with I. B is close to 16 × distance: never more than 1 above it, and up to 23 below it at the far diagonals. The quadrant (x right, y down, hex), computed from the tree and matching every count in the table below and the captures:
+
+  ```
+  B   x=0  1  2  3  4  5  6  7  8  9  a  b  c  d  e  f      D   x=0  1  2  3  4  5  6  7  8  9  a  b  c  d  e  f
+  y=0   00 10 20 30 40 50 60 70 80 90 a0 b0 c0 d0 e0 e0          00 00 10 20 30 40 50 60 70 80 90 a0 b0 c0 d0 e0
+    1   10 17 24 33 33 52 61 71 81 91 a1 b1 c1 d1 e1 e1          00 00 17 24 33 40 52 61 71 80 91 a1 b1 c1 d1 e1
+    2   20 24 2d 3a 48 56 65 74 74 94 a3 b3 c3 d2 e2 e2          10 17 17 2d 3a 48 56 65 74 81 94 a3 b3 c1 d2 e2
+    3   30 33 3a 44 44 5d 6b 7a 89 98 a7 b6 c6 d5 d5 e2          20 24 2d 2d 44 48 5d 6b 7a 89 98 a7 b6 c3 d5 e2
+    4   40 33 48 44 5b 66 73 81 8f 9e ac bb ca da d5             30 33 3a 44 44 5b 66 73 81 8f 98 ac bb c6 d5
+    5   50 52 56 5d 66 71 7d 8a 97 a5 b3 c1 c1 df da             40 40 48 48 5b 5b 71 7d 8a 97 9e b3 c1 ca da
+    6   60 61 65 6b 73 7d 88 94 a0 ad bb c8 d7 d7 df             50 52 56 5d 66 71 71 88 94 97 a5 b3 c8 d7 df
+    7   70 71 74 7a 81 8a 94 9e aa b6 ad bb de de                60 61 65 6b 73 7d 88 88 94 a0 ad bb c8 de
+    8   80 81 74 89 8f 97 a0 aa b5 c1 cd da da de                70 71 74 7a 81 8a 94 94 9e aa b6 cd da de
+    9   90 91 94 98 9e a5 ad b6 c1 cc d7 d7 da                   80 80 81 89 8f 97 97 a0 aa b5 c1 d7 da
+    a   a0 a1 a3 a7 ac b3 bb ad cd d7 e2 e2                      90 91 94 98 98 9e a5 ad b6 c1 cc e2
+    b   b0 b1 b3 b6 bb c1 c8 bb da d7 e2 e2                      a0 a1 a3 a7 ac b3 b3 bb cd d7 e2 e2
+    c   c0 c1 c3 c6 ca c1 d7 de da da                            b0 b1 b3 b6 bb c1 c8 c8 da da
+    d   d0 d1 d2 d5 da df d7 de de                               c0 c1 c1 c3 c6 ca d7 de de
+    e   e0 e1 e2 d5 d5 da df                                     d0 d1 d2 d5 d5 da df
+    f   e0 e1 e2 e2                                              e0 e1 e2 e2
+  ```
+  Behind walls the result depends on which tree paths stay open, so a cell can stay dark where an unobstructed straight line would reach it. The cell bits are all the game keeps: no intensity per cell is stored anywhere, so the 0/1/2 result is the whole of retail's light field.
 
 | Intensity | Bright cells | Dim cells | Source |
 |---|---|---|---|
@@ -149,7 +172,11 @@ A lit object that moves without any of these leaves its old light pattern behind
 
 Confirmed in the emulator for torches (P1; `tools/retail_cases/P1_P2.py`, at night on level 1, where the base light is 0 as in a dungeon): at fuel 36 the bright patch is a 5×5 square minus its 4 corners (rows 3-5-5-5-3, centred on the holder's cell) with a one-cell dim rim of 16. Against a north wall it is cut to 13 bright and 9 dim. At fuel 13 it is 5 bright and 8 dim.
 
-**The final room (level 13) has no special light.** Seen in a longplay: the room is dark at night and "lights up" when the party walks in with light. In the emulator (`tools/retail_cases/FINALROOM.py`, night, monsters hidden) its two east-wall torches keep about 20 of its 49 cells bright, and a carried torch (21 bright cells) brings it to 38 bright, 9 dim, 2 dark. The two lights simply add up in a small room. The level holds no other emitters, and `light_sources` has no level-specific case.
+**The final room (level 13) has no special light; what lights it up is the day.** Seen in a longplay: the room is dark at night and "lights up" when the party walks in. Level 13 is an outdoor level (palette index 1), so the day phase sets its base light.
+- **Night** (`tools/retail_cases/FINALROOM.py`, monsters hidden): its two east-wall torches keep about 20 of its 49 cells bright, and a carried torch (21 bright cells) brings it to 38 bright, 9 dim, 2 dark. The two lights simply add up in a small room. The level holds no other emitters, and `light_sources` has no level-specific case.
+- **Across a dawn** (`tools/retail_cases/FINALROOM_DAY.py`, the party inside without light, the night cut short by poking the countdown): at night the room is 22 dark, 7 dim, 20 bright and the party is drawn as black shapes. The tick dawn begins every cell is at least dim (29 dim, 20 bright: the torches' patch over the dawn's base light) and the party shows. When day begins, 60 ticks later, all 49 cells are bright, as they are by day before the night was poked. Confirmed in the emulator.
+- **So** the longplay's room most likely lit up because dawn came while the party walked in: a dawn lights the whole room within one tick, and the day follows about 5 s later **[inferred]**: the longplay's clock wasn't read, but nothing else in the game lights the room.
+- **Harness note:** the light grid read while the game recomputes it can show a half-done state (all base light with no torch patch, or the old rows below the new ones); those reads were one tick long and are left out above.
 
 **Visibility uses the same tree** (`$C3A4`, intensity `$50` from the leader's cell): 113 cells in open ground, cut by walls. Its extent is x/y within 6 of the leader's cell, rows 1-7-9-11-11-11-13-11-11-11-9-7-1. The visible bit is bit 7 of `map_slots` (`map_flags` + `$34B58`, `$C3FE`), not of the light/flags plane. It ignores light: the set is identical in total darkness (palette 0), with LIGHT at level 4 and with a lit torch in hand (confirmed in the emulator, R1_magic_1).
 - **Clicks:** a click on a cell outside this set is ignored. Shadoworlds' head-lamp beam aim obeys the same rule: its cursor handlers test the same `map_slots` bit 7 (SW `$C3E0`/`$C576`; shadoworlds-mechanics.md).
@@ -164,6 +191,47 @@ It is recomputed when the view recentres and when the leader changes cell.
 
 **Reading needs light.** Examining a sign in a cell with light 0 draws the message box in colour 7 on colour 7: solid black, with no readable text. The same sign by day shows its text on the usual beige box (confirmed in the emulator, P8; `tools/retail_cases/P8.py`; the box and the light test: [ui.md](ui.md), Messages).
 - **Shadoworlds** draws its examine box with a black interior, a blue bevelled frame (highlight `$68E`) and green text (`$262`). The game is paused while it is shown (tick 166 held for 1.5 s; shadoworlds.md).
+
+### Drawing
+
+The picture shows exactly the three cell levels. Nothing is shaded per pixel and nothing blends between cells: each floor tile and wall face is one of three pre-remapped copies, and each object is drawn either in its own colours or as a black shape.
+
+**The three copies.** At level load every resident floor tile (slot `$300` bytes) and wall tile (slot `$780`) is decoded, copied three times, and each copy remapped through one 16-entry index table (`$3D3A`; floors at `$3BD4`, walls at `$3CF6`). Copy 0 uses `$3AF0` (dark), copy 1 `$3B00` (dim), copy 2 `$3B10` (full). The same bytes are in DOS `MAIN.EXE` at 0x1FBBA. **[static]**
+
+| source index | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| dark `$3AF0` | 0 | 7 | 7 | 1 | 7 | 7 | 1 | 1 | 7 | 7 | 15 | 15 | 7 | 15 | 15 | 1 |
+| dim `$3B00` | 0 | 7 | 1 | 3 | 1 | 14 | 2 | 2 | 7 | 15 | 10 | 5 | 7 | 5 | 5 | 2 |
+| full `$3B10` | 0 | 1 | 3 | 8 | 2 | 8 | 3 | 12 | 7 | 5 | 6 | 14 | 15 | 4 | 10 | 9 |
+
+- **The full table is not one-to-one** (sources 3 and 5 both become 8, sources 2 and 6 both 3), and the dim colour of each pair differs. So the dim picture can't be computed from the full-light colours alone; it needs the tile's source indices, i.e. its own copy.
+- **Dark is near black.** The dark table sends every colour to 7, 1 or 15. In all five Shadowlands palettes colour 7 is black and colours 1 and 15 are near black, no channel above 2 of 7 (ST `$011` dark teal and `$210` dark brown in palette 0, the dungeons; `$110` and `$210` in palette 1, outdoors). In the captures (LIGHT, below) level 1 at night is 75 % black, 20 % (68,34,0) and 4 % (34,34,0), mean luminance 12 against 72 by day; a dark dungeon is mostly (0,34,34) dark teal and black, mean luminance 17–19 (the Amiga shows the ST colours doubled into 4 bits). What stays is a faint outline of the floor pattern and the wall courses.
+- **Dim** keeps the art readable in darker, hue-shifted colours (level 1 at dawn: mean luminance 43). **Full** is the art's natural look.
+
+**Floors** (`draw_floor` `$9FB4`, its full pass `$A08C`): the cell's bits pick the copy at the floor slot + `bits << 8`. A cell outside the level proper (view class `$278BA+$140` bit 7 clear) instead draws the beyond tile `$26B12` with no remap at all: its source colours 7 and 15, black and dark brown, at every light level and time of day. **[static]**; seen in the LIGHT captures (the brown speckle in the corner of the dungeon shots).
+
+**Walls** (`draw_walls_full` `$A13A`, `draw_walls_incremental` `$A1E2`): per view cell, the cell's bits pick the copy offset 0, `$280` or `$500` (`$A132`), and with it the cell draws its own north wall and the west wall of the cell east of it (x+1). These are the two faces the fixed view sees: the north edge's face turned to +y and the west edge's face turned to −x. **So every visible wall face is lit by the cell in front of it**, on the side it faces; the cell behind the wall plays no part. A corridor's far wall is lit by the corridor; its near wall shows the light of the cells outside the corridor (in the captures it is cut away near the party). Cut walls (the colour 11 line, `$A344`/`$A35E`) are drawn the same at any light. **[static]**, consistent with every capture.
+
+**Objects** (`draw_object` `$D76E` → the blitters at `$6150`, `$62AC` and their clipped and party variants, which all make the same test): the light is that of the object's own cell (map flags at the record's `+0x02`/`+0x04` cell, kept in `$62AA`). **[static]**, confirmed in the emulator (LIGHT).
+- **Light 1 or 2:** drawn normally, in its own colours. Objects have no dim version: a member, a monster or an item in a dim cell looks exactly as in a bright one.
+- **Light 0:** a silhouette. The blit builds a mask from the four planes and fills it with planes 0–2 set and plane 3 clear (`$68F2`/`$6C08` → `$8B9E`/`$8F7A`, minterms `$DFC` and `$D0C`): colour 7, black. Members, monsters, trees and items in the dark are black shapes, seen against the dark floor's teal or brown outline (FINALROOM, LIGHT).
+- **Never blacked out:** modules with class byte `+0x24` bit 2 (class word bit 10, `$614F`): the doors (`tdoor`, `tnsdoor`, `tsdoor`, `tsdoor1`) and the teleporter; and records with `+0x15` bit 7 (drawn unshaded: spell projectiles, monster fireballs, a casting member; magic.md). In the captures a closed door in a dark cell shows its planks and studs in full colour beside members drawn black.
+- **An object in teleporter contact** (record `+0x14` bit 2, `$614E`) takes another path at any light: a silhouette in colour 8 (`$8B8E`, `$8F6A`: planes 0–2 clear, plane 3 set), a pale colour in every palette (`$677` in palette 0) **[static]**.
+- Lit emitters light their own cell (a one-cell mark or a spread with a bright centre), so a lit torch or fireball is never blacked out.
+- **Not affected by light:** the panels, portraits, cursor and the cut lines.
+
+**Shadoworlds** draws the same way (floor `$B126`, the object test at `$F31A`/`$F41A`) with its own three tables at `$4416`/`$4426`/`$4436` (made by `$46AA`; DOS `SW.EXE` 0x2447A). Its tile art uses another index space, so Shadowlands' tables give it wrong colours (its station grid comes out green instead of blue). Its beyond tile is drawn as copy 0 of the level's beyond floor tile, the dark copy (`$4586` stores the slot base; `$B140`) **[static]**. Its never-blacked-out modules are the same doors, the teleporter and `fountain` (class `$4E00`).
+
+| source index | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| dark `$4416` | 0 | 7 | 7 | 7 | 7 | 3 | 2 | 12 | 7 | 2 | 7 | 7 | 7 | 15 | 5 | 13 |
+| dim `$4426` | 0 | 2 | 7 | 15 | 7 | 14 | 3 | 3 | 7 | 15 | 13 | 2 | 2 | 5 | 4 | 6 |
+| full `$4436` | 0 | 12 | 13 | 11 | 2 | 8 | 14 | 1 | 7 | 5 | 6 | 3 | 15 | 4 | 10 | 9 |
+
+**Reference captures** (`tools/retail_cases/LIGHT.py`, `LIGHT_L1.py`; screenshots, the light bits of a block of cells per scene, the visible set and the raw map flags in `assets/analysis/skr/checks/LIGHT/<scene dir>/log.txt`). Confirmed in the emulator:
+- **`corridor/`** (retail level 2's tiles and palette as level 1, walls redrawn: a one-cell corridor with a lit wall torch at fuel 36): `corridor.png`, the torch lights 5 bright cells and 2 dim, along the corridor only. The walls' faces and floor show the three copies side by side; members in the bright and the dim cells are drawn alike; the far member, in the dark, is a black shape. `corridor_dark.png`: the torch out, everything dark.
+- **`room/`** (a 10×11 room with a closed door in its east wall): `room_torch.png`, the leader holds a lit torch: 21 bright, 16 dim (the 5×5-less-corners patch and its rim), a member in the dark drawn black while the door in the dark is drawn in colour; an item in a dim cell in colour. `room_dark.png`: total darkness, all four members black shapes, the door still in colour. `room_light60.png`: the leader's LIGHT at `$60`: the room fills (96 bright, 11 dim in the block, nothing outside its walls).
+- **`l1/`** (retail level 1 at the start, monsters hidden): `day.png` all bright, `dawn.png` all dim (base light 1), `night.png` all dark with the party and the trees as black shapes, `night_torch.png` the leader's torch: 21 bright, 16 dim.
 
 ### Day and night
 `$B608`, at the start of every game tick:

@@ -32,6 +32,15 @@ game game-sl --game sl --ticks 20
 game game-sw --game sw --ticks 20
 game game-party --game sl --size 1280x720 --ticks 5
 game game-party-hd --game sl --size 1920x1080 --ticks 5
+# level 1 outdoors through the day clock (game-party is day, as a new game starts): dusk half
+# way through, night (and with the leader's torch lit); the final room (level 13) by day and night,
+# the night also with the darkness setting at pitch black (the default is retail's faint residual)
+game game-dusk --game sl --time dusk --size 1280x720 --ticks 30
+game game-night --game sl --time night --size 1280x720 --ticks 5
+game game-night-torch --game sl --time night --torch --size 1280x720 --ticks 5
+game game-final-day --game sl --wizard --level 13 --at 43.5,30.5 --size 1280x720 --ticks 5
+game game-final-night --game sl --wizard --level 13 --at 43.5,30.5 --time night --size 1280x720 --ticks 5
+game game-final-night-pitch --game sl --wizard --level 13 --at 43.5,30.5 --time night --set darkness=pitch --size 1280x720 --ticks 5
 game game-party-walk --game sl --walk 12.5,13.5 --size 1280x720 --ticks 16
 game game-party-assemble --game sl --press 5 --size 1280x720 --ticks 40
 game game-party-skull --game sl --kill 2 --size 1280x720 --ticks 20

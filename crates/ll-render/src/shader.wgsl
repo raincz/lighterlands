@@ -2,8 +2,6 @@
 //
 // World units: 1 = one map cell. X = map x, Z = map y, Y = up.
 
-struct Light { pos_radius: vec4<f32> };
-
 struct Globals {
     view_proj: mat4x4<f32>,
     // xz: horizontal unit vector from focus towards the camera; w: floor edge mode (0–2)
@@ -12,12 +10,17 @@ struct Globals {
     cam_right: vec4<f32>,
     // x, z: focus point; z: cutaway enabled; w: lighting enabled
     focus: vec4<f32>,
-    // x: world units per screen pixel horizontally (1/S), y: vertical (1/(S·cos pitch)), z: ambient, w: time
+    // x: world units per screen pixel horizontally (1/S), y: vertical (1/(S·cos pitch)),
+    // z: the residual light floors and walls never fall below (render.rs `RESIDUAL_LIGHT`;
+    // 0 = pitch black), w: time
     params: vec4<f32>,
-    // x: number of lights; y: level width in cells (floor image mapping); z: 1 = ground
-    // around the level (the floor image's last layer)
+    // rgb: the base light (render.rs `ambient(World::daylight)`: 0 at night and in
+    // dungeons); w: how much the light field adds (1 at night and in dungeons, 0 by day,
+    // when every cell is fully lit)
+    ambient: vec4<f32>,
+    // x: unused; y: level width in cells (floor image mapping); z: 1 = ground around the
+    // level (the floor image's last layer); w: light map texels per cell
     light_count: vec4<u32>,
-    lights: array<Light, 128>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -25,24 +28,91 @@ struct Globals {
 @group(1) @binding(0) var floor_tex: texture_2d_array<f32>;
 @group(1) @binding(1) var wall_tex: texture_2d_array<f32>;
 @group(1) @binding(2) var atlas: texture_2d<f32>;
+// the sim's light field, light_count.w texels per cell (render.rs `light::lightmap`)
+@group(1) @binding(3) var light_map: texture_2d<f32>;
+// per cell: bit 0 west edge closed, bit 1 north edge closed (`light::wall_bits`)
+@group(1) @binding(4) var wall_map: texture_2d<u32>;
 
-fn light_at(p: vec3<f32>) -> vec3<f32> {
+// A cell's closed edges; off the map everything is closed.
+fn cell_walls(c: vec2<i32>) -> u32 {
+    let d = vec2<i32>(textureDimensions(wall_map));
+    if (any(c < vec2<i32>(0)) || any(c >= d)) {
+        return 3u;
+    }
+    return textureLoad(wall_map, c, 0).r;
+}
+
+// One straight step from cell c by s (one of ±x, ±y): is its edge open?
+fn straight_open(c: vec2<i32>, s: vec2<i32>) -> bool {
+    if (s.x == 1) {
+        return (cell_walls(c + vec2<i32>(1, 0)) & 1u) == 0u;
+    } else if (s.x == -1) {
+        return (cell_walls(c) & 1u) == 0u;
+    } else if (s.y == 1) {
+        return (cell_walls(c + vec2<i32>(0, 1)) & 2u) == 0u;
+    }
+    return (cell_walls(c) & 2u) == 0u;
+}
+
+// One step from cell c by d (each −1, 0 or 1): the sim's step_open (a diagonal passes if
+// either L-shaped path is open).
+fn step_open(c: vec2<i32>, d: vec2<i32>) -> bool {
+    if (d.x == 0 || d.y == 0) {
+        return straight_open(c, d);
+    }
+    let dx = vec2<i32>(d.x, 0);
+    let dy = vec2<i32>(0, d.y);
+    return (straight_open(c, dx) && straight_open(c + dx, dy))
+        || (straight_open(c, dy) && straight_open(c + dy, dx));
+}
+
+// The light field at floor point p (cells), seen from cell `home`: bilinear over the four
+// texels around p, keeping only those in `home` or a cell one open step from it, so no
+// light crosses a wall (light.rs `sample` is the same on the CPU).
+fn field_at(p: vec2<f32>, home: vec2<i32>) -> vec3<f32> {
+    let sub = i32(g.light_count.w);
+    let t = p * f32(sub) - 0.5;
+    let i0 = vec2<i32>(floor(t));
+    let f = t - floor(t);
+    let dims = vec2<i32>(textureDimensions(light_map));
+    var acc = vec3<f32>(0.0);
+    var sum = 0.0;
+    for (var k = 0; k < 4; k = k + 1) {
+        let o = vec2<i32>(k & 1, k >> 1u);
+        let ti = i0 + o;
+        let wx = select(1.0 - f.x, f.x, o.x == 1);
+        let wy = select(1.0 - f.y, f.y, o.y == 1);
+        let cell = vec2<i32>(floor(vec2<f32>(ti) / f32(sub)));
+        let d = cell - home;
+        if (max(abs(d.x), abs(d.y)) > 1) {
+            continue;
+        }
+        if ((d.x != 0 || d.y != 0) && !step_open(home, d)) {
+            continue;
+        }
+        if (all(ti >= vec2<i32>(0)) && all(ti < dims)) {
+            acc = acc + wx * wy * textureLoad(light_map, ti, 0).rgb;
+        }
+        sum = sum + wx * wy;
+    }
+    return acc / max(sum, 0.0001);
+}
+
+// The light at floor point p seen from its own cell: the day's base light plus the light
+// field (nothing at night or in a dungeon where no light reaches: black). What objects get.
+fn light_at(p: vec2<f32>) -> vec3<f32> {
     if (g.focus.w < 0.5) {
         return vec3<f32>(1.0);
     }
-    var l = vec3<f32>(g.params.z);
-    let n = g.light_count.x;
-    for (var i = 0u; i < n; i = i + 1u) {
-        let lp = g.lights[i].pos_radius;
-        let d = distance(p, lp.xyz);
-        let r = lp.w;
-        // bright core with a soft edge, plus a long dim tail
-        let core = 1.0 - smoothstep(0.55 * r, r, d);
-        let t = clamp(1.0 - d / (2.2 * r), 0.0, 1.0);
-        let tail = 0.28 * t * t;
-        l = l + vec3<f32>(1.0, 0.86, 0.62) * max(core, tail);
-    }
-    return min(l, vec3<f32>(1.25));
+    let home = vec2<i32>(floor(p));
+    return g.ambient.rgb + g.ambient.w * min(field_at(p, home), vec3<f32>(1.0));
+}
+
+// The light of floors and walls: light_at, never below the residual light (params.z), as
+// retail's dark cells keep a faint outline of the art (party.md, Drawing). A max, not a
+// sum: lit areas are untouched, and only what lies below the residual is raised to it.
+fn surface_light_at(p: vec2<f32>) -> vec3<f32> {
+    return max(light_at(p), vec3<f32>(g.params.z));
 }
 
 // ---------------------------------------------------------------- world (floors + walls)
@@ -57,6 +127,8 @@ struct WorldIn {
     // (along0, along1, h0, h1) with along = x + z (none when h0 > h1); kinds 2/3: zw = the
     // stairs cell centre
     @location(3) aux: vec4<f32>,
+    // walls: the face's horizontal normal (x, z), either side; else 0
+    @location(4) nrm: vec2<f32>,
 };
 
 struct WorldOut {
@@ -65,6 +137,7 @@ struct WorldOut {
     @location(1) info: vec3<f32>,
     @location(2) world: vec3<f32>,
     @location(3) aux: vec4<f32>,
+    @location(4) nrm: vec2<f32>,
 };
 
 @vertex
@@ -75,6 +148,7 @@ fn vs_world(v: WorldIn) -> WorldOut {
     o.info = v.info;
     o.world = v.pos;
     o.aux = v.aux;
+    o.nrm = v.nrm;
     return o;
 }
 
@@ -140,7 +214,14 @@ fn fs_world(v: WorldOut, @builtin(front_facing) front: bool) -> @location(0) vec
             discard;
         }
     }
-    return vec4<f32>(c.rgb * light_at(v.world), 1.0);
+    // a wall face is lit by the cell in front of it, on the side it is seen from (as
+    // retail's; party.md, Drawing)
+    var lp = v.world.xz;
+    if (dot(v.nrm, v.nrm) > 0.25) {
+        let side = select(-1.0, 1.0, dot(v.nrm, g.cam_back.xz) >= 0.0);
+        lp = lp + v.nrm * side * 0.02;
+    }
+    return vec4<f32>(c.rgb * surface_light_at(lp), 1.0);
 }
 
 // ---------------------------------------------------------------- sprites
@@ -171,6 +252,9 @@ struct SpriteIn {
     // 1 slide along the edge, 2 lift into the lintel, 3 swing on the hinge at the rect's
     // start, 4 fade out in place), y open amount 0–1, z slide direction ±1
     @location(4) motion: vec4<f32>,
+    // its light: read at (x, z) (cells); z = 1 drawn unlit (a shining emitter); w: on a wall
+    // along X (1) or Z (2), read from the side it is seen from
+    @location(5) light: vec4<f32>,
 };
 
 struct SpriteOut {
@@ -193,6 +277,7 @@ struct SpriteOut {
     @location(9) wpos: vec3<f32>,
     @location(10) @interpolate(flat) knee: vec4<f32>,
     @location(11) @interpolate(flat) prof: vec4<f32>,
+    @location(12) @interpolate(flat) light: vec4<f32>,
 };
 
 // Inverse of the original projection (screen = ((x+y)·16, (y−x)·8) per cell, vertical
@@ -350,6 +435,7 @@ fn vs_sprite(@builtin(vertex_index) vi: u32, s: SpriteIn) -> SpriteOut {
     o.mode = s.extra.z;
     o.keep = s.extra.w;
     o.anchor = s.anchor;
+    o.light = s.light;
     o.walls = select(0u, u32(s.motion.w + 0.5), mode == 0 && s.motion.x < 0.5);
     if (s.motion.x < 0.5 && mode != 12 && mode != 13) {
         o.door = vec2<f32>(0.0);
@@ -522,7 +608,25 @@ fn fs_sprite(v: SpriteOut, @builtin(front_facing) front: bool) -> @location(0) v
     if (v.mode > 1.5 && v.mode < 7.5 && v.keep < 0.5 && cut_away(v.world)) {
         discard;
     }
-    var rgb = c.rgb * light_at(v.world);
+    var rgb = c.rgb;
+    if (v.light.z < 0.5) {
+        var lp = v.light.xy;
+        // on a wall: from the cell on the side it is seen from
+        if (v.light.w > 1.5) {
+            lp.x = floor(lp.x + 0.5) + select(-0.02, 0.02, g.cam_back.x >= 0.0);
+        } else if (v.light.w > 0.5) {
+            lp.y = floor(lp.y + 0.5) + select(-0.02, 0.02, g.cam_back.z >= 0.0);
+        }
+        // the brighter of its point and its cell's centre: an object in a lit cell is never
+        // black for standing at the cell's dim edge; one in a dark cell stays black, a black
+        // shape against the faint dark floor (retail's silhouette; party.md, Drawing). What
+        // hangs on a wall (doors, decals, torches) is lit like the wall, residual included.
+        var lt = max(light_at(lp), light_at(floor(lp) + vec2<f32>(0.5)));
+        if (v.light.w > 0.5) {
+            lt = max(lt, vec3<f32>(g.params.z));
+        }
+        rgb = rgb * lt;
+    }
     if (v.tint > 1.5) {
         rgb = mix(rgb, vec3<f32>(1.0, 0.85, 0.2), 0.5);
     } else if (v.tint > 0.5) {

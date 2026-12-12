@@ -303,6 +303,15 @@ intensity = [[0, 0], [3, 14], [8, 22], [16, 32], [20, 36]]
 lit_min_fuel = 2            # at fuel 1 the torch goes out and can't be relit
 fade_per_tick = 16          # lighting raises the light by 16 a tick, putting out lowers it (P2)
 
+[day]
+# party.md "Day and night" ($B608 at the start of every game tick; confirmed in the emulator, T5):
+# the phase countdown $358CE runs down, then the phase $358C8 advances. Lengths $B63E; the base
+# light `light_reset` ($B70E) gives every cell of an outdoor level (palette index 1: levels 1, 7,
+# 13) in each phase. A new game starts at the beginning of day ($3846).
+phase_ticks = [60, 16250, 60, 16250]   # dawn, day, dusk, night
+base_light = [1, 2, 1, 0]              # dawn dim, day bright, dusk dim, night dark
+start_phase = 1
+
 [items]
 # party.md "Winning": using the code-14 key on the code-14 lock (level 13) plays the ending
 ending_key_code = 14

@@ -25,7 +25,36 @@ pub fn wall_height(rows: u32) -> f32 {
 
 pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-const MAX_LIGHTS: usize = 128;
+/// The lit view's base light (rgb) and how much the light field adds (w), for daylight
+/// `day` (`World::daylight`: 0 night or a dungeon, 1 day). By day every cell is fully lit,
+/// as retail's day draws every outdoor cell bright, and the lights add nothing; at night
+/// and in dungeons only the lights show, and where none reaches is black. Between them
+/// (dawn, dusk) the light warms a little (D-L6).
+fn ambient(day: f32) -> [f32; 4] {
+    let a = day;
+    let warm = 4.0 * day * (1.0 - day) * DAWN_TINT;
+    [
+        a,
+        a * (1.0 - 0.18 * warm),
+        a * (1.0 - 0.4 * warm),
+        1.0 - day,
+    ]
+}
+
+/// How strongly dawn and dusk warm the light, at their midpoint.
+const DAWN_TINT: f32 = 1.0;
+
+/// Retail's residual light (party.md, Drawing: a dark cell is near black but for a faint
+/// outline of the art): the least light a floor or wall gets in the lit view, in linear
+/// light. Floors and walls take `max(light, RESIDUAL_LIGHT)`, so it shows only where the
+/// light field is below it (dungeons, night outdoors) and never brightens a lit area;
+/// objects don't get it and stay black shapes in the dark (`Camera::residual`). Chosen by
+/// its on-screen result, through the sRGB curve (steep near black: linear 0.004 on a white
+/// texel is sRGB 13 of 255, 5 %): a dark dungeon (level 3) averages sRGB 7 (2.7 %), its
+/// brightest art 13; level 1's night ground averages under 2, at most 9. The layout and
+/// the walls barely show, no detail (0.003 is fainter still, the night ground at most 7;
+/// 0.008 starts to show the floor's pattern, the dungeon's art up to 22).
+pub const RESIDUAL_LIGHT: f32 = 0.004;
 
 #[derive(Clone, Copy)]
 pub struct Camera {
@@ -35,7 +64,13 @@ pub struct Camera {
     /// Screen pixels per original pixel.
     pub zoom: f32,
     pub cutaway: bool,
+    /// Draw the play light (the sim's light field; black where no light reaches) rather
+    /// than everything fully lit.
     pub lighting: bool,
+    /// The least light floors and walls get in the lit view (linear): `RESIDUAL_LIGHT`, as
+    /// retail's faint dark cells, or 0 for pitch-black darkness (the game's `darkness`
+    /// setting). Objects never get it: in the dark they are black shapes.
+    pub residual: f32,
     pub show_hidden: bool,
     /// Tile colour variant (0 source, 1–3 original remap tables).
     pub variant: u32,
@@ -70,6 +105,7 @@ impl Camera {
             zoom: 2.0,
             cutaway: true,
             lighting: false,
+            residual: RESIDUAL_LIGHT,
             show_hidden: false,
             variant: 3,
             floor_edges: 0,
@@ -136,8 +172,10 @@ struct Globals {
     cam_right: [f32; 4],
     focus: [f32; 4],
     params: [f32; 4],
+    ambient: [f32; 4],
+    /// x unused, y level width (cells), z 1 = ground around the level, w lightmap texels
+    /// per cell (`light::SUB`)
     light_count: [u32; 4],
-    lights: [[f32; 4]; MAX_LIGHTS],
 }
 
 #[repr(C)]
@@ -150,6 +188,9 @@ struct WorldVertex {
     /// doorway window (along0, along1, h0, h1) with along = x + z; stairs pieces: (–, –,
     /// cell centre x, z).
     aux: [f32; 4],
+    /// Walls: the face's normal (x, z), either side; the shader lights the face from the
+    /// cell on the side it is seen from. Floors and the rest: 0.
+    nrm: [f32; 2],
 }
 
 #[repr(C)]
@@ -162,6 +203,10 @@ struct SpriteInstance {
     /// Door animation (see shader.wgsl): kind (0 none, 1 slide, 2 lift, 3 swing), open
     /// amount 0–1, slide direction ±1, unused.
     motion: [f32; 4],
+    /// Its light (`sprite_light`): read from the light field at (x, z) (cells); z = 1: drawn
+    /// unlit (a shining emitter); w: on a wall along X (1) or Z (2), read from the cell on
+    /// the side it is seen from, else 0.
+    light: [f32; 4],
 }
 
 pub struct Gpu {
@@ -212,6 +257,12 @@ struct LevelGpu {
     images: LevelImages,
     /// The level's sky background, if it has one.
     sky: Option<wgpu::BindGroup>,
+    /// The light field (`light::lightmap`, RGBA16F) and the cells' closed edges
+    /// (`light::wall_bits`, R8Uint), with what was last uploaded to each.
+    lightmap: wgpu::Texture,
+    wallmap: wgpu::Texture,
+    light_last: Vec<u16>,
+    walls_last: Vec<u8>,
 }
 
 pub struct Renderer {
@@ -243,6 +294,8 @@ pub struct Renderer {
     door_clock: Option<(std::time::Instant, usize)>,
     /// Debug: show every door at this open amount.
     pub door_override: Option<f32>,
+    /// The lights' shown intensities, easing towards the sim's.
+    light_ease: crate::light::LightEase,
 }
 
 impl Renderer {
@@ -289,6 +342,26 @@ impl Renderer {
                 tex_entry(0, wgpu::TextureViewDimension::D2Array),
                 tex_entry(1, wgpu::TextureViewDimension::D2Array),
                 tex_entry(2, wgpu::TextureViewDimension::D2),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Uint,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -308,7 +381,7 @@ impl Renderer {
             blend: None,
             write_mask: wgpu::ColorWrites::ALL,
         })];
-        let world_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x3, 3 => Float32x4];
+        let world_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x3, 3 => Float32x4, 4 => Float32x2];
         let world_pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("world"),
             layout: Some(&layout),
@@ -372,7 +445,7 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
-        let sprite_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4];
+        let sprite_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4];
         let sprite_pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("sprites"),
             layout: Some(&layout),
@@ -579,6 +652,7 @@ impl Renderer {
             door_open: Default::default(),
             door_clock: None,
             door_override: None,
+            light_ease: Default::default(),
             data_dir: data_dir.to_path_buf(),
             world_pipeline,
             floor_pipeline,
@@ -663,7 +737,7 @@ impl Renderer {
             &images.floors.rgba,
             "floors",
         );
-        let wall_view = Self::texture_array(gpu, WALL_W, WALL_H, 16, &images.walls, "walls");
+        let walls_view = Self::texture_array(gpu, WALL_W, WALL_H, 16, &images.walls, "walls");
         let atlas_view = Self::texture_array(
             gpu,
             images.atlas.w,
@@ -672,17 +746,55 @@ impl Renderer {
             &images.atlas.rgba,
             "atlas",
         );
+        let (lw, lh) = (
+            world.level.width.max(1) as u32,
+            world.level.height.max(1) as u32,
+        );
+        let plain = |label, w, h, format| {
+            gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            })
+        };
+        let sub = crate::light::SUB as u32;
+        let lightmap = plain(
+            "lightmap",
+            lw * sub,
+            lh * sub,
+            wgpu::TextureFormat::Rgba16Float,
+        );
+        let wallmap = plain("wallmap", lw, lh, wgpu::TextureFormat::R8Uint);
+        let light_view = lightmap.create_view(&Default::default());
+        let wall_view = wallmap.create_view(&Default::default());
         let tex_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("level textures"),
             layout: &self.tex_layout,
             entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&light_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&wall_view),
+                },
                 wgpu::BindGroupEntry {
                     binding: 0,
                     resource: wgpu::BindingResource::TextureView(&floor_view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&wall_view),
+                    resource: wgpu::BindingResource::TextureView(&walls_view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
@@ -738,6 +850,10 @@ impl Renderer {
             tex_group,
             images,
             sky,
+            lightmap,
+            wallmap,
+            light_last: Vec::new(),
+            walls_last: Vec::new(),
         });
         Ok(())
     }
@@ -853,6 +969,52 @@ impl Renderer {
         }
     }
 
+    /// Bring the level's lightmap and closed edges up to date (uploads only what changed):
+    /// the sim's light sources as drawn (`light::drawn_sources`), their intensities eased.
+    fn update_light(&mut self, gpu: &Gpu, world: &World, cam: &Camera) {
+        let mut sources = crate::light::drawn_sources(world, cam.tick_alpha);
+        self.light_ease.ease(&mut sources, world.level.index);
+        let map = crate::light::lightmap(&world.level, &sources, &crate::light::falloff());
+        let texels = crate::light::to_f16(&map);
+        let bits = crate::light::wall_bits(&world.level);
+        let lvl = self.level.as_mut().unwrap();
+        let (w, h) = (
+            world.level.width.max(1) as u32,
+            world.level.height.max(1) as u32,
+        );
+        let sub = crate::light::SUB as u32;
+        let write = |tex: &wgpu::Texture, data: &[u8], bpr: u32, w: u32, h: u32| {
+            gpu.queue.write_texture(
+                tex.as_image_copy(),
+                data,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bpr),
+                    rows_per_image: Some(h),
+                },
+                wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+            );
+        };
+        if texels != lvl.light_last && texels.len() == (w * h * sub * sub * 4) as usize {
+            write(
+                &lvl.lightmap,
+                bytemuck::cast_slice(&texels),
+                w * sub * 8,
+                w * sub,
+                h * sub,
+            );
+            lvl.light_last = texels;
+        }
+        if bits != lvl.walls_last && bits.len() == (w * h) as usize {
+            write(&lvl.wallmap, &bits, w, w, h);
+            lvl.walls_last = bits;
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn render_scene(
         &mut self,
@@ -883,6 +1045,9 @@ impl Renderer {
             });
             self.depth = Some((w, h, t.create_view(&Default::default())));
         }
+        if cam.lighting {
+            self.update_light(gpu, world, cam);
+        }
         let lvl = self.level.as_ref().unwrap();
 
         // globals
@@ -898,75 +1063,19 @@ impl Renderer {
             cam.cutaway as u32 as f32,
             cam.lighting as u32 as f32,
         ];
-        g.params = [1.0 / S, 1.0 / (S * PITCH.cos()), 0.05, time];
-        let mut n = 0;
-        // the party's own light (the wizard's): the light play uses, at the member
-        for m in world.members_here() {
-            if let Some(gl) = m.body.glow.filter(|_| m.body.lit && !m.body.hidden) {
-                let (dx, dy) = drawn_at(m, cam.tick_alpha);
-                let (x, z) = (dx as f32 / CELL as f32, dy as f32 / CELL as f32);
-                g.lights[n] = [x, 1.2, z, (gl.intensity as f32 / 8.0).clamp(1.5, 6.0)];
-                n += 1;
-            }
-            // its LIGHT spell, rising, holding and fading as the sim's cell light has it
-            if let Some(l) = m.light.filter(|l| l.intensity > 0 && !m.body.hidden) {
-                let (dx, dy) = drawn_at(m, cam.tick_alpha);
-                let (x, z) = (dx as f32 / CELL as f32, dy as f32 / CELL as f32);
-                g.lights[n] = [x, 1.2, z, (l.intensity as f32 / 8.0).clamp(1.5, 6.0)];
-                n += 1;
-            }
-        }
-        // without a party, a debug light follows the focus, so the lit view is explorable
-        if world.party.is_empty() {
-            g.lights[n] = [cam.focus.x, 1.2, cam.focus.y, 3.5];
-            n += 1;
-        }
-        for o in &world.level.objects {
-            if n >= MAX_LIGHTS {
-                break;
-            }
-            if let Some(em) = o.beh.light
-                && o.lit
-                && !o.hidden
-            {
-                let light = o
-                    .params
-                    .get("light")
-                    .and_then(|v| v.as_f64())
-                    .map_or(em.intensity, |v| v as f32);
-                // on the torch's side of its wall (south of an X-wall, west of a Z-wall),
-                // so wall occlusion will know which room it lights
-                let (mut lx, mut lz) = (o.x as f32 / CELL as f32, o.y as f32 / CELL as f32);
-                match placement(o, false) {
-                    (6, a, _) => lz = a[2] + 0.15,
-                    (7, a, _) => lx = a[0] - 0.15,
-                    _ => {}
-                }
-                g.lights[n] = [lx, 1.0, lz, (light / 8.0).clamp(1.5, 6.0)];
-                n += 1;
-            } else if let Some(gl) = o.glow.filter(|_| o.beh.spell_effect.is_some())
-                && o.lit
-                && !o.hidden
-                && !o.carried
-            {
-                // a spell effect's glow (a fireball's bright cell in flight, its burst, the
-                // monsters' fireballs too; lightning, the UNDEAD bolt), as the sim's cell
-                // light has it; a one-cell mark lights about its cell, dim or bright
-                let r = match gl.mark {
-                    0 => (gl.intensity as f32 / 8.0).clamp(1.5, 6.0),
-                    1 => 0.6,
-                    _ => 0.9,
-                };
-                g.lights[n] = [o.x as f32 / CELL as f32, 0.6, o.y as f32 / CELL as f32, r];
-                n += 1;
-            }
-        }
+        g.params = [1.0 / S, 1.0 / (S * PITCH.cos()), cam.residual, time];
+        g.ambient = ambient(world.daylight(cam.tick_alpha));
         let ground = world
             .data
             .levels
             .get(world.level.index)
             .is_some_and(|l| l.ground.is_some());
-        g.light_count = [n as u32, world.level.width as u32, ground as u32, 0];
+        g.light_count = [
+            0,
+            world.level.width as u32,
+            ground as u32,
+            crate::light::SUB as u32,
+        ];
         gpu.queue
             .write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&g));
         if lvl.sky.is_some() {
@@ -1071,6 +1180,18 @@ impl Renderer {
     }
 }
 
+/// A vertical face's horizontal normal (x, z) through points a, b, c (either side); 0 for
+/// a face that isn't vertical.
+fn face_normal(a: Vec3, b: Vec3, c: Vec3) -> [f32; 2] {
+    let n = (b - a).cross(c - a);
+    let h = glam::Vec2::new(n.x, n.z);
+    if n.y.abs() > 0.1 * n.length() || h.length() < 1e-6 {
+        return [0.0; 2];
+    }
+    let h = h.normalize();
+    [h.x, h.y]
+}
+
 /// Floors first (returned count), then walls.
 fn build_world_mesh(world: &World, wall_rows: &[u32; 16]) -> (Vec<WorldVertex>, u32) {
     let lvl = &world.level;
@@ -1079,12 +1200,14 @@ fn build_world_mesh(world: &World, wall_rows: &[u32; 16]) -> (Vec<WorldVertex>, 
                 uv: [[f32; 2]; 4],
                 info: [f32; 3],
                 aux: [f32; 4]| {
+        let nrm = face_normal(p[0], p[1], p[2]);
         for i in [0, 1, 2, 0, 2, 3] {
             out.push(WorldVertex {
                 pos: p[i].to_array(),
                 uv: uv[i],
                 info,
                 aux,
+                nrm,
             });
         }
     };
@@ -1122,6 +1245,7 @@ fn build_world_mesh(world: &World, wall_rows: &[u32; 16]) -> (Vec<WorldVertex>, 
         let tri = |out: &mut Vec<WorldVertex>, p: [Vec3; 3], slot: u8| {
             let rows = wall_rows[slot as usize];
             let top = wall_height(rows);
+            let nrm = face_normal(p[0], p[1], p[2]);
             for (i, q) in p.iter().enumerate() {
                 // uv.x along the edge (any consistent direction), uv.y from the wall top
                 let u = [0.0, 1.0, 1.0][i];
@@ -1130,6 +1254,7 @@ fn build_world_mesh(world: &World, wall_rows: &[u32; 16]) -> (Vec<WorldVertex>, 
                     uv: [u, 1.0 - q.y / top],
                     info: [slot as f32, 2.0, rows as f32 / WALL_H as f32],
                     aux: centre,
+                    nrm,
                 });
             }
         };
@@ -1541,7 +1666,7 @@ fn build_sprites(
     img: &LevelImages,
     door_open: &std::collections::HashMap<usize, f32>,
 ) -> Vec<SpriteInstance> {
-    let mut out = Vec::new();
+    let mut out: Vec<SpriteInstance> = Vec::new();
     let rails = rail_layout(world, cam);
     // the level's objects, then the party members on it (index usize::MAX: never a door,
     // a rail or the hover target)
@@ -1558,7 +1683,15 @@ fn build_sprites(
         .collect();
     let members = drawn.iter().map(|(b, look)| (usize::MAX, b, Some(*look)));
     let objects = (world.level.objects.iter().enumerate()).map(|(oi, o)| (oi, o, None));
+    // each object's instances get its light once they are all pushed (the loop has many
+    // ways out)
+    let (mut lit_from, mut lit) = (0, [0.0; 4]);
     for (oi, o, look) in objects.chain(members) {
+        for s in &mut out[lit_from..] {
+            s.light = lit;
+        }
+        lit_from = out.len();
+        lit = sprite_light(o);
         // tint: 0 normal, 1 hidden (debug), 2 hovered (debug)
         let tint = if cam.highlight == Some(oi) {
             2.0
@@ -1653,6 +1786,7 @@ fn build_sprites(
                     (r[1] + r[3]) as f32 / ah,
                 );
                 out.push(SpriteInstance {
+                    light: [0.0; 4],
                     anchor,
                     rect: [x0, top - flat.h as f32, x0 + info.w as f32, top],
                     uvr: [u0, v0, u1, v1],
@@ -1692,6 +1826,7 @@ fn build_sprites(
                 let (ox, oy) = (o.x as f32 / CELL as f32, o.y as f32 / CELL as f32);
                 let y_bottom = -(info.y_off as f32);
                 out.push(SpriteInstance {
+                    light: [0.0; 4],
                     motion: [0.0; 4],
                     anchor: [ox, 0.0, oy],
                     rect: [x0, y_bottom, x0 + info.w as f32, y_bottom + info.h as f32],
@@ -1711,6 +1846,7 @@ fn build_sprites(
                     [(entry, &wd.entry, re, 4.0), (side, &wd.side, rs, 5.0)]
                 {
                     out.push(SpriteInstance {
+                        light: [0.0; 4],
                         motion: [0.0; 4],
                         anchor,
                         rect: [0.0, face.top_px - face.h as f32, face.w as f32, face.top_px],
@@ -1790,6 +1926,7 @@ fn build_sprites(
                 let (ox, oz) = (ox + dx, oz + dz);
                 // the top: a rectangle over the footprint at the top's height (mode 15)
                 out.push(SpriteInstance {
+                    light: [0.0; 4],
                     motion: [0.0; 4],
                     anchor: [ox + cx - ex, 0.0, oz + cz - ez],
                     rect: [0.0, 0.0, 2.0 * ex, 2.0 * ez],
@@ -1818,6 +1955,7 @@ fn build_sprites(
                     for (px, img_) in [(cx - sx_, z_shown), (cx + sx_, z_copy)] {
                         if let Some(r) = img_ {
                             out.push(SpriteInstance {
+                                light: [0.0; 4],
                                 motion: [0.0; 4],
                                 anchor: [ox + px, 0.0, oz + z0],
                                 rect: side_rect,
@@ -1832,6 +1970,7 @@ fn build_sprites(
                     for (pz, img_) in [(cz + sz_, x_shown), (cz - sz_, x_copy)] {
                         if let Some(r) = img_ {
                             out.push(SpriteInstance {
+                                light: [0.0; 4],
                                 motion: [0.0; 4],
                                 anchor: [ox + x0, 0.0, oz + pz],
                                 rect: side_rect,
@@ -1847,6 +1986,7 @@ fn build_sprites(
                     let (sx, sy) = (16.0 * (bx_ + bz_), 8.0 * (bx_ - bz_));
                     let r0 = Camera::new().right();
                     out.push(SpriteInstance {
+                        light: [0.0; 4],
                         motion: [0.0, 0.0, r0.x, r0.z],
                         anchor: [ox + bx_, 0.0, oz + bz_],
                         rect: [
@@ -1889,6 +2029,7 @@ fn build_sprites(
                 for &(a, b, bits) in &piece.runs {
                     let (d0, d1) = (b[0] - a[0], b[1] - a[1]);
                     out.push(SpriteInstance {
+                        light: [0.0; 4],
                         motion: [0.0, 0.0, knee[0], knee[1]],
                         anchor: [a[0], 0.0, a[1]],
                         rect: [d0, d1, rail_h, rp.tube_px],
@@ -1897,6 +2038,7 @@ fn build_sprites(
                     });
                     // the drawn shadow is about two rows deep: 1/8 cell across a run
                     out.push(SpriteInstance {
+                        light: [0.0; 4],
                         motion: [0.0; 4],
                         anchor: [a[0] + lx, 0.0, a[1] + lz],
                         rect: [d0, d1, 0.0, 0.125],
@@ -1914,6 +2056,7 @@ fn build_sprites(
                     // rail, mitred with it at the knee; the base plate stays the original image
                     let anchor = [ox + p.at[0], 0.0, oz + p.at[1]];
                     out.push(SpriteInstance {
+                        light: [0.0; 4],
                         motion: [rail_h - 1.0, 0.0, anchor[0], anchor[2]],
                         anchor,
                         rect: [0.0, 0.0, 1.0, rp.tube_px],
@@ -1941,6 +2084,7 @@ fn build_sprites(
                             continue;
                         }
                         out.push(SpriteInstance {
+                            light: [0.0; 4],
                             motion: [0.0; 4],
                             anchor,
                             rect: [l, rb, r, rt],
@@ -1958,6 +2102,7 @@ fn build_sprites(
                 .get(&(o.type_name.clone(), f, fi, Variant::Floor))
         {
             out.push(SpriteInstance {
+                light: [0.0; 4],
                 motion: [0.0; 4],
                 anchor: [ox, 0.0, oz],
                 rect: full_rect,
@@ -1975,6 +2120,7 @@ fn build_sprites(
             {
                 let (sx, sy) = (16.0 * (fp.dx + fp.dz), 8.0 * (fp.dx - fp.dz));
                 out.push(SpriteInstance {
+                    light: [0.0; 4],
                     motion: [0.0; 4],
                     anchor: [ox + fp.dx, 0.0, oz + fp.dz],
                     rect: [
@@ -2023,6 +2169,7 @@ fn build_sprites(
                 flat.top_px - sy - sx / 2.0
             };
             out.push(SpriteInstance {
+                light: [0.0; 4],
                 motion: [0.0; 4],
                 anchor,
                 rect: [x0, top - flat.h as f32, x0 + info.w as f32, top],
@@ -2067,6 +2214,7 @@ fn build_sprites(
                 // texture rows: v0 at the top, v1 at the bottom
                 let v_ground = v1 - (-y_bottom / info.h as f32) * (v1 - v0);
                 out.push(SpriteInstance {
+                    light: [0.0; 4],
                     motion,
                     anchor,
                     rect: [x0, y_bottom, x0 + info.w as f32, 0.0],
@@ -2074,6 +2222,7 @@ fn build_sprites(
                     extra,
                 });
                 out.push(SpriteInstance {
+                    light: [0.0; 4],
                     motion,
                     anchor,
                     rect: [x0, 0.0, x0 + info.w as f32, top],
@@ -2082,6 +2231,7 @@ fn build_sprites(
                 });
             } else {
                 out.push(SpriteInstance {
+                    light: [0.0; 4],
                     motion,
                     anchor,
                     rect: [x0, y_bottom, x0 + info.w as f32, top],
@@ -2092,6 +2242,7 @@ fn build_sprites(
             continue;
         }
         out.push(SpriteInstance {
+            light: [0.0; 4],
             motion: [0.0; 4],
             anchor,
             rect: [x0, y_bottom, x0 + info.w as f32, top],
@@ -2099,7 +2250,29 @@ fn build_sprites(
             extra,
         });
     }
+    for s in &mut out[lit_from..] {
+        s.light = lit;
+    }
     out
+}
+
+/// Where a sprite's light is read (`SpriteInstance::light`). As retail, an object is lit
+/// by its own cell (party.md, Drawing), here by the brighter of the light field at its
+/// point and at its cell's centre (so in a dark cell it is black, and against lit ground
+/// behind it a silhouette, as an unlit thing in front of a light is; D-L7); shining
+/// emitters (lit torches, spell objects in flight, glowing marks) are drawn unlit, so they
+/// show in the dark as their light does. Objects on a wall, doors included, read the cell
+/// on the side the wall is seen from, as the wall does.
+fn sprite_light(o: &ll_sim::Object) -> [f32; 4] {
+    let shining = (o.lit && o.glow.is_some() && !o.beh.creature) || o.beh.spell_effect.is_some();
+    // on a wall: the shader reads the side it is seen from, across the nearest wall line
+    let axis = match placement(o, false).0 {
+        2 | 4 | 6 => 1.0,
+        3 | 5 | 7 => 2.0,
+        _ => 0.0,
+    };
+    let (x, z) = (o.x as f32 / CELL as f32, o.y as f32 / CELL as f32);
+    [x, z, shining as u32 as f32, axis]
 }
 
 /// Data shared by both front-ends.

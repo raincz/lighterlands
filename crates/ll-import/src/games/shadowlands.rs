@@ -9,6 +9,15 @@ use anyhow::{Context, Result};
 use ll_formats::{level, module};
 
 /// What retail type `kind` is to the engine. Types without engine behaviour yet are props.
+/// The light remap tables (Amiga SKR `light_lut` `$3AF0`/`$3B00`/`$3B10`, made into the tile
+/// copies by `$3D3A`; the same bytes in DOS `MAIN.EXE` 0x1FBBA): dark, dim, full. Entry 0 is
+/// identity, so transparency survives.
+pub const LIGHT_LUTS: [[u8; 16]; 3] = [
+    [0, 7, 7, 1, 7, 7, 1, 1, 7, 7, 15, 15, 7, 15, 15, 1],
+    [0, 7, 1, 3, 1, 14, 2, 2, 7, 15, 10, 5, 7, 5, 5, 2],
+    [0, 1, 3, 8, 2, 8, 3, 12, 7, 5, 6, 14, 15, 4, 10, 9],
+];
+
 pub fn type_info(kind: u16) -> TypeInfo {
     let (archetype, mount) = match kind {
         1 => ("torch", "wall_upright"),              // ttorch
@@ -124,6 +133,7 @@ pub fn load(s: &Sources) -> Result<Pieces> {
         text: get("text.dat", false)?,
         font,
         audio,
+        light_luts: &LIGHT_LUTS,
         sky_floor_tiles: &[],
         beyond: beyond_tile(s, &mut provenance).map_or(Beyond::None, Beyond::Program),
         // level 1's gravestones (cells 48,8 and 26,17): grass greens 2, 4, 7 and the grave

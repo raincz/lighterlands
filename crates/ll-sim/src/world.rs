@@ -280,8 +280,12 @@ pub struct Level {
     pub events: Vec<Event>,
     /// Bumped whenever a wall is removed (destroyable walls), so renderers rebuild.
     pub walls_version: u32,
-    /// Outdoors: the day phase sets the base light.
+    /// Outdoors: the day phase sets the base light (the bake's `daylight`: Shadowlands'
+    /// palette index 1, levels 1, 7, 13).
     pub daylight: bool,
+    /// The day phase's base light (`DayClock::base_light`), kept up to date by the world;
+    /// the cells' base light where `daylight`.
+    pub day_light: u8,
     /// Cell light, 0 dark, 1 dim, 2 bright, row-major (`crate::light`).
     pub light: Vec<u8>,
 }
@@ -302,6 +306,7 @@ impl Level {
             events: Vec::new(),
             walls_version: 0,
             daylight: false,
+            day_light: 2,
             light: Vec::new(),
         }
     }
@@ -389,6 +394,9 @@ pub struct World {
     /// context cursor's floor click and the held keys set it; the right leg, a leader change
     /// and the leader's death clear it.
     pub follow: bool,
+    /// The day clock (`crate::light::DayClock`): runs on every level, lights only the
+    /// outdoor ones.
+    pub day: crate::light::DayClock,
 }
 
 impl World {
@@ -400,6 +408,7 @@ impl World {
     /// A world on a level built elsewhere (synthetic test levels).
     pub fn with_level(data: Arc<GameData>, level: Level) -> Self {
         let rules = game_rules(data.game);
+        let day = crate::light::DayClock::new_game(&rules.rules().day);
         let mut w = World {
             data,
             level,
@@ -414,9 +423,48 @@ impl World {
             won: false,
             released: Vec::new(),
             follow: false,
+            day,
         };
+        w.sync_day_light();
         w.level.init();
         w
+    }
+
+    /// The current level's base light from the day clock.
+    fn sync_day_light(&mut self) {
+        self.level.day_light = self.day.base_light(&self.rules.rules().day);
+    }
+
+    /// Set the clock to the beginning of phase `p` (wizard mode, `--time`), and relight.
+    pub fn set_time(&mut self, p: crate::light::Phase) {
+        self.day = crate::light::DayClock::at(&self.rules.rules().day, p);
+        self.sync_day_light();
+        self.relight_all();
+    }
+
+    /// How bright the current level's base light is for the picture, 0 (night, or any
+    /// dungeon) to 1 (day), `alpha` of the way to the next tick: outdoors it follows the day
+    /// clock, blending smoothly through dawn and dusk (eased over the phase) rather than in
+    /// the play light's one dim step (D-L6).
+    pub fn daylight(&self, alpha: f32) -> f32 {
+        if !self.level.daylight {
+            return 0.0;
+        }
+        let day = &self.rules.rules().day;
+        let p = self.day.progress(day, alpha);
+        let ease = p * p * (3.0 - 2.0 * p);
+        let full = |l: u8| l as f32 / 2.0;
+        let i = self.day.phase.index();
+        let next = crate::light::Phase::from_index(i + 1).index();
+        match self.day.phase {
+            // the cross-fades: from this phase's neighbours' light, through its own
+            crate::light::Phase::Dawn | crate::light::Phase::Dusk => {
+                let prev = (i + 3) % 4;
+                full(day.base_light[prev])
+                    + (full(day.base_light[next]) - full(day.base_light[prev])) * ease
+            }
+            _ => full(day.base_light[i]),
+        }
     }
 
     /// Put a new object of type `type_name` at (x, y) on the current level, after the
@@ -521,6 +569,7 @@ impl World {
             events: Vec::new(),
             walls_version: 0,
             daylight: lf.daylight,
+            day_light: 2,
             light: Vec::new(),
         };
         for i in 0..level.objects.len() {
@@ -552,6 +601,7 @@ impl World {
             .unwrap_or_else(|| Self::build_level(&self.data, index));
         let left = std::mem::replace(&mut self.level, next);
         self.stored.insert(left.index, left);
+        self.sync_day_light();
         self.level.init();
     }
 
@@ -719,28 +769,17 @@ impl World {
     /// the object loop, the use queue, the gates, then the members' pending damage.
     pub fn step(&mut self) {
         self.tick += 1;
+        // the day clock (`$B608`, at the start of every game tick, on any level); a phase
+        // change sets retail's `light_dirty`, but the light is recomputed every tick anyway
+        // (D-L5)
+        if self.day.tick(&self.rules.rules().day) {
+            self.sync_day_light();
+        }
         for mb in &mut self.party {
             mb.recent_taken = [0, mb.recent_taken[0]];
             mb.recent_dealt = [0, mb.recent_dealt[0]];
         }
-        // party light: the wizard's own, and LIGHT spells (`light_sources` `$B646`: a member
-        // here, not in transit, lights its cell with the spell's current intensity)
-        let carried: Vec<_> = self
-            .members_here()
-            .filter(|m| m.body.lit && !m.body.hidden)
-            .filter_map(|m| m.body.glow.map(|g| (m.body.cell(), g)))
-            .chain(self.members_here().filter_map(|m| {
-                let l = m.light.filter(|l| l.intensity > 0)?;
-                (!m.body.hidden && m.body.transit == 0).then(|| {
-                    let g = crate::light::Glow {
-                        intensity: l.intensity.clamp(0, 255) as u8,
-                        mark: 0,
-                    };
-                    (m.body.cell(), g)
-                })
-            }))
-            .collect();
-        self.level.relight_with(carried);
+        self.relight_all();
         self.party_life_tick();
         self.party_tick();
         self.carry_sync();
@@ -753,6 +792,53 @@ impl World {
         self.apply_damage();
         // a leader who left hands on the lead, or the game follows the party
         self.leader_check();
+    }
+
+    /// Recompute the current level's light: the base light, its emitters, and the party's
+    /// light (`World::light_sources`).
+    fn relight_all(&mut self) {
+        let s = self.light_sources();
+        self.level.relight_from(&s);
+    }
+
+    /// Every light source on the current level, the one list play's cell light and the
+    /// picture's light field are both computed from (design.md, Light: one model for play
+    /// and picture): the level's shining objects (`Level::sources`; carried torches among
+    /// them, at their carrier), then the party's light: the wizard's own, and LIGHT spells
+    /// (`light_sources` `$B646`: a member here, not in transit, lights its cell with the
+    /// spell's current intensity).
+    pub fn light_sources(&self) -> Vec<crate::light::LightSource> {
+        use crate::light::{Glow, LightKind, LightOwner, LightSource};
+        let mut out = self.level.sources();
+        for (k, m) in self.party.iter().enumerate() {
+            if m.level != self.level.index || m.body.hidden {
+                continue;
+            }
+            let b = &m.body;
+            if let Some(g) = b.glow.filter(|_| b.lit) {
+                out.push(LightSource::new(
+                    b.x,
+                    b.y,
+                    g,
+                    LightKind::Fire,
+                    LightOwner::Member(k),
+                ));
+            }
+            if let Some(l) = m.light.filter(|l| l.intensity > 0 && b.transit == 0) {
+                let g = Glow {
+                    intensity: l.intensity.clamp(0, 255) as u8,
+                    mark: 0,
+                };
+                out.push(LightSource::new(
+                    b.x,
+                    b.y,
+                    g,
+                    LightKind::Magic,
+                    LightOwner::Spell(k),
+                ));
+            }
+        }
+        out
     }
 
     fn update_objects(&mut self) {

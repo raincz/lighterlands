@@ -12,7 +12,9 @@
 //!                   invisible ones (destroyable walls, exits, unshown teleporters,
 //!                   invisible plates)
 //!   U / T           use / take the hovered object        [ / ]   previous / next level
-//!   L  lighting on/off    C  wall cutaway    V  tile colour variant
+//!   L  play light on/off (off: fully lit, for browsing; on: the sim's light field, black
+//!      where no light reaches, as the game shows it)
+//!   C  wall cutaway    V  tile colour variant
 //!   H  show hidden objects, and tint secret ones (wall bricks, destroyable walls, exits)
 //!   G  floor tile edges: retail / seamless / grout
 //!   Space  pause          F  fast-forward (×8)   M  supersampling 1×–4×
@@ -32,6 +34,7 @@
 //!             (a sign a click can't reach, e.g. level 1's 10014 under 12068)
 //!   --door-open T: show every door at open amount T (0–1), to inspect the door animation
 //!   --sky-drift N: sky tiles the background drifts while the view crosses the level (default 3)
+//!   --lit: start with the play light on (L)
 
 use anyhow::{Context, Result, bail};
 use ll_input::{CameraControl, Command, click_command, command_for, pick};

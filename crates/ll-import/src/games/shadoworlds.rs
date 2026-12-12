@@ -29,6 +29,15 @@ mod g {
 
 /// Module class bits 15–14: `0x8000` alone is a monster (shared AI); `0xc000` is furniture
 /// (columns, tables, trees: `tcolumn`, `ttable`, `ttree`, type 77).
+/// The light remap tables: dark, dim, full (Amiga `$4416`/`$4426`/`$4436`, made into the tile
+/// copies by `$46AA`; the same bytes in DOS `SW.EXE` 0x2447A). Not Shadowlands' tables: the
+/// tile art's index space differs (party.md, Light, Drawing).
+pub const LIGHT_LUTS: [[u8; 16]; 3] = [
+    [0, 7, 7, 7, 7, 3, 2, 12, 7, 2, 7, 7, 7, 15, 5, 13],
+    [0, 2, 7, 15, 7, 14, 3, 3, 7, 15, 13, 2, 2, 5, 4, 6],
+    [0, 12, 13, 11, 2, 8, 14, 1, 7, 5, 6, 3, 15, 4, 10, 9],
+];
+
 const CLASS_KIND: u16 = 0xc000;
 const CLASS_MONSTER: u16 = 0x8000;
 /// Module class flag: wall-mounted.
@@ -155,6 +164,7 @@ pub fn load(s: &Sources) -> Result<Pieces> {
         text: get("text.dat", g::TEXT_EN)?,
         font,
         audio,
+        light_luts: &LIGHT_LUTS,
         // the starfield around the stations (levels 1–6 and 12)
         sky_floor_tiles: &[22],
         // each level names its beyond tile (the program's own, a starfield left over from

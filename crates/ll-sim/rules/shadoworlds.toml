@@ -16,6 +16,12 @@ game = "shadoworlds"
 # the cell from another buffer (main $3D48: (pointer $1B596) + $2803A); not traced.
 enabled = false
 
+[day]
+# shadoworlds-mechanics.md "Day and night" ($CEEA; W9): the same four phases and base light, but
+# 30 / 1625 / 30 / 1625 ticks; outdoors only on levels 7, 8, 9 (the bake's `daylight`). Where a
+# new game starts in the cycle isn't traced (the start phase is inherited: day).
+phase_ticks = [30, 1625, 30, 1625]
+
 [items]
 # Shadowlands' winning lock; Shadoworlds' ending isn't mapped (TODO shadoworlds-mechanics.md)
 ending_key_code = -1

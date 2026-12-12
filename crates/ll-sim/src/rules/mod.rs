@@ -45,6 +45,7 @@ pub struct Rules {
     pub survival: Survival,
     pub potions: Potions,
     pub torch: Torch,
+    pub day: Day,
     pub items: Items,
     pub magic: Magic,
     pub monsters: Monsters,
@@ -362,6 +363,18 @@ pub struct Torch {
     pub lit_min_fuel: i32,
     /// Lighting and putting out change the light by this much per tick.
     pub fade_per_tick: i32,
+}
+
+/// The day phases (party.md "Day and night"; `crate::light::DayClock`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Day {
+    /// Each phase's length in ticks: dawn, day, dusk, night.
+    pub phase_ticks: [u32; 4],
+    /// Each phase's base cell light on an outdoor level (0 dark, 1 dim, 2 bright).
+    pub base_light: [u8; 4],
+    /// The phase a new game starts at (at its beginning): 0 dawn, 1 day, 2 dusk, 3 night.
+    pub start_phase: u8,
 }
 
 /// Items (interaction.md).
@@ -692,6 +705,12 @@ impl Rules {
             if self.magic.cast_script(i).is_none() {
                 bail!("magic.spell {:?}: no magic.script {}", sp.name, sp.script);
             }
+        }
+        if self.day.phase_ticks.contains(&0) {
+            bail!("day.phase_ticks must be non-zero");
+        }
+        if self.day.start_phase > 3 || self.day.base_light.iter().any(|&l| l > 2) {
+            bail!("day.start_phase must be 0-3, day.base_light 0-2");
         }
         if self.magic.damage_power_div == 0 || self.magic.damage_level_div == 0 {
             bail!("magic damage divisors must be non-zero");

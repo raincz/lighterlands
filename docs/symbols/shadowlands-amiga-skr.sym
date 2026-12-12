@@ -81,6 +81,7 @@ $3990   level_set_gates             points $33000 at the current level's gate li
 $39A0   level_load_modules          mark the types of on-level records (+0x1B = 0), set every other module_ptrs entry to -1, load the needed modules
 $3AB4   object_count_recount        recount used records into object_count_m1
 $3AF0   light_lut                   [data] light index-remap LUTs ($3B00, $3B10)
+$3D3A   tile_light_remap            remap d0+1 bytes of 4-bpp tile pixels at a1 through the 16-entry table a2 (the light copies: $3AF0 dark, $3B00 dim, $3B10 full)
 $3D58   level_load_map              split map plane A into flags/slot arrays
 $3E6A   objects_link_ctrl           point the party records' +0x16 at their ctrl blocks, then fall into objects_load
 $3E92   objects_load                object loader
@@ -99,7 +100,12 @@ $4A9B   key_help                    [data] key_table+$5F (Help): ends game_load'
 $4DBC   blit_wall_tile              wall tile blit, 4 planes: BLTCON0 $0FB8 (D = B ? C : A), A = tile, B = fixed shape mask ($21630 west / $216D0 north), not colour 0
 $4E88   blit_cut_line               16x8 blit: planes 0,1,3 set, plane 2 cleared (colour 11)
 $4F84   ciab_tod_replay             CIA-B TOD alarm: re-arms the alarm, calls jump table $4FEA unless $4FE8 (replay routine [inferred])
+$614E   draw_teleport_flag          [data] byte: record +0x14 bit 2 (teleporter contact): draw as a colour-8 silhouette
+$614F   draw_unshaded_flag          [data] byte: module +0x24 bit 2 (doors, teleporter) or record +0x15 bit 7: never drawn as a dark silhouette
+$62AA   draw_cell_flags             [data] byte: map flags of the drawn object's cell (bits 0-1 light: 0 -> silhouette)
 $65CC   icon_blit16                 blit a 16x16 inventory icon (colour 0 transparent) into the screen at a0
+$68F2   blit_dark_silhouette        object in a dark cell: mask filled with colour 7 (planes 0-2 set, plane 3 clear; minterms $DFC/$D0C)
+$8B8E   blit_teleport_silhouette    object in teleporter contact: mask filled with colour 8 (planes 0-2 clear, plane 3 set)
 $985C   drop_nudge_entry            movem save + drop_nudge (called by monster_drop_item)
 $9860   drop_nudge                  push object a2 out of walls with four 0x20 probes (entry $985C saves regs)
 $98F4   party_step_check            walls + objects from index 4 (skips the party); Z=1 free, a1=blocker/-1
@@ -116,6 +122,8 @@ $9B98   box_wall_check              footprint box vs wall edges; api_10e
 $9BE6   box_wall_cases              16-way jump table of edge tests (code)
 $9D90   view_class_cells            classes the 315 cells in view into $279FA
 $9FB4   draw_floor                  floor drawing
+$A08C   draw_floor_full             full floor pass: copy = light bits << 8, beyond cells draw $26B12 unremapped; then draw_walls_full
+$A132   wall_light_offsets          [data] wall copy offset by light bits: 0, $280, $500 (the cell lights its north wall and the west wall of x+1)
 $A13A   draw_walls_full             full wall pass over 315 view cells
 $A1E2   draw_walls_incremental      incremental wall pass
 $A598   draw_wall_n_full            full pass: wall tile if map bit 5 set, else cut line if mask bit 5 set
