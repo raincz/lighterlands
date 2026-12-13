@@ -30,7 +30,8 @@ struct Globals {
 @group(1) @binding(2) var atlas: texture_2d<f32>;
 // the sim's light field, light_count.w texels per cell (render.rs `light::lightmap`)
 @group(1) @binding(3) var light_map: texture_2d<f32>;
-// per cell: bit 0 west edge closed, bit 1 north edge closed (`light::wall_bits`)
+// per cell: bit 0 west edge closed, bit 1 north edge closed (`light::wall_bits`); the
+// cutaway (`cut::CutMask`): bit 2 west edge cut, bit 3 north edge cut, bit 4 tall stairs cut
 @group(1) @binding(4) var wall_map: texture_2d<u32>;
 
 // A cell's closed edges; off the map everything is closed.
@@ -155,7 +156,7 @@ fn vs_world(v: WorldIn) -> WorldOut {
 @fragment
 fn fs_world(v: WorldOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let layer = i32(v.info.x + 0.5);
-    let stairs_cut = cut_away(vec3<f32>(v.aux.z, 0.0, v.aux.w));
+    let stairs_cut = (cut_bits(vec2<i32>(floor(v.aux.zw))) & 4u) != 0u;
     if (v.info.y > 2.5) {
         // tall stairs in the cutaway: orange edges of the ramp's three rectangles
         if (!stairs_cut) {
@@ -202,13 +203,14 @@ fn fs_world(v: WorldOut, @builtin(front_facing) front: bool) -> @location(0) vec
         let rows = v.info.z * 48.0;
         let ip = vec2<i32>(i32(clamp(v.uv.x * 16.0, 0.0, 15.0)), i32(clamp(v.uv.y * rows, 0.0, rows - 1.0)));
         c = textureLoad(wall_tex, ip, layer, 0);
-        // cutaway: walls between the focus and the camera keep only their outline
-        if (v.info.y < 1.5 && cut_away(v.world)) {
-            // keep a 2-original-pixel orange line where the wall meets the floor
+        // cutaway: walls between the leader and the camera keep only their outline
+        if (v.info.y < 1.5 && wall_cut(v.world, v.nrm)) {
+            // keep a 2-original-pixel orange line where the wall meets the floor, drawn the
+            // same in any light, as retail's colour-11 cut sprite (party.md, Drawing)
             if (v.uv.y < 1.0 - 2.0 / rows) {
                 discard;
             }
-            c = vec4<f32>(0.86, 0.42, 0.10, 1.0);
+            return vec4<f32>(0.86, 0.42, 0.10, 1.0);
         }
         if (c.a < 0.5) {
             discard;
@@ -444,14 +446,37 @@ fn vs_sprite(@builtin(vertex_index) vi: u32, s: SpriteIn) -> SpriteOut {
     return o;
 }
 
-fn cut_away(p: vec3<f32>) -> bool {
-    if (g.focus.z < 0.5) {
-        return false;
+// The cutaway's bits of cell c (`cut::CutMask`: 1 west edge, 2 north edge, 4 tall stairs);
+// none off the map.
+fn cut_bits(c: vec2<i32>) -> u32 {
+    let d = vec2<i32>(textureDimensions(wall_map));
+    if (any(c < vec2<i32>(0)) || any(c >= d)) {
+        return 0u;
     }
-    let d = p.xz - g.focus.xy;
-    let along = dot(d, g.cam_back.xz);
-    let side = abs(dot(d, g.cam_right.xz));
-    return along > 0.35 && along < 9.0 && side < 5.5 - along * 0.25;
+    return (textureLoad(wall_map, c, 0).r >> 2u) & 7u;
+}
+
+// Is the west edge (west) or the north edge of cell c cut?
+fn edge_cut(c: vec2<i32>, west: bool) -> bool {
+    return (cut_bits(c) & select(2u, 1u, west)) != 0u;
+}
+
+// Is the wall at point p, with horizontal normal n, cut? A wall across x is a west edge.
+fn wall_cut(p: vec3<f32>, n: vec2<f32>) -> bool {
+    if (abs(n.x) > abs(n.y)) {
+        return edge_cut(vec2<i32>(i32(round(p.x)), i32(floor(p.z))), true);
+    }
+    return edge_cut(vec2<i32>(i32(floor(p.x)), i32(round(p.z))), false);
+}
+
+// Is the wall a decal of mode m (2–7: even along X, a north edge; odd along Z, a west edge)
+// anchored at a hangs on cut?
+fn decal_cut(m: f32, a: vec3<f32>) -> bool {
+    let along_z = (i32(m + 0.5) & 1) == 1;
+    if (along_z) {
+        return edge_cut(vec2<i32>(i32(round(a.x)), i32(floor(a.z))), true);
+    }
+    return edge_cut(vec2<i32>(i32(floor(a.x)), i32(round(a.z))), false);
 }
 
 // Screen direction (right, up) of a world direction, unit length (0 if seen end-on).
@@ -556,11 +581,14 @@ fn fs_sprite(v: SpriteOut, @builtin(front_facing) front: bool) -> @location(0) v
     }
     // upright objects: nothing beyond a wall of their own cell, where that wall is drawn (in
     // the cutaway it is just an outline, and the original shows the whole object)
-    if (v.walls != 0u && !cut_away(v.world)) {
+    if (v.walls != 0u) {
         let cell = floor(v.anchor.xz);
+        let ci = vec2<i32>(cell);
         let p = v.world.xz;
-        if (((v.walls & 1u) != 0u && p.y < cell.y) || ((v.walls & 2u) != 0u && p.y > cell.y + 1.0)
-            || ((v.walls & 4u) != 0u && p.x < cell.x) || ((v.walls & 8u) != 0u && p.x > cell.x + 1.0)) {
+        if (((v.walls & 1u) != 0u && p.y < cell.y && !edge_cut(ci, false))
+            || ((v.walls & 2u) != 0u && p.y > cell.y + 1.0 && !edge_cut(ci + vec2<i32>(0, 1), false))
+            || ((v.walls & 4u) != 0u && p.x < cell.x && !edge_cut(ci, true))
+            || ((v.walls & 8u) != 0u && p.x > cell.x + 1.0 && !edge_cut(ci + vec2<i32>(1, 0), true))) {
             discard;
         }
     }
@@ -605,7 +633,7 @@ fn fs_sprite(v: SpriteOut, @builtin(front_facing) front: bool) -> @location(0) v
         discard;
     }
     // objects on a wall that is cut away disappear with it (doors switch to their outline)
-    if (v.mode > 1.5 && v.mode < 7.5 && v.keep < 0.5 && cut_away(v.world)) {
+    if (v.mode > 1.5 && v.mode < 7.5 && v.keep < 0.5 && decal_cut(v.mode, v.anchor)) {
         discard;
     }
     var rgb = c.rgb;

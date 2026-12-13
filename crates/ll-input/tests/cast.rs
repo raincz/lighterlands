@@ -75,9 +75,9 @@ fn a_wall_face_means_the_floor_in_front() {
     // the open floor
     let c = pixel(&cam, Vec3::new(3.5, 0.0, 8.5));
     assert!((view_point(&w, &cam, SIZE, c) - Vec2::new(3.5, 8.5)).length() < 1e-3);
-    // the same wall, cut away with the view's focus just behind it
+    // the same wall, cut away with the view's focus (the cut's cell) just behind it
     let cam = camera(Vec2::new(6.5, 5.0), true);
-    assert!(ll_render::in_cutaway(&cam, 6.5, 6.0));
+    assert!(ll_render::cut::CutMask::of(&w, &cam).north(6, 6));
     let c = pixel(&cam, Vec3::new(6.5, 0.6, 6.0));
     let p = view_point(&w, &cam, SIZE, c);
     assert_eq!(p, ground_point(&cam, SIZE, c));

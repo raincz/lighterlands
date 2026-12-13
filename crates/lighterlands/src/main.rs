@@ -500,6 +500,7 @@ fn main() -> Result<()> {
             cam.tick_alpha = 1.0;
         }
         cam.residual = session.residual_light();
+        cam.cut_from = cut_cell(&world);
         let size = args.size.unwrap_or(session.window_size());
         let (w, h) = size;
         let fmt = ll_render::COLOR_FORMAT;
@@ -639,6 +640,19 @@ fn main() -> Result<()> {
 /// Footsteps play at this share of an effect's volume: at retail's level they stand out
 /// against the rest (user, 2026-12-13; D-A6).
 const FOOTSTEP_GAIN: f32 = 0.35;
+
+/// The cell the cutaway cuts around (`ll_render::cut`): the leader's, as retail's
+/// (`$C6FC` from the leader's cell); a member here if the leader is elsewhere; else the
+/// view's focus.
+pub fn cut_cell(world: &World) -> Option<(i32, i32)> {
+    let here = |m: &&ll_sim::party::Member| m.level == world.level.index && m.alive();
+    let m = world
+        .party
+        .get(world.leader)
+        .filter(here)
+        .or_else(|| world.party.iter().find(here))?;
+    Some((m.body.x.div_euclid(CELL), m.body.y.div_euclid(CELL)))
+}
 
 /// The softest an effect plays (far outside the view, or on another level).
 const OFF_VIEW_GAIN: f32 = 0.2;
@@ -1046,6 +1060,7 @@ impl App {
         // there at once
         // (the improvement can be turned off: retail draws them at their tick positions)
         self.cam.residual = self.settings.residual_light();
+        self.cam.cut_from = cut_cell(&self.world);
         self.cam.tick_alpha = if self.settings.smooth_motion() {
             (self.acc * TICK_HZ).clamp(0.0, 1.0)
         } else {

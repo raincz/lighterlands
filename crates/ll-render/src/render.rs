@@ -89,6 +89,9 @@ pub struct Camera {
     /// are drawn that far from their previous position to their current one, so their
     /// steps look smooth. 1 draws the simulation as it is (headless shots).
     pub tick_alpha: f32,
+    /// The cell the cutaway cuts around (the leader's; `cut::CutMask`); None: the focus
+    /// cell.
+    pub cut_from: Option<(i32, i32)>,
 }
 
 impl Default for Camera {
@@ -113,6 +116,7 @@ impl Camera {
             snap: 1.0,
             sky_drift: 3.0,
             tick_alpha: 1.0,
+            cut_from: None,
         }
     }
     pub fn back(&self) -> Vec3 {
@@ -976,7 +980,6 @@ impl Renderer {
         self.light_ease.ease(&mut sources, world.level.index);
         let map = crate::light::lightmap(&world.level, &sources, &crate::light::falloff());
         let texels = crate::light::to_f16(&map);
-        let bits = crate::light::wall_bits(&world.level);
         let lvl = self.level.as_mut().unwrap();
         let (w, h) = (
             world.level.width.max(1) as u32,
@@ -1009,8 +1012,35 @@ impl Renderer {
             );
             lvl.light_last = texels;
         }
+    }
+
+    /// Bring the cells' closed edges and cut edges up to date (`wall_map`: bits 0–1 closed,
+    /// 2–4 the cut, `cut::CutMask`); uploads only on a change.
+    fn update_walls(&mut self, gpu: &Gpu, world: &World, cut: &crate::cut::CutMask) {
+        let mut bits = crate::light::wall_bits(&world.level);
+        for (b, c) in bits.iter_mut().zip(cut.bits()) {
+            *b |= c << 2;
+        }
+        let lvl = self.level.as_mut().unwrap();
+        let (w, h) = (
+            world.level.width.max(1) as u32,
+            world.level.height.max(1) as u32,
+        );
         if bits != lvl.walls_last && bits.len() == (w * h) as usize {
-            write(&lvl.wallmap, &bits, w, w, h);
+            gpu.queue.write_texture(
+                lvl.wallmap.as_image_copy(),
+                &bits,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(w),
+                    rows_per_image: Some(h),
+                },
+                wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+            );
             lvl.walls_last = bits;
         }
     }
@@ -1048,6 +1078,8 @@ impl Renderer {
         if cam.lighting {
             self.update_light(gpu, world, cam);
         }
+        let cut = crate::cut::CutMask::of(world, cam);
+        self.update_walls(gpu, world, &cut);
         let lvl = self.level.as_ref().unwrap();
 
         // globals
@@ -1113,7 +1145,7 @@ impl Renderer {
         }
 
         // sprites
-        let sprites = build_sprites(world, cam, &lvl.images, &self.door_open);
+        let sprites = build_sprites(world, cam, &cut, &lvl.images, &self.door_open);
         if sprites.len() > self.sprite_cap {
             self.sprite_cap = sprites.len().next_power_of_two();
             self.sprite_buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -1663,6 +1695,7 @@ fn rail_layout(world: &World, cam: &Camera) -> std::collections::HashMap<usize, 
 fn build_sprites(
     world: &World,
     cam: &Camera,
+    cut: &crate::cut::CutMask,
     img: &LevelImages,
     door_open: &std::collections::HashMap<usize, f32>,
 ) -> Vec<SpriteInstance> {
@@ -1728,9 +1761,8 @@ fn build_sprites(
             continue;
         };
         let mut frame = o.frame as usize;
-        if o.beh.door().is_some()
-            && cam.cutaway
-            && in_cutaway(cam, o.x as f32 / CELL as f32, o.y as f32 / CELL as f32)
+        if o.door_edge
+            .is_some_and(|(cx, cy, west)| cut.edge(cx, cy, west))
         {
             frame |= 4; // the door's own outline version
         }
@@ -1816,7 +1848,7 @@ fn build_sprites(
         if let Some(wd) = &info.wedge {
             let (cx, cy) = ((o.x / CELL) as f32, (o.y / CELL) as f32);
             // in the cutaway the world mesh draws the stairs as a wireframe instead
-            if cam.cutaway && in_cutaway(cam, cx + 0.5, cy + 0.5) {
+            if cut.stairs(cx as i32, cy as i32) {
                 continue;
             }
             let key = |v| img.frames.get(&(o.type_name.clone(), f, fi, v));
@@ -2338,16 +2370,6 @@ fn placement(o: &ll_sim::Object, lies_flat: bool) -> (u32, [f32; 3], f32) {
         return (10, [x, 0.0, y], lift);
     }
     (0, [x, 0.0, y], 0.02)
-}
-
-/// Is floor point (x, y) (cells) in the cutaway, where walls and tall objects are cut away?
-/// Same test as `cut_away()` in the shader (keep in sync).
-pub fn in_cutaway(cam: &Camera, x: f32, y: f32) -> bool {
-    let (dx, dy) = (x - cam.focus.x, y - cam.focus.y);
-    let (b, r) = (cam.back(), cam.right());
-    let along = dx * b.x + dy * b.z;
-    let side = (dx * r.x + dy * r.z).abs();
-    along > 0.35 && along < 9.0 && side < 5.5 - along * 0.25
 }
 
 /// Sprite flag (`extra.w`): 1 = doors stay in the cutaway (they show their outline frame).

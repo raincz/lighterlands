@@ -217,6 +217,7 @@ pub fn view_pick(
         }
     }
     hits.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let cut = ll_render::cut::CutMask::of(world, cam);
     for (t, west, k) in hits {
         let (x, z) = (p0.x + d.x * t, p0.z + d.y * t);
         // the cell beyond the edge holds the edge's wall (a west wall at x = k is cell k's;
@@ -233,7 +234,7 @@ pub fn view_pick(
                 tl.north.is_some()
             }
         });
-        if !wall || (cam.cutaway && ll_render::in_cutaway(cam, x, z)) {
+        if !wall || cut.edge(cx, cy, west) {
             continue;
         }
         // just in front of the wall, on the side the ray comes from
