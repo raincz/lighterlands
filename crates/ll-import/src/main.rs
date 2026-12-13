@@ -46,7 +46,10 @@ fn main() -> Result<()> {
 }
 
 fn bake(mut args: impl Iterator<Item = String>) -> Result<()> {
-    let (mut gamedata, mut out) = (PathBuf::from("gamedata"), PathBuf::from("assets/baked"));
+    // gamedata/ and assets/baked/ in the working directory, or beside the executable
+    // (`pipeline::data_root`, as the game and the viewer find them)
+    let root = pipeline::data_root();
+    let (mut gamedata, mut out) = (root.join("gamedata"), root.join("assets/baked"));
     let (mut only, mut force, mut tracker) = (None, false, Tracker::Builtin);
     while let Some(a) = args.next() {
         let mut val = || args.next().with_context(|| format!("{a} needs a value"));

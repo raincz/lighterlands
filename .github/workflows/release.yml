@@ -1,0 +1,139 @@
+# Builds the release archives and attaches them to a DRAFT GitHub release, to be reviewed
+# and published by hand. Triggered by pushing a tag like v0.1.0 (or run by hand from the
+# Actions tab with a tag name).
+#
+# Each archive holds the game (lighterlands), the level viewer (ll-editor), the importer's
+# command line (ll-import: unpack-gog, bake), README.md, LICENSE and a gamedata/ folder
+# with its README and the empty per-game folders it describes. No game data is shipped:
+# the player brings their own (gamedata/README.md).
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to build and draft a release for (e.g. v0.1.0)"
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+  BINS: lighterlands ll-editor ll-import
+
+jobs:
+  build:
+    name: build ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-22.04 # an older glibc, so the binary runs on more distributions
+            targets: x86_64-unknown-linux-gnu
+          - name: windows-x86_64
+            os: windows-latest
+            targets: x86_64-pc-windows-msvc
+          - name: macos-universal # Apple silicon and Intel in one binary
+            os: macos-latest
+            targets: aarch64-apple-darwin x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: System libraries (winit, wgpu)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libx11-dev libxi-dev libxcursor-dev \
+            libxrandr-dev libxkbcommon-dev libwayland-dev
+
+      - name: Toolchain and targets
+        shell: bash
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          for t in ${{ matrix.targets }}; do rustup target add "$t"; done
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
+
+      - name: Build
+        shell: bash
+        run: |
+          for t in ${{ matrix.targets }}; do
+            cargo build --release --locked --target "$t" \
+              -p lighterlands -p ll-editor -p ll-import
+          done
+
+      - name: Assemble the release folder
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="lighterlands-$TAG-${{ matrix.name }}"
+          mkdir -p "$dir"
+          exe=""; [ "$RUNNER_OS" = "Windows" ] && exe=".exe"
+          set -- ${{ matrix.targets }}
+          for b in $BINS; do
+            if [ $# -gt 1 ]; then
+              # macOS: one universal binary from both architectures
+              lipo -create -output "$dir/$b" \
+                $(for t in "$@"; do echo "target/$t/release/$b"; done)
+            else
+              cp "target/$1/release/$b$exe" "$dir/"
+            fi
+          done
+          cp README.md LICENSE "$dir/"
+          # the folder the player fills, with the README telling what goes where
+          mkdir -p "$dir/gamedata"
+          cp gamedata/README.md "$dir/gamedata/"
+          for d in shadowlands/amiga shadowlands/atari shadowlands/dos \
+                   shadoworlds/amiga shadoworlds/dos; do
+            mkdir -p "$dir/gamedata/$d"
+          done
+          echo "DIR=$dir" >> "$GITHUB_ENV"
+
+      - name: Archive (zip)
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            7z a -tzip "$DIR.zip" "$DIR" >/dev/null
+          else
+            zip -qry "$DIR.zip" "$DIR"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.DIR }}
+          path: ${{ env.DIR }}.zip
+          if-no-files-found: error
+
+  release:
+    name: draft the release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create or update the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ls -l dist
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.zip --clobber
+          else
+            gh release create "$TAG" dist/*.zip --draft --prerelease \
+              --title "Lighterlands $TAG" --generate-notes
+          fi

@@ -199,10 +199,27 @@ pub fn ensure_baked(
     Ok(Outcome::Baked(out))
 }
 
+/// The directory holding `gamedata/` (and the bake under `assets/baked/`): the working
+/// directory when it has a `gamedata/` (a source checkout, `cargo play`), else the directory
+/// of the running executable when that has one (a release unpacked anywhere and started
+/// from elsewhere: a double click, a desktop shortcut), else the working directory.
+pub fn data_root() -> PathBuf {
+    if Path::new("gamedata").is_dir() {
+        return PathBuf::from(".");
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+        .filter(|dir| dir.join("gamedata").is_dir())
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
 /// The bake a front end opens for `game`: `assets/baked/<game>/`, baked or updated from
-/// `gamedata/<game>/` first when needed (paths relative to the working directory).
+/// `gamedata/<game>/` first when needed (both under `data_root`).
 pub fn bake_for_launch(game: &str) -> Result<PathBuf> {
-    let (gamedata, baked) = (Path::new("gamedata"), Path::new("assets/baked"));
+    let root = data_root();
+    let (gamedata, baked) = (root.join("gamedata"), root.join("assets/baked"));
+    let (gamedata, baked) = (gamedata.as_path(), baked.as_path());
     match ensure_baked(gamedata, baked, game, Tracker::Builtin, false)? {
         Outcome::NoData => bail!(
             "{}: no retail data in {}; see gamedata/README.md",

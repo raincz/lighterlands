@@ -1,9 +1,11 @@
 # gamedata: your copy of the original games
 
 Lighterlands needs the original game data, which isn't included (bring your own). Put it here,
-under the names below. On startup the viewer (`cargo sl`, `cargo sw`) bakes it into
-`assets/baked/<game>/`, and bakes again whenever these files or the importer change.
-`cargo import bake [--force]` does the same without starting the viewer.
+under the names below. On startup the game (`lighterlands`; `cargo play` from source) and the
+level viewer (`ll-editor`; `cargo sl`, `cargo sw`) bake it into `assets/baked/<game>/` beside
+this folder, and bake again whenever these files or the importer change.
+`ll-import bake [--force]` (`cargo import bake` from source) does the same without starting
+anything.
 
 Any subset will do: one platform per game is enough. Where several are present, each piece is
 taken from the preferred one, **Amiga, then Atari ST, then DOS**, and a piece one copy lacks
@@ -44,7 +46,8 @@ bake; it needs a data disk or DOS next to it.
 - **Disk images:** dumps are often named like `Shadowlands (1992)(Domark)(Disk 1 of 2).adf`;
   rename them to `disk1`/`disk2`. Cracked releases work; their data is the same.
 - **Shadoworlds, DOS:** GOG sells it as a DOS CD. Unpack its files with
-  `cargo import unpack-gog setup_shadoworlds_*.exe gamedata/shadoworlds/dos`
+  `ll-import unpack-gog setup_shadoworlds_*.exe gamedata/shadoworlds/dos`
+  (`cargo import unpack-gog …` from source)
   (a CD image, `.img`/`.iso`, works too).
 
 ## Known dumps
