@@ -37,20 +37,21 @@ fn two(dx: i32, dy: i32) -> Option<World> {
 }
 
 /// interaction.md, Giving: within the reach, both limits inclusive. Retail's is |dx| ≤ `$C0`,
-/// |dy| ≤ `$100`; ours is `$100` both ways (D-C16), the same from either member.
+/// |dy| ≤ `$100`; ours is 3 cells both ways (D-C16), the same from either member.
 #[test]
 fn the_reach_is_symmetric_and_inclusive() {
+    const R: i32 = 0x300;
     for (dx, dy, ok) in [
-        (0x100, 0, true),
-        (-0x100, 0, true),
-        (0x101, 0, false),
-        (-0x101, 0, false),
-        (0, 0x100, true),
-        (0, -0x100, true),
-        (0, 0x101, false),
-        (0x100, 0x100, true),
+        (R, 0, true),
+        (-R, 0, true),
+        (R + 1, 0, false),
+        (-R - 1, 0, false),
+        (0, R, true),
+        (0, -0x200, true),
+        (0, R + 1, false),
+        (R, R, true),
         (0xC1, 0x100, true), // retail refuses: D-C16
-        (0x100, 0x101, false),
+        (R, R + 1, false),
     ] {
         let Some(w) = two(dx, dy) else { return };
         assert_eq!(w.can_give(0, 1), ok, "({dx:#x}, {dy:#x})");
@@ -58,7 +59,25 @@ fn the_reach_is_symmetric_and_inclusive() {
     }
     let Some(w) = two(0x80, 0) else { return };
     assert!(!w.can_give(0, 0), "never to oneself");
-    assert_eq!(w.rules.rules().items.give_reach, [0x100, 0x100]);
+    assert_eq!(w.rules.rules().items.give_reach, [R, R]);
+}
+
+/// The corner formation (D-C19) stands its members 2 cells apart on each axis; every member
+/// of a new game's party can give to every other (D-C16, user 2026-12-13).
+#[test]
+fn the_formation_can_trade() {
+    let Some(d) = common::shadowlands() else {
+        return;
+    };
+    let w = World::new_game(d).unwrap();
+    assert_eq!(w.party.len(), 4);
+    for a in 0..4 {
+        for b in 0..4 {
+            if a != b {
+                assert!(w.can_give(a, b), "{a} to {b}");
+            }
+        }
+    }
 }
 
 /// interaction.md, Giving: a dead member, one on another level, or one on a cell the giver

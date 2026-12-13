@@ -774,7 +774,7 @@ impl World {
     /// FORCE: `$E4F2`)? Both here and alive, `to` on a cell `from` sees (the visibility
     /// flood from `from`'s cell; retail tests the view's, deviations.md D-C16) and within
     /// `Rules::items.give_reach` on each axis, inclusive (retail `$C0` across, `$100` down;
-    /// ours symmetric, D-C16). Never to oneself. Live: the front end asks every frame (retail
+    /// ours 3 cells both ways, so the corner formation can trade: D-C16). Never to oneself. Live: the front end asks every frame (retail
     /// only on a redraw).
     pub fn can_give(&self, from: usize, to: usize) -> bool {
         if from == to || !self.can_act(from) || !self.can_act(to) {

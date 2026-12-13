@@ -246,7 +246,9 @@ mod tests {
     /// cursor.
     #[test]
     fn between_members() {
-        let Some(mut w) = common::wizard_in(MAP, 0.5, 0.5) else {
+        // wide enough to stand a member out of the giving reach (3 cells, D-C16)
+        const WIDE: &str = "..........\n..........\n..........";
+        let Some(mut w) = common::wizard_in(WIDE, 0.5, 0.5) else {
             return;
         };
         assert_eq!(w.spawn_companions(), 3);
@@ -282,7 +284,7 @@ mod tests {
         assert!(portrait_drop(&mut w, &mut held, 0));
         assert_eq!((w.slot(0, HAND), w.slot(1, 4)), (Some(key), None));
         // out of reach: refused
-        let far = w.party[0].body.x + 0x200;
+        let far = w.party[0].body.x + 0x400;
         let (y, lvl) = (w.party[0].body.y, w.level.index);
         w.move_member_to(3, lvl, far, y);
         held = Some((0, Slot(HAND)));

@@ -312,8 +312,8 @@ fn boxes_between_members_obey_giving() {
         (w.content(chest, 0), w.content(book, 4)),
         (Some(scroll), None)
     );
-    // out of reach: refused
-    let far = w.party[0].body.x + 0x200;
+    // out of reach (3 cells, D-C16): refused
+    let far = w.party[0].body.x + 0x400;
     let (y, lvl) = (w.party[0].body.y, w.level.index);
     w.move_member_to(1, lvl, far, y);
     assert!(!w.can_give(0, 1));

@@ -317,8 +317,11 @@ start_phase = 1
 ending_key_code = 14
 container_slots = 6         # interaction.md "Containers": a chest's or book's six slots
 # interaction.md "Containers, giving, FORCE": retail gives within |dx| <= $C0, |dy| <= $100
-# ($E558, $E568), both inclusive; ours is symmetric, $100 both ways (deviations.md D-C16)
-give_reach = [0x100, 0x100]
+# ($E558, $E568), both inclusive. Ours is 3 cells both ways (deviations.md D-C16, user
+# 2026-12-13): the corner formation stands its members 2 cells apart on each axis, so at
+# retail's reach nobody could pass anything; 3 cells also covers a member pushed a cell off
+# its corner by a wall
+give_reach = [0x300, 0x300]
 
 # ---------------------------------------------------------------------------------------------
 [magic]
