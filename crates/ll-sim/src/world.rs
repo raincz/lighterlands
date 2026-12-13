@@ -7,6 +7,7 @@ use crate::data::{GameData, ObjectFile, Scripts};
 use crate::logic::{Event, Gate};
 use crate::monster::MonsterAi;
 use crate::rules::{GameRules, game_rules};
+use crate::sound::Sound;
 use crate::{Archetype, CELL, Mount, Rng};
 use std::sync::Arc;
 
@@ -53,6 +54,9 @@ pub struct Object {
     /// Door edge this object controls: (cell x, cell y, is_west_edge).
     pub door_edge: Option<(i32, i32, bool)>,
     pub change_requested: bool,
+    /// The requested change is a gate pulse: the animation starts without a request, so
+    /// without its sound (interaction.md, Gate actions).
+    pub pulse: bool,
     /// A trigger touched by a mover's box since its last tick (`+0x07` bit 7).
     pub touched: bool,
     /// The input was on when the gates last collected their inputs: the first signal after
@@ -163,6 +167,7 @@ impl Object {
             monster,
             door_edge,
             change_requested: false,
+            pulse: false,
             touched: false,
             signalled: false,
             door_step: 0,
@@ -217,6 +222,7 @@ impl Object {
             monster: None,
             door_edge: None,
             change_requested: false,
+            pulse: false,
             touched: false,
             signalled: false,
             door_step: 0,
@@ -320,6 +326,15 @@ impl Level {
             if o.beh.touch.is_some() && !o.gone {
                 o.touched = true;
             }
+            // monsters present at the entry take their first tick, and its hurt-sound roll,
+            // in retail's muted settle ticks (monsters.md, Top level): never heard. Ones
+            // hidden until a gate shows them still grunt on their first tick.
+            if !o.hidden
+                && !o.gone
+                && let Some(a) = o.monster.as_mut()
+            {
+                a.seen_hp = a.hp as u8;
+            }
         }
         self.relight();
     }
@@ -397,7 +412,20 @@ pub struct World {
     /// The day clock (`crate::light::DayClock`): runs on every level, lights only the
     /// outdoor ones.
     pub day: crate::light::DayClock,
+    /// Effects requested since the front end last took them (`crate::sound`).
+    pub(crate) sounds: Vec<crate::sound::Cue>,
+    /// Ticks left of the settling mute after a level entry (`crate::sound`).
+    pub(crate) sound_mute: u8,
+    /// The leader's footsteps sound (retail key F, on at start: party.md, Keys).
+    pub footsteps: bool,
 }
+
+/// The settling mute after a level entry, in ticks: the rest of the entering tick and the
+/// next one. Retail mutes while it runs undrawn settle ticks (`level_settle_ticks` `$182AE`,
+/// sound.md); we run none, so the mute covers the first ticks of the level, in which the
+/// monsters present take their first tick (and its hurt-sound roll, monsters.md) and plates
+/// re-weigh.
+const SETTLE_MUTE: u8 = 2;
 
 impl World {
     pub fn new(data: Arc<GameData>, level: usize) -> Self {
@@ -424,6 +452,9 @@ impl World {
             released: Vec::new(),
             follow: false,
             day,
+            sounds: Vec::new(),
+            sound_mute: SETTLE_MUTE,
+            footsteps: true,
         };
         w.sync_day_light();
         w.level.init();
@@ -503,8 +534,11 @@ impl World {
         {
             o.extent = (ex as i32, ey as i32);
         }
-        // its INIT, as at level entry
+        // its INIT, as at level entry (a monster counts as settled: `Level::init`)
         o.touched = beh.touch.is_some();
+        if let Some(a) = o.monster.as_mut() {
+            a.seen_hp = a.hp as u8;
+        }
         self.level.objects.push(o);
         self.level.relight();
         self.level.objects.len() - 1
@@ -601,6 +635,7 @@ impl World {
             .unwrap_or_else(|| Self::build_level(&self.data, index));
         let left = std::mem::replace(&mut self.level, next);
         self.stored.insert(left.index, left);
+        self.sound_mute = SETTLE_MUTE;
         self.sync_day_light();
         self.level.init();
     }
@@ -676,6 +711,11 @@ impl World {
                 t.block_north = false;
             }
             self.level.walls_version += 1;
+        }
+        let o = &self.level.objects[i];
+        if let Some(snd) = o.beh.sound {
+            let at = (o.x, o.y);
+            self.sound(snd, at);
         }
     }
 
@@ -769,6 +809,7 @@ impl World {
     /// the object loop, the use queue, the gates, then the members' pending damage.
     pub fn step(&mut self) {
         self.tick += 1;
+        self.sound_mute = self.sound_mute.saturating_sub(1);
         // the day clock (`$B608`, at the start of every game tick, on any level); a phase
         // change sets retail's `light_dirty`, but the light is recomputed every tick anyway
         // (D-L5)
@@ -872,10 +913,18 @@ impl World {
             // switches / levers / doors: apply requested state changes
             if self.level.objects[i].change_requested {
                 self.level.objects[i].change_requested = false;
+                let pulse = std::mem::take(&mut self.level.objects[i].pulse);
                 let o = &mut self.level.objects[i];
                 if o.beh.removes_wall {
                     self.destroy_wall(i);
                 } else if let Some(m) = o.beh.motion {
+                    // a door, lever or brick sounds as it starts on a request (`tsdoor+$11A`,
+                    // `tdoor+$C6`, `tlever+$D0`, `tbrick+$EA`); a gate pulse is silent
+                    if let Some(snd) = o.beh.sound.filter(|_| !pulse) {
+                        let at = (o.x, o.y);
+                        self.sound(snd, at);
+                    }
+                    let o = &mut self.level.objects[i];
                     o.door_step = match m {
                         // portcullis: up from closed, back down from anywhere else
                         Motion::Lift if o.frame & 3 != 0 => -1,
@@ -982,6 +1031,7 @@ impl World {
             }
         }
         // 2. the event pass: due events run, the rest count down
+        let mut shown = Vec::new();
         let mut i = 0;
         while i < lvl.events.len() {
             if lvl.events[i].remaining > 0 {
@@ -990,7 +1040,9 @@ impl World {
                 continue;
             }
             let e = lvl.events.remove(i);
-            apply_action(lvl, e.target, e.action);
+            if apply_action(lvl, e.target, e.action) {
+                shown.push(e.target);
+            }
             if e.action & crate::logic::REARM != 0
                 && let Some(g) = e.gate.and_then(|gi| lvl.gates.get_mut(gi))
             {
@@ -1000,6 +1052,11 @@ impl World {
         // 3. the gate pass: events queued here run from the next tick's pass
         for (gi, g) in lvl.gates.iter_mut().enumerate() {
             g.evaluate(gi, &mut lvl.events);
+        }
+        for t in shown {
+            let o = &self.level.objects[t];
+            let at = (o.x, o.y);
+            self.sound(Sound::GateShow, at);
         }
     }
 }
@@ -1110,6 +1167,7 @@ impl World {
             if let Some(ai) = o.monster.as_mut() {
                 ai.hp = 0;
             }
+            self.sound(Sound::PitMove, at);
             self.send_object(j, dest.0, dest.1, dest.2);
         }
     }
@@ -1144,6 +1202,7 @@ impl World {
                 self.level.objects[i].touched = true;
             }
             if b.tele_mark {
+                self.object_sound(i); // `ttele+$26C`, at the teleporter
                 self.teleport_member(m, dest);
             } else if !hiding {
                 b.tele_mark = true;
@@ -1163,6 +1222,7 @@ impl World {
             }
             let o = &mut self.level.objects[j];
             if o.tele_mark {
+                self.object_sound(i); // `ttele+$26C`, at the teleporter
                 self.teleport_object(j, dest);
             } else if !hiding {
                 o.tele_mark = true;
@@ -1260,8 +1320,16 @@ impl World {
             .sum();
         let sum = members + objects;
         let p = &mut self.level.objects[i];
+        let was = p.on;
         p.on = (lo..=hi).contains(&sum);
         p.frame = (p.frame & !1) | p.on as u16;
+        // pressed (`tfswitch+$E6`)
+        if p.on && !was {
+            let (at, snd) = ((p.x, p.y), p.beh.sound);
+            if let Some(snd) = snd {
+                self.sound(snd, at);
+            }
+        }
     }
 }
 
@@ -1276,12 +1344,14 @@ fn slide_door(o: &mut Object, path: &[[[u8; 2]; 4]; 2]) {
     o.y = (o.y & !0xff) | ly as i32;
 }
 
-fn apply_action(lvl: &mut Level, target: usize, action: u16) {
+/// Apply a gate action to object `target`; true when a show revealed an item or a wall
+/// object, which sounds (`$2CA2..$2CBE`: module class bit 8 or 11).
+fn apply_action(lvl: &mut Level, target: usize, action: u16) -> bool {
     let Some(o) = lvl.objects.get_mut(target) else {
-        return;
+        return false;
     };
     if o.gone {
-        return; // a freed or moved record (D-G1)
+        return false; // a freed or moved record (D-G1)
     }
     match action & 0xf {
         0 | 1 => o.change_requested = true,
@@ -1289,7 +1359,7 @@ fn apply_action(lvl: &mut Level, target: usize, action: u16) {
             // `evt_hide` `$2C52`: refused for a carried or hidden object; wakes every trigger
             // first; a teleporter stays shown one more tick (`defers_hide`)
             if o.hidden || o.carried {
-                return;
+                return false;
             }
             lvl.arm_triggers();
             let o = &mut lvl.objects[target];
@@ -1308,24 +1378,30 @@ fn apply_action(lvl: &mut Level, target: usize, action: u16) {
                 o.hidden = false;
                 // a pending hide is cancelled only by a show of the hidden object
                 o.hide_pending = false;
+                let sounds = o.beh.item.is_some() || o.on_wall();
                 if o.door_edge.is_some() {
                     let open = o.on;
                     lvl.set_door(target, open);
                 }
                 lvl.arm_triggers();
+                return sounds;
             }
         }
+        // on / off request a change; the pulses (6, 7) start it without a request
         4 | 6 => {
             if !o.on {
                 o.change_requested = true;
+                o.pulse = action & 0xf == 6;
             }
         }
         _ => {
             if o.on {
                 o.change_requested = true;
+                o.pulse = action & 0xf == 7;
             }
         }
     }
+    false
 }
 
 /// One tick of teleport transit (`transit_countdown` `$FD3E`): at 2 the object shows again and

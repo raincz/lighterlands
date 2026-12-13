@@ -47,12 +47,12 @@ jobs:
         with:
           ref: ${{ env.TAG }}
 
-      - name: System libraries (winit, wgpu)
+      - name: System libraries (winit, wgpu, cpal)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y pkg-config libx11-dev libxi-dev libxcursor-dev \
-            libxrandr-dev libxkbcommon-dev libwayland-dev
+            libxrandr-dev libxkbcommon-dev libwayland-dev libasound2-dev
 
       - name: Toolchain and targets
         shell: bash

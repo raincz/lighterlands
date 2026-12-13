@@ -648,14 +648,17 @@ mod tests {
             1 | 1 << (lines.len() - 2),
             "under the title, above the help"
         );
-        // the main page greys its three missing entries, the sound page its volumes
+        // the main page greys its three missing entries; the sound page greys nothing
         m.open();
         let (_, st) = m.lines(&s, &sc());
         assert!(matches!(st, ui::Style::Menu { dim, .. } if dim & 0b11100 == 0b11100));
         m.open_at(Page::Group(Group::Sound));
         let (l, st) = m.lines(&s, &sc());
-        assert!(l.iter().any(|l| l.starts_with("NO SOUND YET")));
-        assert!(matches!(st, ui::Style::Menu { dim, .. } if dim & 0b110 == 0b110));
+        assert!(l.iter().any(|l| l.starts_with("FOOTSTEPS")));
+        assert!(
+            matches!(st, ui::Style::Menu { dim, .. } if dim & 0b1110 == 0),
+            "{st:?}"
+        );
     }
 
     /// Every page fits a 1280×720 window at its Auto plaque scale, 3X (retail pixels: 6 a

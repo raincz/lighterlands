@@ -496,3 +496,35 @@ light_bypass_mask = 7       # a refused light-zone step passes when rng & 7 == 0
 pursuit_speedup_aggression = 8   # balance.md "Pursuit speed-up"
 # TODO(balance.md "Monsters in the data"): sight, tick periods and the scan interval
 # ((10 - n) * 4 look ticks) are per-record data today; decide which belong here.
+
+# ---------------------------------------------------------------------------------------------
+[sounds]
+# The effect each event plays (sound.md "Every event and its effect", Amiga SKR `sfx_request`
+# `$2845A`): [id] at the sample's rate, [id, slot] at pitch slot `slot`, [] silent. Ids are the
+# bake's audio.json effects; 21 and up are retail's (sample, slot) variants. Monster sounds are
+# per monster (module +0x38..3B, types.json).
+footstep = [0x11, 6]        # $FEFA, walk-script event 3, leader only, key F toggles
+melee_hit = [0x11]          # $107EC
+melee_hit_bare = [0x11]     # $107EC (no difference in Shadowlands)
+melee_miss = [0x10]         # $107FE, also a blow that finds nothing in reach
+throw = [0x04]              # $13682
+thrown_lands = [0x11, 6]    # $DA56
+drink = [0x0B]              # $108B2 fountain, $1091C flask
+eat = [0x12, 2]             # $10A00
+exit_step = [0x17]          # $10BC2
+level_up = [0x1C]           # $164A0, $1653A
+wall_removed = [0x09]       # $2A3C (destroy)
+gate_show = [0x15]          # $2CBE, items and wall objects
+door_swing = [0x02]         # tdoor+$C6
+door_slide = [0x00]         # tsdoor+$11A, tsdoor1+$11E, tnsdoor+$BE
+lever = [0x0C]              # tlever+$D0
+brick = [0x09]              # tbrick+$EA
+plate = [0x0C]              # tfswitch+$E6
+lock_opens = [0x01]         # tlock+$10E
+coin_accepted = [0x0A]      # tslot+$11E
+teleport = [0x17]           # ttele+$26C
+pit_fall = [0x1F]           # tpit+$11A
+pit_move = [0x1F]           # tpit+$144
+fireball_impact = [0x16]    # tfireb+$138
+lightning_strike = [0x16]   # tlightin+$DA
+waterball_impact = [0x1B]   # twaterb+$F8

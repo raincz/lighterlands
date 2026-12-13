@@ -33,6 +33,7 @@ use crate::items::{Act, HAND};
 use crate::monster::dir4;
 use crate::party::snap;
 use crate::rules::WeaponState;
+use crate::sound::Sound;
 use crate::world::{Level, Object, World};
 
 /// The party animation scripts the attacks play (combat.md, Party animation scripts): the
@@ -477,11 +478,14 @@ impl World {
                 o.charges -= 1;
             }
         }
+        let at = (self.party[m].body.x, self.party[m].body.y);
         let Some(i) = self.party[m].attack.and_then(|a| a.target) else {
             return;
         };
         if !self.in_melee_reach(m, i) {
-            return; // it got away: the blow finds nothing (sfx $10)
+            // it got away: the blow finds nothing
+            self.sound(Sound::MeleeMiss, at);
+            return;
         }
         self.monster_alert(i, m);
         let w = weapon.map(|h| {
@@ -502,7 +506,8 @@ impl World {
             .rules
             .party_melee(&mut self.rng, level, w, strength, defence)
         else {
-            return; // a miss (sfx $10)
+            self.sound(Sound::MeleeMiss, at);
+            return;
         };
         let d = d.max(0);
         let mb = &mut self.party[m];
@@ -510,7 +515,14 @@ impl World {
         mb.damage_dealt += d as u64;
         mb.recent_dealt[0] = mb.recent_dealt[0].saturating_add(d as u32);
         mb.sheet.combat_xp = mb.sheet.combat_xp.saturating_add(per_damage * d);
-        self.damage_monster(i, d as u32); // sfx $11
+        // with anything in the hand or bare-handed (Shadoworlds tells them apart, `$12220`)
+        let hit = if self.slot(m, HAND).is_some() {
+            Sound::MeleeHit
+        } else {
+            Sound::MeleeHitBare
+        };
+        self.sound(hit, at);
+        self.damage_monster(i, d as u32);
     }
 
     // ------------------------------------------------------------------------------------

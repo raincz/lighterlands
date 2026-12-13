@@ -29,6 +29,7 @@ use crate::collision::{self, Avoids, Blocker, Mover};
 use crate::party::snap;
 use crate::rules::rand_range;
 use crate::sheet::{Life, Stat};
+use crate::sound::Sound;
 use crate::world::{Level, Object, World};
 use crate::{CELL, Mount};
 
@@ -1033,6 +1034,7 @@ impl World {
                 let sh = &mut self.party[m].sheet;
                 sh.food = (sh.food + power).min(p.max_food);
                 self.consume_item(i);
+                self.member_sound(m, Sound::Eat);
                 true
             }
             Some(ItemKind::Flask) => {
@@ -1066,6 +1068,7 @@ impl World {
                     _ => return false,
                 }
                 self.level.objects[i].frame = 0;
+                self.member_sound(m, Sound::Drink);
                 true
             }
             _ => false,
@@ -1081,6 +1084,7 @@ impl World {
         if o.beh.uses == Some(UseOn::Water) {
             let w = self.rules.rules().party.max_water;
             self.party[m].sheet.water = w;
+            self.member_sound(m, Sound::Drink);
         } else if !o.carried {
             self.eat_or_drink(m, i);
         }
@@ -1154,6 +1158,8 @@ impl World {
         if o.item_kind() == Some(ItemKind::Torch) {
             o.frame = torch_frame(o);
         }
+        self.member_sound(m, Sound::Throw);
+        let o = &mut self.level.objects[i];
         o.thrown = Some(Throw {
             vx,
             vy,
@@ -1208,10 +1214,11 @@ impl World {
             }
             let o = &mut self.level.objects[i];
             if f.ticks <= 0 {
-                // landing (sfx $11)
                 o.thrown = None;
                 o.x = snap(o.x);
                 o.y = snap(o.y);
+                let at = (o.x, o.y);
+                self.sound(Sound::ThrownLands, at);
                 continue;
             }
             f.height = self.rules.rules().thrown.height.at(f.ticks);
@@ -1356,6 +1363,7 @@ impl World {
                 if kind == Some(ItemKind::Key) && self.level.objects[it].code == code {
                     self.consume_item(it);
                     self.level.objects[i].on = true;
+                    self.object_sound(i);
                     if code == self.rules.rules().items.ending_key_code {
                         self.won = true;
                     }
@@ -1370,6 +1378,7 @@ impl World {
                         lock.on = true;
                     }
                     self.consume_item(it);
+                    self.object_sound(i);
                 }
             }
             UseOn::Water => {

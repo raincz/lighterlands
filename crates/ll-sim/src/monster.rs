@@ -16,6 +16,7 @@
 use crate::collision::{self, Avoids, Blocker, Mover};
 use crate::data::Scripts;
 use crate::light::line_of_sight;
+use crate::sound::Sound;
 use crate::world::{Object, World};
 use crate::{CELL, Rng};
 
@@ -71,6 +72,9 @@ pub struct MonsterAi {
     pub blows: u32,
     pub hits: u32,
     pub shots: u32,
+    /// The low byte of HP its last AI tick saw (`+0x2E`, 0 at start): a change plays the
+    /// hurt sound half the time.
+    pub seen_hp: u8,
 }
 
 /// AI states (`+0x29`).
@@ -181,6 +185,7 @@ impl MonsterAi {
             blows: 0,
             hits: 0,
             shots: 0,
+            seen_hp: 0,
         }
     }
 
@@ -275,6 +280,19 @@ fn decide(o: &mut Object, rng: &mut Rng) -> bool {
 impl World {
     /// One AI tick of monster `i` (`$14CCE`), when its rate allows (`World::update_objects`).
     pub(crate) fn monster_tick(&mut self, i: usize, scripts: Option<&Scripts>) {
+        // hurt (`$14CD6..$14D06`): HP's low byte changed since the last tick; with a hurt
+        // sound, a roll (stepping the generator) plays it half the time. The first tick
+        // counts as a change (`+0x2E` starts at 0)
+        let o = &mut self.level.objects[i];
+        let (at, sounds) = ((o.x, o.y), o.beh.sounds);
+        let a = o.monster.as_mut().expect("a monster");
+        let low = a.hp as u8;
+        if a.hp != 0 && low != a.seen_hp {
+            a.seen_hp = low;
+            if sounds.hurt.is_some() && self.rng.next_u32() & 1 == 0 {
+                self.sound_effect(Sound::MonsterHurt, sounds.hurt, at);
+            }
+        }
         let o = &mut self.level.objects[i];
         let a = o.monster.as_mut().expect("a monster");
         // death (`$154B4`): HP 0 starts the death script, at one AI tick per 2 game ticks;
@@ -291,6 +309,7 @@ impl World {
             a.period = 1;
             a.countdown = 0;
             restart(o, DEATH_SCRIPT);
+            self.sound_effect(Sound::MonsterDeath, sounds.death, at); // `$15514`
             return;
         }
         match a.state {
@@ -368,7 +387,12 @@ impl World {
         if candidates.is_empty() {
             return;
         }
-        let _alert_sound = self.rng.next_u32() & 3 == 0; // module +0x39, when sounds come
+        // the alert sound (module `+0x39`, `$14EC4`), before any sight test
+        if self.rng.next_u32() & 3 == 0 {
+            let o = &self.level.objects[i];
+            let (at, alert) = ((o.x, o.y), o.beh.sounds.alert);
+            self.sound_effect(Sound::MonsterAlert, alert, at);
+        }
         let start = (self.rng.next_u32() & 3) as usize;
         for k in 0..4 {
             let m = (start + k) & 3;

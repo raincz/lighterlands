@@ -49,12 +49,10 @@ impl Group {
         }
     }
 
-    /// A line shown on the page under its settings (None: nothing to say).
+    /// A line shown on the page under its settings (None: nothing to say; no page has one
+    /// since the sound came, 2026-12-13).
     pub fn note(self) -> Option<&'static str> {
-        match self {
-            Group::Sound => Some("NO SOUND YET: THE VOLUMES ARE KEPT FOR LATER"),
-            _ => None,
-        }
+        None
     }
 }
 
@@ -70,6 +68,7 @@ pub enum Id {
     WindowSize,
     MusicVolume,
     EffectsVolume,
+    Footsteps,
     PanelScale,
     PlaqueScale,
     SmoothMotion,
@@ -120,7 +119,7 @@ const VOLUMES: &[(&str, &str)] = &[
 ];
 
 /// Every setting, in menu order within its page.
-pub const SETTINGS: [Setting; 8] = [
+pub const SETTINGS: [Setting; 9] = [
     // read by main.rs (`App::apply_window`): at start and when changed
     Setting {
         id: Id::WindowMode,
@@ -149,7 +148,7 @@ pub const SETTINGS: [Setting; 8] = [
         help: "THE WINDOW'S SIZE WHEN NOT FULLSCREEN",
         inert: false,
     },
-    // not read yet: the game plays no audio
+    // read every frame by main.rs (`App::sound_settings`: the mixer's tracks)
     Setting {
         id: Id::MusicVolume,
         key: "music_volume",
@@ -157,10 +156,10 @@ pub const SETTINGS: [Setting; 8] = [
         group: Group::Sound,
         choices: VOLUMES,
         default: 8,
-        help: "NOT USED YET: THE GAME PLAYS NO SOUND",
-        inert: true,
+        help: "THE TITLE TUNE",
+        inert: false,
     },
-    // not read yet: the game plays no audio
+    // read every frame by main.rs (`App::sound_settings`: the mixer's tracks)
     Setting {
         id: Id::EffectsVolume,
         key: "effects_volume",
@@ -168,8 +167,20 @@ pub const SETTINGS: [Setting; 8] = [
         group: Group::Sound,
         choices: VOLUMES,
         default: 8,
-        help: "NOT USED YET: THE GAME PLAYS NO SOUND",
-        inert: true,
+        help: "EVERYTHING THAT HAPPENS IN THE WORLD",
+        inert: false,
+    },
+    // read every frame by main.rs (`App::sound_settings`: `World::footsteps`); retail's F
+    // key (party.md, Keys), here a setting since F eats
+    Setting {
+        id: Id::Footsteps,
+        key: "footsteps",
+        label: "FOOTSTEPS",
+        group: Group::Sound,
+        choices: &[("on", "ON"), ("off", "OFF")],
+        default: 0,
+        help: "THE LEADER'S STEPS (RETAIL'S F KEY)",
+        inert: false,
     },
     // read every frame by main.rs (`App::scales` → `Panels::scale`, the sheets, the pointer)
     Setting {
@@ -316,6 +327,15 @@ impl Settings {
     pub fn plaque_scale(&self) -> Option<u32> {
         let k = self.get(Id::PlaqueScale);
         (k > 0).then_some(k as u32)
+    }
+
+    /// A volume setting as a gain, 0..=1.
+    pub fn volume(&self, id: Id) -> f32 {
+        self.get(id) as f32 / (VOLUMES.len() - 1) as f32
+    }
+
+    pub fn footsteps(&self) -> bool {
+        self.get(Id::Footsteps) == 0
     }
 
     pub fn smooth_motion(&self) -> bool {

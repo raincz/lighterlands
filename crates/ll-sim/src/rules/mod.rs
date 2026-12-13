@@ -52,6 +52,9 @@ pub struct Rules {
     /// Shadoworlds only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guns: Option<Guns>,
+    /// The effect each event plays (sound.md "Every event and its effect"; `crate::sound`).
+    #[serde(default)]
+    pub sounds: BTreeMap<crate::sound::Sound, crate::sound::SoundRef>,
 }
 
 /// balance.md "The party".

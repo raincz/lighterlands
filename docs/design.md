@@ -204,7 +204,14 @@ Both games paint lighting into the art. A real 3D world can do these itself, and
   - the original's look stays available where it matters, as the railings' generated shadow shows: it reproduces the drawn one at the default view.
 - **Sky:** Shadoworlds' space outside the station is floor tiles with stars. The game profile marks those slots as sky, drawn as a parallax background instead (done: engine.md, Sky; D-V8).
 
+## Sound
+- **Everything prerendered** at bake time (sound.md, Bake); the engine plays clips and streams only, through kira (`ll-audio`). Amiga music and effects are canon; no DOS FM or MIDI (D-A4).
+- **A clean mix** (user, 2026-12-13): every effect retail asks for plays in full; its channel-pair losses and door filter are retail bugs (D-A2, D-A3). The quiet level arrival stays (D-A1).
+- **Placed in the view** (user, 2026-12-13): panning by screen position and a gentle falloff from the view's centre, never silent on the visible map. Cosmetic polish, so no Enhancements toggle (D-A5).
+- **Volumes and footsteps** on the menu's Sound page; retail's F key for footsteps became a setting (D-A6).
+
 ## Parked ideas
+- **In-game music** (user, 2026-12-13; long-term, optional): retail has music only on the title screen, so play is silent apart from effects. An ambient score would fill the void if it sounds retail-like: e.g. a ProTracker module built from the original samples in an ambient style, looping without sounding repetitive (it would render through the bake's tracker path like the title music), or generated music if it fits. Optional and switchable when it comes.
 - **An in-game outro** (user, 2026-12-07; last of the improvements, the icing on the cake): retail cuts to the ending picture the moment the code-14 lock opens, though the lock also opens the final room's doors and Vashnar's bones (`tbones` 12158) lie inside, pickable ([manual.md](manual.md): Vashnar, the intro's narrator and quest giver, whose spirit drives the four to avenge him). Instead, script it in the game: after the doors open, the party walks into a formation in the room, makes a casting gesture, and Vashnar appears revived in place of his bones; then the ending.
 - **Stairs built from real steps:** slice the level's wall texture into vertical stripes of 5 brick layers. Step n = brick n's front face + brick n+2's top face, giving 3 steps that reach the doorway. Most levels' walls have usable bricks; the cavern level (12) would be hard, and level 1 (forest) has no up-stairs.
 - **Sharp-bilinear texel sampling**, if the slight softness of straightened walls bothers.

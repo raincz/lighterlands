@@ -277,40 +277,50 @@ pub fn behaviour(archetype: &str) -> serde_json::Value {
         [[0x80, 0xf0], [0x40, 0xf0], [0x00, 0xf0], [0x40, 0xf0]],
         [[0x80, 0xf0], [0xc0, 0xf0], [0xff, 0xf0], [0xc0, 0xf0]],
     ];
+    // "sound": the event its own action plays (`ll_sim::sound::Sound`; the game's rules give
+    // the effect id): a door or lever starting to move, a lock or slot accepting, a plate
+    // pressed, a teleporter or exit sending, a secret wall opening (sound.md)
     match archetype {
         // ttorch tick ($0272): 4 flame frames every tick while lit; frames 12+ are burnt out
         "torch" => json!({
             "cycle": {"len": 4, "when_lit": true, "below_frame": 12},
             "light": {"intensity": 20.0},
         }),
-        "door_swing" => json!({"motion": {"kind": "swing"}}),
-        "door_slide" => json!({"motion": {"kind": "slide", "path": TSDOOR}}),
-        "door_slide_pair" => json!({"motion": {"kind": "slide", "path": TSDOOR1, "pair": true}}),
-        "door_lift" => json!({"motion": {"kind": "lift"}}),
+        "door_swing" => json!({"motion": {"kind": "swing"}, "sound": "door_swing"}),
+        "door_slide" => json!({"motion": {"kind": "slide", "path": TSDOOR}, "sound": "door_slide"}),
+        "door_slide_pair" => json!({
+            "motion": {"kind": "slide", "path": TSDOOR1, "pair": true}, "sound": "door_slide",
+        }),
+        "door_lift" => json!({"motion": {"kind": "lift"}, "sound": "door_slide"}),
         // triggers (module +0x36 bit 3): woken by a mover's box touching them
         "stairs" => json!({"transport": true, "trigger": true}),
         // tpit: drops what stands on it to its destination
         "pit" => json!({"transport": true, "trigger": true, "touch": "drop"}),
-        "lever" => json!({"motion": {"kind": "toggle"}, "gate_input": true}),
+        "lever" => json!({"motion": {"kind": "toggle"}, "gate_input": true, "sound": "lever"}),
         // a lever drawn to blend into the wall
-        "brick" => json!({"motion": {"kind": "toggle"}, "gate_input": true, "secret": true}),
+        "brick" => json!({
+            "motion": {"kind": "toggle"}, "gate_input": true, "secret": true, "sound": "brick",
+        }),
         // locks and coin slots take an item used on them (`tlock`, `tslot`; interaction.md)
-        "lock" => json!({"gate_input": true, "uses": "key"}),
-        "slot" => json!({"gate_input": true, "uses": "coins"}),
+        "lock" => json!({"gate_input": true, "uses": "key", "sound": "lock_opens"}),
+        "slot" => json!({"gate_input": true, "uses": "coins", "sound": "coin_accepted"}),
         // tlswitch: a light sensor, on while its cell is lit (interaction.md); the same code
         // in Shadoworlds (shadoworlds-mechanics.md, Unchanged code)
         "wall_switch" => json!({"gate_input": true, "light_sensor": true}),
         // tfswitch tick: shows frame 1 while pressed
         "floor_switch" => json!({
             "gate_input": true, "pressed_frame": true, "trigger": true, "touch": "weigh",
+            "sound": "plate",
         }),
         // texit: an editor marker; "show" keeps it undrawn ($2C84)
         "exit" => json!({
             "transport": true, "trigger": true, "never_drawn": true, "show_keeps_undrawn": true,
+            "sound": "exit_step",
         }),
         // ttele tick (+0x88): 4 frames every tick
         "teleporter" => json!({
             "transport": true, "trigger": true, "touch": "send", "cycle": {"len": 4},
+            "sound": "teleport",
         }),
         // water / fire bowl: 3 frames every other tick, phase 3 the dry fountain / unlit
         // bowl (the altar's rate is a guess)
@@ -322,7 +332,9 @@ pub fn behaviour(archetype: &str) -> serde_json::Value {
             "cycle": {"len": 3, "period": 2, "stop_phase": 3}, "uses": "altar", "approach": 0xC0,
         }),
         // destroy module: removes its wall when triggered; never drawn
-        "destroyable" => json!({"removes_wall": true, "never_drawn": true}),
+        "destroyable" => {
+            json!({"removes_wall": true, "never_drawn": true, "sound": "wall_removed"})
+        }
         "monster" => json!({"monster": true, "creature": true}),
         _ => json!({}),
     }

@@ -10,6 +10,7 @@
 
 use crate::behaviour::{Attacks, Effect, Ward};
 use crate::collision::{self, Avoids, Mover};
+use crate::sound::Sound;
 use crate::world::{Level, Object, World};
 
 /// A missile in flight (`+0x16/+0x18` velocity, `+0x1E` power, `+0x20` the shooter).
@@ -141,6 +142,10 @@ impl World {
         if m >= self.party.len() {
             return;
         }
+        // the blow sound, before the roll (`$15172`)
+        let o = &self.level.objects[i];
+        let (at, blow) = ((o.x, o.y), o.beh.sounds.blow);
+        self.sound_effect(Sound::MonsterBlow, blow, at);
         let armour = self.armour(m);
         let a = self.level.objects[i].monster.as_mut().expect("a monster");
         a.blows += 1;
@@ -314,7 +319,13 @@ impl World {
         } else {
             Area::Fire
         };
-        let cell = o.cell();
+        let (cell, at) = (o.cell(), (o.x, o.y));
+        // the impact (`tfireb+$138`, `twaterb+$F8`)
+        let snd = match kind {
+            Area::Water => Sound::WaterballImpact,
+            _ => Sound::FireballImpact,
+        };
+        self.sound(snd, at);
         self.area_effect(cell, f.power, kind);
     }
 

@@ -173,7 +173,21 @@ fn write_flac(path: &Path, samples: &[i32], channels: u32, bits: u32, rate: u32)
     stream
         .write(&mut sink)
         .map_err(|e| anyhow!("flac write: {e:?}"))?;
-    fs::write(path, sink.as_slice()).with_context(|| format!("writing {}", path.display()))
+    let mut bytes = sink.as_slice().to_vec();
+    fixed_block_streaminfo(&mut bytes);
+    fs::write(path, &bytes).with_context(|| format!("writing {}", path.display()))
+}
+
+/// Mark a fixed-blocksize stream as such: STREAMINFO's minimum block size = its maximum, as
+/// libFLAC writes it. flacenc counts the short last block in the minimum (2810 against 4096
+/// for a one-frame clip), and Symphonia then takes the stream for variable-blocksize, refuses
+/// every fixed-blocksize frame header and fails at the end of the file.
+fn fixed_block_streaminfo(flac: &mut [u8]) {
+    // "fLaC", then the STREAMINFO block header (4 bytes): min at 8..10, max at 10..12
+    if flac.len() >= 12 && &flac[..4] == b"fLaC" && flac[4] & 0x7F == 0 {
+        let (min, max) = flac[8..12].split_at_mut(2);
+        min.copy_from_slice(max);
+    }
 }
 
 pub fn bake(a: &AudioPieces, tracker: Tracker, out: &Path) -> Result<()> {

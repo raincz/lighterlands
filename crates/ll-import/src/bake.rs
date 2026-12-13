@@ -859,6 +859,24 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
             }
             // the module's weight (`+0x26`), which level setup writes into every record
             let mut def = serde_json::json!({"archetype": a, "weight": byte(0x26).unwrap_or(0)});
+            // a monster's sounds, module +0x38..3B: blow, alert, hurt, death; $FF = none
+            // (monsters.md, Module fields; sound.md)
+            if b.get("monster").is_some() {
+                let mut sounds = serde_json::Map::new();
+                for (k, off) in [
+                    ("blow", 0x38),
+                    ("alert", 0x39),
+                    ("hurt", 0x3A),
+                    ("death", 0x3B),
+                ] {
+                    if let Some(id) = byte(off).filter(|&v| v != 0xFF) {
+                        sounds.insert(k.into(), serde_json::json!(id));
+                    }
+                }
+                if !sounds.is_empty() {
+                    b["sounds"] = serde_json::Value::Object(sounds);
+                }
+            }
             // monsters' ranged attacks, module +0x37 bits 0-2 (`$14DB0`, monsters.md State 8):
             // one fireball, a strike at the target, a volley of three; the fireball type
             let fireball = pc.fireball.and_then(|k| pc.type_entry(k));

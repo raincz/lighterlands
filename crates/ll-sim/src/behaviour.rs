@@ -89,6 +89,23 @@ pub struct Behaviour {
     /// (interaction.md, The approach point: `$60`, `$C0` for altars and fountains); None for
     /// the default `$60`.
     pub approach: Option<u16>,
+    /// A monster's effect ids (module `+0x38..3B`, monsters.md, Module fields; `$FF` in
+    /// retail = none): the blow, the alert, the hurt and the death sound.
+    pub sounds: MonsterSounds,
+    /// The event its own action sounds as (`crate::sound`): a door, lever or brick starting
+    /// to move, a lock or slot accepting, a plate pressed, an exit or teleporter sending, a
+    /// secret wall opening.
+    pub sound: Option<crate::sound::Sound>,
+}
+
+/// A monster's own sound effects (`crate::sound`), each an effect id or none.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MonsterSounds {
+    pub blow: Option<u8>,
+    pub alert: Option<u8>,
+    pub hurt: Option<u8>,
+    pub death: Option<u8>,
 }
 
 /// A carryable item (party.md, Inventory; objects.md, Other types). Its record's `+0x1E` /

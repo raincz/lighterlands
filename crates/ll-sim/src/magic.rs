@@ -36,6 +36,7 @@ use crate::monster::dir4;
 use crate::party::snap;
 use crate::rules::rand_range;
 use crate::sheet::{Life, Stat};
+use crate::sound::Sound;
 use crate::world::{Object, World};
 
 /// What is under the cursor for a cast (`ui_pick_target_object` `$B284`).
@@ -980,6 +981,9 @@ impl World {
         }
         let (frame, cell, power) = (o.frame, o.cell(), o.spell.map_or(0, |s| s.power));
         if frame == LIGHTNING_STRIKE {
+            let o = &self.level.objects[i];
+            let at = (o.x, o.y);
+            self.sound(Sound::LightningStrike, at); // `tlightin+$DA`
             self.area_effect(cell, power, Area::Fire);
         }
         if frame >= LIGHTNING_END {

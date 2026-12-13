@@ -111,7 +111,7 @@
 //!                     [--place M:X,Y]... [--chest]] [--open M]... [--hold M:S]
 //!                     [--walk X,Y] [--kill M]... [--time PHASE] [--torch]
 //!                     [--size WxH]
-//!                     [--set KEY=VALUE]... [--menu PAGE]
+//!                     [--set KEY=VALUE]... [--menu PAGE] [--music ID]
 //!                     [--shot out.png [--ticks N]]
 //!   --game G: play game G (sl/sw for short; default shadowlands), baked or updated first
 //!             from gamedata/G/ when needed (gamedata/README.md); --data opens a bake as it is
@@ -144,6 +144,8 @@
 //!             (e.g. --set player_panel_scale=3, --set plaque_scale=auto)
 //!   --menu PAGE: start with the game menu open at PAGE (main, quit, options, display,
 //!             sound, interface, enhancements)
+//!   --music ID: play the bake's music ID (looping; `title`) from start: there is no
+//!             title screen yet to play it
 //!   --shot: render one frame headless after N ticks and exit; it neither reads nor writes
 //!             the settings file (defaults and the flags above only)
 
@@ -221,6 +223,8 @@ struct Args {
     set: Vec<(String, String)>,
     /// The game menu open at start, at this page.
     menu: Option<Page>,
+    /// A music track playing (looped) from start (`audio.json` music id).
+    music: Option<String>,
     shot: Option<PathBuf>,
     ticks: u64,
     /// The day clock set to the start of this phase at start.
@@ -255,6 +259,7 @@ fn parse_args() -> Result<Args> {
                     .map_err(anyhow::Error::msg)?;
                 a.set.push((k.trim().to_string(), val.trim().to_string()));
             }
+            "--music" => a.music = Some(v()?),
             "--menu" => {
                 let p = v()?;
                 a.menu = Some(Page::parse(&p).with_context(|| format!("unknown menu page {p:?}"))?);
@@ -566,6 +571,17 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let event_loop = EventLoop::new()?;
+    // sound (`ll_audio`): without a device, or a bake without audio, the game is silent
+    let mut audio = match ll_audio::Audio::open(&args.data.join("audio")) {
+        Ok(a) => Some(a),
+        Err(e) => {
+            eprintln!("no sound: {e:#}");
+            None
+        }
+    };
+    if let (Some(a), Some(id)) = (audio.as_mut(), &args.music) {
+        a.play_music(id)?;
+    }
     let playing = !world.party.is_empty();
     let args_tool = args.tool.filter(|_| args.wizard).map(|k| TOOLS[k].0);
     let mut menu = Menu::default();
@@ -612,10 +628,37 @@ fn main() -> Result<()> {
         settings: session,
         saved,
         settings_path: path,
+        audio,
+        volumes: None,
     };
     app.follow_held();
     event_loop.run_app(&mut app)?;
     Ok(())
+}
+
+/// Footsteps play at this share of an effect's volume: at retail's level they stand out
+/// against the rest (user, 2026-12-13; D-A6).
+const FOOTSTEP_GAIN: f32 = 0.35;
+
+/// The softest an effect plays (far outside the view, or on another level).
+const OFF_VIEW_GAIN: f32 = 0.2;
+
+/// Where an effect plays, from its point in the view (normalised device coordinates: the
+/// view's edges at ±1): panned by its screen x (never fully to one side), full at the
+/// centre, gently softer toward the edges (0.7 there), then falling off outside the view to
+/// `OFF_VIEW_GAIN`. Retail plays every effect centred at one volume (sound.md); this is our
+/// polish (design.md, Sound), with no setting.
+fn placement(x: f32, y: f32) -> ll_audio::Placement {
+    let r = x.abs().max(y.abs());
+    let gain = if r <= 1.0 {
+        1.0 - 0.3 * r
+    } else {
+        (0.7 / (1.0 + (r - 1.0) * 1.5)).max(OFF_VIEW_GAIN)
+    };
+    ll_audio::Placement {
+        pan: x.clamp(-1.0, 1.0) * 0.6,
+        gain,
+    }
 }
 
 use winit::application::ApplicationHandler;
@@ -696,6 +739,10 @@ struct App {
     saved: Settings,
     /// The settings file (None in a shot, or with no home directory: nothing is written).
     settings_path: Option<PathBuf>,
+    /// The sound output (None: no device, or nothing baked).
+    audio: Option<ll_audio::Audio>,
+    /// The volume settings last given to `audio`.
+    volumes: Option<(usize, usize)>,
 }
 
 struct WindowState {
@@ -983,6 +1030,8 @@ impl App {
                 }
             }
         }
+        self.sound_settings();
+        self.play_sounds();
         // a leader change (the sim hands the lead on when the leader leaves the level)
         // clears the cursor mode (`$A67E`)
         if self.world.leader != self.last_leader {
@@ -1023,6 +1072,60 @@ impl App {
             self.follow.track(p);
             self.follow.update(&mut self.cam, dt);
             ll_input::clamp_focus(&mut self.cam, &self.world);
+        }
+    }
+
+    /// The sound settings into the world and the mixer.
+    fn sound_settings(&mut self) {
+        self.world.footsteps = self.settings.footsteps();
+        let v = (
+            self.settings.get(Id::MusicVolume),
+            self.settings.get(Id::EffectsVolume),
+        );
+        if let Some(a) = self.audio.as_mut()
+            && self.volumes != Some(v)
+        {
+            a.set_volumes(
+                self.settings.volume(Id::MusicVolume),
+                self.settings.volume(Id::EffectsVolume),
+            );
+            self.volumes = Some(v);
+        }
+    }
+
+    /// Play the effects the world asked for since the last frame (`ll_sim::sound`), each
+    /// placed by where it happened in the view (`placement`); one on another level (a split
+    /// party) plays centred and softer.
+    fn play_sounds(&mut self) {
+        let cues = self.world.take_sounds();
+        let Some(audio) = self.audio.as_mut() else {
+            return;
+        };
+        let (w, h) = self.state.as_ref().map_or((1280, 800), |s| s.win.size());
+        let vp = self.cam.view_proj(w, h);
+        for c in cues {
+            let at = if c.level == self.world.level.index {
+                let p = vp.project_point3(ll_render::glam::Vec3::new(
+                    c.at.0 as f32 / CELL as f32,
+                    0.0,
+                    c.at.1 as f32 / CELL as f32,
+                ));
+                placement(p.x, p.y)
+            } else {
+                ll_audio::Placement {
+                    pan: 0.0,
+                    gain: OFF_VIEW_GAIN,
+                }
+            };
+            let at = if c.sound == ll_sim::sound::Sound::Footstep {
+                ll_audio::Placement {
+                    gain: at.gain * FOOTSTEP_GAIN,
+                    ..at
+                }
+            } else {
+                at
+            };
+            audio.play_effect(c.effect, c.slot, at);
         }
     }
 
@@ -2396,6 +2499,21 @@ fn trim_pct(p: f32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An effect's placement: full and centred at the view's centre, panned with its screen
+    /// x but never hard to one side, softer to the edges and beyond, never below the floor.
+    #[test]
+    fn effects_are_placed_in_the_view() {
+        assert_eq!(placement(0.0, 0.0).gain, 1.0);
+        assert_eq!(placement(0.0, 0.0).pan, 0.0);
+        let edge = placement(1.0, 0.0);
+        assert!((edge.gain - 0.7).abs() < 1e-6 && (edge.pan - 0.6).abs() < 1e-6);
+        assert!(placement(-0.5, 0.0).pan < 0.0);
+        assert_eq!(placement(0.0, -1.0).gain, placement(1.0, 0.0).gain);
+        assert!(placement(2.0, 0.0).gain < 0.7);
+        assert_eq!(placement(50.0, 0.0).gain, OFF_VIEW_GAIN);
+        assert!((placement(50.0, 0.0).pan - 0.6).abs() < 1e-6);
+    }
 
     /// The step sizes the panel offers: 16-unit multiples, shown in percent of a cell.
     #[test]

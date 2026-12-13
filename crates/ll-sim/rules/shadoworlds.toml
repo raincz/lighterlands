@@ -42,3 +42,21 @@ xp_per_shot = 20
 # Direct hits subtract the SL arrow table by defence / 10 (bow.armour, inherited); retail reads
 # past it from defence 120, clamped (D-T4).
 # Projectiles that always do at least 1 (others do nothing when <= 0): tflame, tfraz1.
+
+[sounds]
+# Shadoworlds' own ids (shadoworlds-mechanics.md "Sounds changed", sound.md "Shadoworlds Amiga
+# effects in play"); the rest are inherited. Ids the bake lacks (17, 18: masked on the Amiga)
+# play nothing, as in retail.
+footstep = []               # no footstep test in SW
+throw = []                  # no throw sound in SW
+melee_hit = [0x10]          # $12220, an item in the hand
+melee_hit_bare = [0x11]     # $12232, masked: silent
+melee_miss = []             # SL's miss call is a nop at $12244
+drink = [0x12]              # $12360/$1240A consuming, masked: silent
+eat = [0x12, 2]
+exit_step = [0x13]          # $125CC
+teleport = [0x13]           # ttele+$282
+wall_removed = [0x0C]       # $319C
+brick = [0x0C]
+lock_opens = [0x0C]
+coin_accepted = [0x0C]

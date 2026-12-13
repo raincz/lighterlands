@@ -1,6 +1,6 @@
 # Sound and music
 
-Status: inventory done, formats partly decoded. Baked (`audio/`, importer.md): the Amiga title module and sampled effects, and Shadoworlds' sampled effects. Music and sound by Matt Furniss in both games.
+Status: inventory done, formats partly decoded. Baked (`audio/`, importer.md): the Amiga title module and sampled effects, and Shadoworlds' sampled effects. Played in game since 2026-12-13 (Playback, below). Music and sound by Matt Furniss in both games.
 
 ## Summary
 
@@ -167,6 +167,17 @@ Everything is prerendered to FLAC at bake time; the engine plays clips and strea
 - **Pitch:** an effect that replays another's sample at another pitch (Amiga effects 21–32) is an entry in `audio.json` pointing at the same file with its own `rate`. `pitch_rates` lists the source's pitch slots in Hz, for call sites that pick one.
 - **Choice of rendition:** digitised only. The DOS FM/MT-32 versions are not used (decided 2026-12-06: they sound bad and aren't worth decoding). Shadowlands baked from DOS media only is silent; Shadoworlds from DOS keeps its Sound Blaster effects (the Amiga's recordings) without music. Our own sound assets may come later.
 - **Rendering the DOS FM music** (not planned; kept for reference) would need an OPL emulator (Nuked OPL3, LGPL, or ymfm, BSD) plus something to produce the register writes: either the original driver run in a small 16-bit x86 interpreter inside the bake, or our own player for the decoded format. A DOSBox raw-OPL capture (`.dro`) serves as the reference, not as bake input.
+
+## Playback
+Decided with the user 2026-12-13; code in engine.md (`ll_sim::sound`, `ll-audio`, the game's Sound).
+- **Library:** kira (cpal output, Symphonia FLAC decoding). Kira resamples with its own interpolation, so the 5 kHz Amiga samples sound smoother than Paula's stepped output; a Paula-like bake (sample-and-hold upsampling, maybe the LED filter) is the alternative if that sounds wrong.
+- **Requests:** at every retail call site of "Every event and its effect" below (Shadoworlds' own ids from "Shadoworlds Amiga effects in play" and shadoworlds-mechanics.md), the sim records the id and pitch slot retail asks for. Masked Shadoworlds ids (17, 18) stay silent, as in retail, because the bake has no such effect. Gun shots aren't requested: the guns aren't modelled.
+- **A clean mix:** every request plays in full. Not modelled: the two channel pairs (the lost third effect and its pitch takeover, D-A3), the door repeat filter (D-A2), the frame-counted repeat test. The same effect twice in one tick plays once.
+- **The settling mute** stays in spirit (D-A1): the level-entry tick and the next are muted, and monsters present at the entry never play their first-tick hurt sound.
+- **Placement** (D-A5): panned by screen position, softer away from the view's centre.
+- **Footsteps** at 0.35 volume, about −9 dB (D-A6, user 2026-12-13): at retail's level they stood out.
+- **Music:** the title tune has no screen to play on yet (`--music title` plays it); the music stream fades out over 1.5 s when stopped, as retail fades the title at game start.
+- **FLAC files:** flacenc wrote STREAMINFO's minimum block size from the short last block (e.g. 2810 against 4096), which made Symphonia take every file for variable-blocksize, refuse each frame header and fail at the end. The bake now writes min = max, as libFLAC does (importer.md).
 
 ## Effects in play (Amiga SKR, reviewed)
 The SKR player is `sfx_request` `$2845A` (api `$EE`). `$28198`, cited above, is the VF build's address; in SKR that range is data.

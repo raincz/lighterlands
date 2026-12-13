@@ -10,6 +10,7 @@ ll-sim = { path = "../ll-sim" }
 ll-render = { path = "../ll-render" }
 ll-input = { path = "../ll-input" }
 ll-import = { path = "../ll-import" }
+ll-audio = { path = "../ll-audio" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

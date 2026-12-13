@@ -8,6 +8,7 @@
 //! armour is always the natural armour plus the worn shield plus active boosts (D-P5).
 
 use crate::rules::{Rules, TemplateMember, rand_range};
+use crate::sound::Sound;
 use crate::world::World;
 
 /// The stats a member's records hold.
@@ -314,6 +315,10 @@ impl World {
             sh.magic_xp -= th;
             sh.magic_level = (sh.magic_level + 1).min(max_level);
             sh.max_hp = (sh.max_hp + dh).min(max_hp);
+        }
+        // `$164A0` (combat), `$1653A` (magic): one sound each; one per tick is kept
+        if combat.is_some() || magic.is_some() {
+            self.member_sound(m, Sound::LevelUp);
         }
     }
 

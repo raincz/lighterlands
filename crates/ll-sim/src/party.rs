@@ -10,6 +10,7 @@ use crate::behaviour::{Behaviour, ItemKind};
 use crate::collision::{self, Blocker, Mover};
 use crate::items::{Act, Order, SLOTS};
 use crate::sheet::{Life, Sheet};
+use crate::sound::Sound;
 use crate::world::{Object, World};
 
 /// What the wizard can do that a party member can't.
@@ -469,6 +470,14 @@ impl World {
             };
             mb.body.anim.start(script);
             self.member_script_step(m);
+            // the leader's footstep: walk-script event 3 (`$FEE8`), while footsteps are on
+            if script == 1
+                && m == self.leader
+                && self.footsteps
+                && self.party[m].body.anim.events & 8 != 0
+            {
+                self.member_sound(m, Sound::Footstep);
+            }
         }
         self.follow_face();
     }
@@ -515,6 +524,7 @@ impl World {
     /// Member `m` starts falling through a pit (`tpit+$110-$142`): it stops, stands at the
     /// pit's position and plays the fall; it lands at `dest` when the fall ends.
     pub(crate) fn start_fall(&mut self, m: usize, pit: (i32, i32), dest: (usize, i32, i32)) {
+        self.member_sound(m, Sound::PitFall);
         let mb = &mut self.party[m];
         mb.target = None;
         mb.body.x = pit.0;
@@ -618,6 +628,10 @@ impl World {
                 // a leader the party follows takes the followers along (D-C19)
                 self.party[m].target = None;
                 self.party[m].heading = None;
+                // only exits sound (`$10BC2`); stairs are silent
+                if let Some(snd) = self.level.objects[i].beh.sound {
+                    self.member_sound(m, snd);
+                }
                 self.follow_to_transport(m, i);
                 if let Some((level, dx, dy)) = self.level.objects[i].destination() {
                     self.place_member(m, level, dx, dy);

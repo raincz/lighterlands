@@ -340,6 +340,8 @@ impl App {
                 self.world.step();
                 self.acc -= step;
             }
+            // the editor plays no sound
+            self.world.take_sounds();
         }
     }
 

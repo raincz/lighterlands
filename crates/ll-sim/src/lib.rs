@@ -22,6 +22,7 @@ pub mod panel;
 pub mod party;
 pub mod rules;
 pub mod sheet;
+pub mod sound;
 pub mod world;
 
 pub use world::{Object, Tile, World};
