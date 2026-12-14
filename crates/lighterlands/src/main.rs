@@ -6,8 +6,9 @@
 //!
 //!   Q / E   rotate        wheel / Z / X   zoom        R   reset the view
 //!   click   read a sign   Esc             close (message, cursor item, the open sheets,
-//!                                         panel cursor, tool), one per press; with
-//!                                         nothing left, asks whether to quit
+//!                                         tool), one per press; with nothing left,
+//!                                         asks whether to quit (a selected body part
+//!                                         stays: pressing it again deselects it)
 //!   P       pause: the game menu (P again resumes)
 //!   Alt+Enter  fullscreen / window, anywhere (the menu's window mode, saved)
 //!   the game menu (`menu.rs`; the world is paused while it is open): Resume, Save game,
@@ -20,26 +21,26 @@
 //!   NANOCK, KORVASH and RATHOR, mortal, on the start cell; the view follows the leader to
 //!   any level; as wizard mode below, except:
 //!     WASD / arrows   the leader walks that way, the party following it
-//!     the left leg's cursor and a plain click on the floor: the leader walks there, the
-//!                     party following it, each member to its corner around wherever the
-//!                     leader is (D-C19); the right leg (its press and its cursor): the
-//!                     leader alone, the others staying
+//!     the left leg's cursor: the leader walks there, the party following it, each
+//!                     member to its corner around wherever the leader is (D-C19); the
+//!                     right leg (its press and its cursor) and a plain click on the
+//!                     floor: the leader alone, the others staying
 //!     no WIZARD panel, tools or wizard keys (, . 1-5)
 //!     all four dead: retail's "YOU HAVE FAILED IN YOUR QUEST" after 39 ticks; then a click
 //!                     starts a new game (D-C10)
 //!   with --wizard (design.md, Wizard mode): one fixed character with special powers, the
 //!   view follows it
 //!     WASD / arrows   walk (relative to the screen)
-//!     click, with the normal cursor (what it would act on is highlighted):
-//!       a sign: read it; a monster: attack it (walk up and swing, or shoot with a bow);
+//!     click, with the normal cursor (ACTION CONTEXT AWARENESS, an Enhancement, on by
+//!     default; off, a plain click does nothing, as retail; what it would act on is
+//!     highlighted, and the leader's figure pulses the body part whose action it is):
+//!       a sign: walk to it and read it; a monster: attack it (walk up and swing, or shoot with a bow);
 //!       an item: walk there and take it into the hand; a lever or brick: pull it;
 //!       a lock, slot, fountain or altar the hand item fits: use the hand item on it;
 //!       a fountain otherwise: drink; anywhere else: walk there (straight, stops at the first
 //!       obstacle); with a scroll or book in the hand (nothing on the cursor): a party
 //!       member (the wizard itself) gets a member spell (LIGHT, ARMOUR, STRENGTH, HEAL,
 //!       DARKNESS), a monster any other spell, and a book page that can't be cast turns
-//!     Shift+click     throw the item on the cursor, else the hand item, toward that point
-//!     Ctrl+click      shoot the bow in the hand at that point
 //!     the player panels (one per member, in the window's corners; the wizard's top left):
 //!     retail's pictures (ui.md): the figure, the skull when dead, the away emblem on
 //!     another level, the face out of the leader's sight; a left click makes that member
@@ -60,8 +61,8 @@
 //!                   attack/use cursor with a hand item: put/throw cursor (near, the
 //!                   larger distance + the smaller / 4 under a cell: put down; farther:
 //!                   thrown; then no cursor)
-//!       head        examine cursor: read, drink at a fountain, eat or drink food on the
-//!                   floor (then no cursor); in the attack/use cursor with food or a flask
+//!       head        examine cursor: read (after walking to the sign), drink at a
+//!                   fountain, eat or drink food on the floor (then no cursor); in the attack/use cursor with food or a flask
 //!                   in hand: eat or drink it now
 //!       with no part lit the normal cursor (above) acts
 //!     right click on a member's panel: its corner flips to that member's inventory sheet
@@ -83,8 +84,12 @@
 //!       the mouth, or a member's panel or sheet's name strip   eat or drink it (a
 //!                                        panel or name strip: anything else goes into
 //!                                        its hand)
+//!       (with ITEMS AS CURSOR, an Enhancement, on by default; off, a world click with an
+//!       item on the cursor does nothing, as retail, where only the hand item acts)
 //!       click a lock, slot, fountain or altar   its owner puts it in the hand and uses it
-//!       click the floor        its owner puts it in the hand, walks there and puts it down
+//!       click the floor        its owner puts it in the hand, walks there and puts it
+//!                              down (WALK TO DROP, an Enhancement, on by default; off,
+//!                              only within reach of where it stands, as retail)
 //!     F eat or drink the leader's hand item   T light or put out its hand torch
 //!     [ / ] rotate its ring of slots
 //!     the WIZARD panel (top right): the wizard's step size in percent of a cell per tick
@@ -478,6 +483,12 @@ fn main() -> Result<()> {
     if let Some(out) = &args.shot {
         // the presses before the ticks, as a player's would come
         let mut controls = vec![Control::default(); world.party.len()];
+        // the leader's ground, faded in (D-V18)
+        if world.party.len() > 1
+            && let Some(c) = controls.get_mut(world.leader)
+        {
+            c.glow = 1.0;
+        }
         if !world.party.is_empty() {
             for &b in &args.press {
                 controls[ME].press(&mut world, ME, Button::ALL[b], 0.0);
@@ -537,6 +548,7 @@ fn main() -> Result<()> {
                     reach_of: held.map_or(world.leader, |h| h.0),
                     force: None,
                     ring: None,
+                    glow: controls.iter().map(|c| c.glow).collect(),
                 };
                 let panel_of = |m| panels.as_ref().and_then(|p| p.rect_of(m, size));
                 sheets.update(&gpu, &world, &input, size, &panel_of, sc.panel, 0.0);
@@ -622,7 +634,6 @@ fn main() -> Result<()> {
         pointers: HashMap::new(),
         pointer: None,
         shift: false,
-        ctrl: false,
         alt: false,
         display: event_loop.owned_display_handle(),
         menu,
@@ -737,10 +748,8 @@ struct App {
     pointers: HashMap<(bool, u16, u32), winit::window::CustomCursor>,
     /// The pointer shown.
     pointer: Option<Pointer>,
-    /// Shift is held (throw; the DAMAGE tool kills).
+    /// Shift is held (the DAMAGE tool kills).
     shift: bool,
-    /// Ctrl is held (shoot).
-    ctrl: bool,
     /// Alt is held (Alt+Enter: fullscreen).
     alt: bool,
     display: winit::event_loop::OwnedDisplayHandle,
@@ -822,8 +831,6 @@ enum WorldClick {
     Put((i32, i32)),
     /// The put/throw cursor: put near, else throw (`World::order_put_or_throw`).
     PutOrThrow((i32, i32)),
-    Throw((i32, i32)),
-    Shoot((i32, i32)),
     /// The attack/use cursor at a floor point: a bow shoots there, else a walk.
     ShootOrWalk((i32, i32)),
 }
@@ -1046,6 +1053,38 @@ impl App {
         }
         self.sound_settings();
         self.play_sounds();
+        // a member's read reached its sign: its message (the world waits while it shows)
+        if let Some(i) = self.world.take_read() {
+            self.read(i);
+        }
+        // the leader's implied part: what a plain click would do now, pulsing
+        let implied = self.implied_mode().map(|m| {
+            (
+                m,
+                player_panel::pulse_step(self.start.elapsed().as_secs_f32()),
+            )
+        });
+        // the body part under the pointer, on whichever member's panel (a click there
+        // presses it); not with an item on the cursor (the click drops it) or the menu up
+        let hover = self
+            .cursor
+            .filter(|_| self.held.is_none() && !self.menu.is_open())
+            .and_then(|c| self.panel_hit(c))
+            .and_then(|(m, b)| Some((m, b?)));
+        let lead = self.world.leader;
+        // the leader's ground fades in, the others' out (D-V18); not for a party of one
+        let many = self.world.party.len() > 1;
+        let step = dt / player_panel::GLOW_TIME;
+        for (k, c) in self.panel_input.iter_mut().enumerate() {
+            let target = if many && k == lead { 1.0 } else { 0.0 };
+            c.glow = if c.glow < target {
+                (c.glow + step).min(target)
+            } else {
+                (c.glow - step).max(target)
+            };
+            c.implied = implied.filter(|_| k == lead);
+            c.hover = hover.filter(|&(m, _)| m == k).map(|(_, b)| b);
+        }
         // a leader change (the sim hands the lead on when the leader leaves the level)
         // clears the cursor mode (`$A67E`)
         if self.world.leader != self.last_leader {
@@ -1380,14 +1419,17 @@ impl App {
     /// What a click with the normal cursor would do to the object under it.
     fn intent(&self) -> Option<Intent> {
         let (size, c) = self.world_cursor()?;
-        if !self.playing() || self.shift || self.ctrl {
+        if !self.playing() || (self.held.is_some() && !self.settings.item_cursor()) {
             return None;
         }
         let holding = self.held.and_then(|(m, p)| self.world.item_at(m, p));
         let me = self.actor();
         match self.mode() {
             Some(m) => pick_mode_intent(&self.world, &self.cam, (size, c), me, m, holding),
-            None => pick_intent(&self.world, &self.cam, size, c, me, holding),
+            None if self.settings.context_actions() => {
+                pick_intent(&self.world, &self.cam, size, c, me, holding)
+            }
+            None => None,
         }
     }
 
@@ -1523,7 +1565,7 @@ impl App {
         let Some(plan) = self.planned_click() else {
             return;
         };
-        let forced = !self.shift && !self.ctrl && self.mode().is_some();
+        let forced = self.mode().is_some();
         if self.act(plan) && forced {
             self.panel_input[self.world.leader].acted();
         }
@@ -1536,20 +1578,25 @@ impl App {
     /// floor in front of it, `ll_input::floor_click`); a refused click does nothing. Walking
     /// is the exception (D-C11): it goes to any floor point of the map, seen or not, a wall
     /// face meaning the floor in front of it (`ll_input::walk_click`).
-    /// - Shift: throw the item on the cursor or in the hand at the floor point; Ctrl: shoot
-    ///   there with a ready bow.
+    /// - An item on the cursor acts only with ITEMS AS CURSOR (D-C21).
     /// - A forced cursor mode (party.md, Commands and the leader; interaction.md, From click
     ///   to action), only that mode's own action: walk and formation walk to any floor point; take takes an item or pulls a lever; attack/use with a scroll
     ///   or book casts (command 8, `cast_preview`), else attacks a creature, uses the hand item
     ///   on what takes it, or at a floor point shoots (a bow) or walks (`ui_cmd_attack`,
     ///   interaction.md O12, a wall face included); put/throw puts near (not on a wall face,
     ///   `$B50A`–`$B51A`) or throws; examine reads, drinks or eats.
-    /// - The context cursor (D-C11): a cast at a figure it fits (`context_cast`), else the
-    ///   object's intent (`ll_input::pick_intent`), else the floor: the item on the cursor put
-    ///   down there (seen floor, not a wall face), or a walk (anywhere on the map).
+    /// - No part selected: with ACTION CONTEXT AWARENESS the context cursor (D-C11): a cast
+    ///   at a figure it fits (`context_cast`), else the object's intent
+    ///   (`ll_input::pick_intent`), else the floor: the item on the cursor put down there
+    ///   (seen floor, not a wall face; beyond reach only with WALK TO DROP, D-C22), or the
+    ///   leader's walk alone (anywhere on the map). Without it, nothing (retail).
     fn planned_click(&self) -> Option<WorldClick> {
         let (size, c) = self.world_cursor()?;
         if !self.playing() || self.tool.is_some() || self.game_over() || self.leader_down() {
+            return None;
+        }
+        // an item on the cursor acts in the world only with ITEMS AS CURSOR (D-C21)
+        if self.held.is_some() && !self.settings.item_cursor() {
             return None;
         }
         let me = self.actor();
@@ -1558,15 +1605,12 @@ impl App {
         // walking goes anywhere on the map, seen or not (unlike retail's visible cells)
         let walk = ll_input::walk_click(&self.world, &self.cam, size, c);
         let item = self.held.is_some() || self.world.slot(me, HAND).is_some();
-        if self.shift {
-            return floor.filter(|_| item).map(|f| WorldClick::Throw(f.point));
-        }
-        if self.ctrl {
-            return floor
-                .filter(|_| self.world.can_shoot(me))
-                .map(|f| WorldClick::Shoot(f.point));
-        }
         let Some(mode) = self.mode() else {
+            // no part selected: nothing in retail; ACTION CONTEXT AWARENESS acts by what is
+            // under the pointer (D-C11)
+            if !self.settings.context_actions() {
+                return None;
+            }
             if let Some(aim) = self.context_cast() {
                 return Some(WorldClick::Cast(aim));
             }
@@ -1574,15 +1618,16 @@ impl App {
                 return Some(WorldClick::Intent(i));
             }
             if self.held.is_some() {
+                // put it down there: walking there with WALK TO DROP (D-C22), else only
+                // within reach of where the member stands (retail's put, `$B4E4`)
                 let f = floor.filter(|f| f.walks())?;
-                return Some(WorldClick::Put(f.point));
+                let (x, y) = f.point;
+                let near = self.world.put_near(me, x, y);
+                return (self.settings.walk_to_drop() || near).then_some(WorldClick::Put(f.point));
             }
-            // the floor: in the party game the leader walks there, the party following
-            return walk.map(if self.party_game() {
-                WorldClick::Formation
-            } else {
-                WorldClick::Walk
-            });
+            // the floor: the leader walks there alone (the right leg's walk; the party
+            // follows with the left leg's: D-C19)
+            return walk.map(WorldClick::Walk);
         };
         // command 8: the attack/use cursor with a scroll or book casts (magic.md, The click)
         if mode == Mode::AttackUse && self.spell_item().is_some() {
@@ -1610,15 +1655,77 @@ impl App {
         }
     }
 
+    /// The part the leader's figure pulses (ACTION CONTEXT AWARENESS, with no part
+    /// selected): while the leader is committed to an action, that action's
+    /// (`committed_mode`), until it is done; otherwise the action a plain click would give
+    /// now: its left arm for a cast, an attack or a use; its right arm to take or pull; its
+    /// head to read or drink; its right leg to walk. None for a put or a throw (both arms
+    /// would mean a throw cursor) or when the click would do nothing.
+    fn implied_mode(&self) -> Option<Mode> {
+        if self.mode().is_some() || !self.settings.context_actions() || self.menu.is_open() {
+            return None;
+        }
+        if let Some(committed) = self.committed_mode() {
+            return committed;
+        }
+        if self.actor() != self.world.leader {
+            return None;
+        }
+        match self.planned_click()? {
+            WorldClick::Cast(_) | WorldClick::Intent(Intent::Attack(_) | Intent::Use(_)) => {
+                Some(Mode::AttackUse)
+            }
+            WorldClick::Intent(Intent::Take(_) | Intent::Operate(_)) => Some(Mode::Take),
+            WorldClick::Intent(Intent::Read(_) | Intent::Drink(_)) => Some(Mode::Examine),
+            WorldClick::Walk(_) => Some(Mode::Walk),
+            WorldClick::Formation(_) => Some(Mode::Formation),
+            WorldClick::Put(_) | WorldClick::PutOrThrow(_) | WorldClick::ShootOrWalk(_) => None,
+        }
+    }
+
+    /// What the leader is committed to now, as the part it acts with: the action under way
+    /// (its item script), the order it walks to carry out, its attack (walking up, swinging
+    /// or shooting), its cast, else a walk (the right leg; the left with the party
+    /// following). Some(None) for a put or throw (no part shown); None when it is free.
+    fn committed_mode(&self) -> Option<Option<Mode>> {
+        use ll_sim::items::Act;
+        let mb = self.world.party.get(self.world.leader)?;
+        if !mb.alive() || mb.asleep {
+            return None;
+        }
+        let of = |a: Act| match a {
+            Act::Take(_) | Act::Operate(_) => Some(Mode::Take),
+            Act::Use(_) | Act::Attack(_) | Act::Shoot(..) | Act::Cast(_) => Some(Mode::AttackUse),
+            Act::Examine(_) | Act::Read(_) => Some(Mode::Examine),
+            Act::Put(..) | Act::Throw(..) => None,
+        };
+        if let Some((a, _)) = mb.acting {
+            return Some(of(a));
+        }
+        if let Some(o) = mb.order {
+            return Some(of(o.act));
+        }
+        if mb.attack.is_some() || mb.cast.is_some() {
+            return Some(Some(Mode::AttackUse));
+        }
+        if mb.target.is_some() || mb.heading.is_some() {
+            let walk = if self.world.follow && self.party_game() {
+                Mode::Formation
+            } else {
+                Mode::Walk
+            };
+            return Some(Some(walk));
+        }
+        None
+    }
+
     /// Carry out a planned world click (`planned_click`). Whether it gave an order.
     fn act(&mut self, plan: WorldClick) -> bool {
         let me = self.actor();
         match plan {
             WorldClick::Cast(aim) => self.cast_click(aim),
-            WorldClick::Intent(Intent::Read(i)) => {
-                self.read(i);
-                true
-            }
+            // reading walks to the sign first; its message shows on arrival (`play_reads`)
+            WorldClick::Intent(Intent::Read(i)) => self.world.order_read(me, i),
             WorldClick::Intent(Intent::Attack(i)) => self.world.order_attack(me, i),
             WorldClick::Intent(Intent::Take(i)) => self.world.order_take(me, i),
             WorldClick::Intent(Intent::Operate(i)) => self.world.order_operate(me, i),
@@ -1628,6 +1735,10 @@ impl App {
             }
             WorldClick::Intent(Intent::Drink(i)) => self.world.order_examine(me, i),
             WorldClick::Walk((x, y)) => {
+                // the leader alone: the right leg's walk ends the party's following (D-C19)
+                if me == self.world.leader {
+                    self.world.stop_follow();
+                }
                 self.world.order_walk(me, x, y);
                 true
             }
@@ -1639,8 +1750,6 @@ impl App {
             WorldClick::PutOrThrow((x, y)) => {
                 self.bring_to_hand() && self.world.order_put_or_throw(me, x, y)
             }
-            WorldClick::Throw((x, y)) => self.bring_to_hand() && self.world.order_throw(me, x, y),
-            WorldClick::Shoot((x, y)) => self.world.order_shoot(me, x, y),
             // command 6 at a floor point: the bow shoots there, anything else walks there
             // (the attack with no target, `ui_cmd_attack`; interaction.md, O12)
             WorldClick::ShootOrWalk((x, y)) => {
@@ -1699,7 +1808,15 @@ impl App {
     /// drinks, the eye puts to sleep or wakes; the ring's arrows and the FORCE scales act at
     /// once and again while held (`sheet_hold_tick`).
     fn sheet_click(&mut self, m: usize, t: Option<Target>) {
-        let Some(t) = t else { return };
+        // anywhere on the sheet that acts on nothing (its ground, the stats, the faces) makes
+        // its member the leader, as the panel it stands for does; not with an item on the
+        // cursor, so moving items between sheets never passes the lead (D-C24)
+        let Some(t) = t else {
+            if self.held.is_none() {
+                self.make_leader(m);
+            }
+            return;
+        };
         // the name strip: the panel's own click (the panel is flipped away)
         if t == Target::Member {
             if self.held.is_some() {
@@ -1865,7 +1982,7 @@ impl App {
     /// else (the floor, items, levers, a member with a ball spell…) keeps its plain meaning,
     /// so the wizard still walks; the attack/use cursor casts anywhere.
     fn context_cast(&self) -> Option<ll_input::CastAim> {
-        if self.held.is_some() || self.shift || self.ctrl || self.mode().is_some() {
+        if self.held.is_some() || self.mode().is_some() || !self.settings.context_actions() {
             return None;
         }
         let (aim, click) = self.cast_preview()?;
@@ -1928,17 +2045,13 @@ impl App {
     }
 
     /// Esc: close the message, else drop the item off the cursor, else close the open
-    /// sheets, else the cursor mode, else leave the tool; false when there was nothing to
-    /// close.
+    /// sheets, else leave the tool; false when there was nothing to close. The cursor mode
+    /// stays (a second press of its part deselects it, D-C23).
     fn escape(&mut self) -> bool {
         if self.shown.take().is_some() || self.held.take().is_some() {
             return true;
         }
         if self.state.as_mut().is_some_and(|s| s.sheets.close_all()) {
-            return true;
-        }
-        if self.mode().is_some() {
-            self.set_mode(None);
             return true;
         }
         if let Some(t) = self.tool {
@@ -2094,7 +2207,6 @@ impl ApplicationHandler for App {
             WindowEvent::CursorLeft { .. } => self.cursor = None,
             WindowEvent::ModifiersChanged(m) => {
                 self.shift = m.state().shift_key();
-                self.ctrl = m.state().control_key();
                 self.alt = m.state().alt_key();
             }
             // the game menu takes every click; outside it, nothing happens
@@ -2211,6 +2323,7 @@ impl ApplicationHandler for App {
                         Target::Ring(n) => Some((h.member, n)),
                         _ => None,
                     }),
+                    glow: self.panel_input.iter().map(|c| c.glow).collect(),
                 };
                 let Some(s) = &mut self.state else { return };
                 s.hud.set_scale(sc.plaque);

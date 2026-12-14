@@ -80,6 +80,9 @@ pub enum Act {
     Use(usize),
     /// Drink at a fountain, or eat or drink the item on the floor (`$1379C`).
     Examine(usize),
+    /// Read a sign (command 7 on a sign): walk to it, then its message shows
+    /// (`World::take_read`).
+    Read(usize),
     /// Throw the hand item toward this point (command 5, `$135BA`): at once, no walk.
     Throw(i32, i32),
     /// Attack this creature (command 6, `crate::attack`): walk up and swing, or shoot.
@@ -428,6 +431,23 @@ impl World {
         self.can_examine(i) && self.order(m, Act::Examine(i))
     }
 
+    /// Read sign `i` (command 7 on a sign): walk to the point in front of it, then its
+    /// message is for the front end to show (`World::take_read`).
+    pub fn order_read(&mut self, m: usize, i: usize) -> bool {
+        self.level
+            .objects
+            .get(i)
+            .is_some_and(|o| !o.hidden && !o.gone)
+            && self.message(i).is_some()
+            && self.order(m, Act::Read(i))
+    }
+
+    /// The sign whose message a member's read reached since the last call
+    /// (`World::order_read`).
+    pub fn take_read(&mut self) -> Option<usize> {
+        self.read.take()
+    }
+
     /// Throw the hand item toward (x, y) (command 5): at once, from where the member stands.
     pub fn order_throw(&mut self, m: usize, x: i32, y: i32) -> bool {
         self.slot(m, HAND).is_some() && self.order(m, Act::Throw(x, y))
@@ -462,7 +482,9 @@ impl World {
     /// The approach point of an act.
     fn make_order(&self, act: Act) -> Option<Order> {
         let (at, wall) = match act {
-            Act::Take(i) | Act::Operate(i) | Act::Use(i) | Act::Examine(i) => self.approach(i)?,
+            Act::Take(i) | Act::Operate(i) | Act::Use(i) | Act::Examine(i) | Act::Read(i) => {
+                self.approach(i)?
+            }
             Act::Put(x, y) | Act::Throw(x, y) | Act::Shoot(x, y) => ((x, y), false),
             Act::Cast(c) => (c.point, false),
             // a creature that died or went meanwhile drops the order that waited for it
@@ -560,7 +582,8 @@ impl World {
         };
         // the target object: cancelled when it is gone, hidden, or (to take) carried; a
         // loose object is followed (`$102E6`)
-        if let Act::Take(i) | Act::Operate(i) | Act::Use(i) | Act::Examine(i) = o.act {
+        if let Act::Take(i) | Act::Operate(i) | Act::Use(i) | Act::Examine(i) | Act::Read(i) = o.act
+        {
             let valid = self.level.objects.get(i).is_some_and(|t| {
                 !t.gone
                     && !t.hidden
@@ -609,7 +632,9 @@ impl World {
         // other wall): 7 north, 8 the other; on the floor 9 to take, 10 to put, else 7. Its
         // event 1 is the action, 7 ticks in at a wall and 10 on the floor.
         let side = match o.act {
-            Act::Take(i) | Act::Operate(i) | Act::Use(i) | Act::Examine(i) if o.wall => {
+            Act::Take(i) | Act::Operate(i) | Act::Use(i) | Act::Examine(i) | Act::Read(i)
+                if o.wall =>
+            {
                 Some(self.level.objects.get(i).is_some_and(|t| t.frame & 4 != 0))
             }
             _ => None,
@@ -640,6 +665,7 @@ impl World {
                 self.uses.push((i, item));
             }
             Act::Examine(i) => self.examine(m, i),
+            Act::Read(i) => self.read = Some(i),
             Act::Throw(x, y) => self.throw_hand(m, x, y),
             // attacks and casts run in their own ticks, never as an item action
             Act::Attack(_) | Act::Shoot(..) | Act::Cast(_) => {}

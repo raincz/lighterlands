@@ -73,6 +73,9 @@ pub enum Id {
     PlaqueScale,
     SmoothMotion,
     Darkness,
+    ContextActions,
+    ItemCursor,
+    WalkToDrop,
 }
 
 /// One setting: how it is stored, shown and offered.
@@ -119,7 +122,7 @@ const VOLUMES: &[(&str, &str)] = &[
 ];
 
 /// Every setting, in menu order within its page.
-pub const SETTINGS: [Setting; 9] = [
+pub const SETTINGS: [Setting; 12] = [
     // read by main.rs (`App::apply_window`): at start and when changed
     Setting {
         id: Id::WindowMode,
@@ -246,6 +249,40 @@ pub const SETTINGS: [Setting; 9] = [
         help: "PITCH BLACK: NOTHING SHOWS WHERE NO LIGHT IS",
         inert: false,
     },
+    // read by main.rs (`App::planned_click`, the implied part on the leader's figure);
+    // deviations.md D-C11
+    Setting {
+        id: Id::ContextActions,
+        key: "context_actions",
+        label: "ACTION CONTEXT AWARENESS",
+        group: Group::Enhancements,
+        choices: &[("on", "ON"), ("off", "OFF (RETAIL)")],
+        default: 0,
+        help: "A PLAIN CLICK DOES WHAT FITS WHAT IS UNDER IT",
+        inert: false,
+    },
+    // read by main.rs (`App::planned_click`); deviations.md D-C21
+    Setting {
+        id: Id::ItemCursor,
+        key: "item_cursor",
+        label: "ITEMS AS CURSOR",
+        group: Group::Enhancements,
+        choices: &[("on", "ON"), ("off", "OFF (RETAIL)")],
+        default: 0,
+        help: "AN ITEM PICKED UP IN A SHEET ACTS IN THE WORLD",
+        inert: false,
+    },
+    // read by main.rs (`App::planned_click`); deviations.md D-C22
+    Setting {
+        id: Id::WalkToDrop,
+        key: "walk_to_drop",
+        label: "WALK TO DROP",
+        group: Group::Enhancements,
+        choices: &[("on", "ON"), ("off", "OFF (RETAIL)")],
+        default: 0,
+        help: "WALK TO WHERE AN ITEM IS PUT DOWN",
+        inert: false,
+    },
 ];
 
 impl Id {
@@ -336,6 +373,22 @@ impl Settings {
 
     pub fn footsteps(&self) -> bool {
         self.get(Id::Footsteps) == 0
+    }
+
+    /// ACTION CONTEXT AWARENESS: a click with no body part selected acts by what is under
+    /// it (D-C11).
+    pub fn context_actions(&self) -> bool {
+        self.get(Id::ContextActions) == 0
+    }
+
+    /// ITEMS AS CURSOR: an item on the cursor acts in the world (D-C21).
+    pub fn item_cursor(&self) -> bool {
+        self.get(Id::ItemCursor) == 0
+    }
+
+    /// WALK TO DROP: putting an item down walks to the point (D-C22).
+    pub fn walk_to_drop(&self) -> bool {
+        self.get(Id::WalkToDrop) == 0
     }
 
     pub fn smooth_motion(&self) -> bool {
@@ -488,7 +541,7 @@ fn step((w, h): (u32, u32), steps: &[(u32, u32, u32)], base: u32) -> u32 {
 }
 
 /// Window pixels kept between the panels and the window's edge (`player_panel::MARGIN`).
-const EDGE: u32 = 8;
+const EDGE: u32 = crate::player_panel::MARGIN as u32;
 
 /// The Auto player panel scale (screen pixels per retail pixel) for a window of `w`×`h`:
 /// the largest step of `PANEL_STEPS` whose width and height the window reaches (else 2),

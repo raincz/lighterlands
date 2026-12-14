@@ -418,6 +418,8 @@ pub struct World {
     pub(crate) sound_mute: u8,
     /// The leader's footsteps sound (retail key F, on at start: party.md, Keys).
     pub footsteps: bool,
+    /// A sign whose message a read reached (`World::order_read`, `take_read`).
+    pub(crate) read: Option<usize>,
 }
 
 /// The settling mute after a level entry, in ticks: the rest of the entering tick and the
@@ -455,6 +457,7 @@ impl World {
             sounds: Vec::new(),
             sound_mute: SETTLE_MUTE,
             footsteps: true,
+            read: None,
         };
         w.sync_day_light();
         w.level.init();

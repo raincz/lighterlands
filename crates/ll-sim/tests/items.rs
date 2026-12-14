@@ -929,3 +929,40 @@ fn taking_plays_the_pickup_script() {
 fn item_weight(w: &World, i: usize) -> i32 {
     w.level.objects[i].weight as i32
 }
+
+/// Reading a sign is an order (command 7 on a sign): the member walks to the point in front
+/// of it first, and the message is for the front end only once it got there
+/// (`World::take_read`).
+#[test]
+fn reading_walks_to_the_sign_first() {
+    // level 1's sign 12068, the wizard a few cells away
+    let Some(mut w) = common::bare_wizard_on(0, 22.5, 17.5) else {
+        return;
+    };
+    let s = common::by_id(&w, 12068);
+    assert!(w.message(s).is_some());
+    let at = w.reach_point(s).unwrap();
+    assert!(w.order_read(0, s));
+    assert_eq!(w.take_read(), None, "not before the walk");
+    let mut read = None;
+    for _ in 0..200 {
+        w.step();
+        if let Some(r) = w.take_read() {
+            read = Some(r);
+            break;
+        }
+    }
+    assert_eq!(read, Some(s));
+    assert_eq!(
+        (w.party[0].body.x, w.party[0].body.y),
+        at,
+        "read where it stood"
+    );
+    let lever = w
+        .level
+        .objects
+        .iter()
+        .position(|o| o.beh.operable())
+        .unwrap();
+    assert!(!w.order_read(0, lever), "not a sign");
+}

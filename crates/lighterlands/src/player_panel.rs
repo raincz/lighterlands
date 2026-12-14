@@ -39,8 +39,9 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-/// Window pixels between a panel and the window's edge, as the other panels keep.
-pub const MARGIN: i32 = 8;
+/// Window pixels between a panel and the window's edge, as the other panels keep: room for
+/// the backdrop's fade to show into the map on the edge's side too (was 8 until 2026-12-15).
+pub const MARGIN: i32 = 10;
 
 /// The outer fill's alpha: the black around the picture, through which the view shows a
 /// little (`outer_fill`).
@@ -49,6 +50,43 @@ pub const OUTER_ALPHA: u8 = 204;
 /// The backdrop's fade beyond the panel's sides that face the view, in retail pixels (drawn
 /// at screen resolution, this many times the panel scale wide).
 pub const FADE: f32 = 4.0;
+
+/// The implied part's pulse (`Control::implied`): its lit picture drawn whole over the
+/// outline, as a selected part's, its brightness between `PULSE_LOW` and 1 by step /
+/// `PULSE_STEPS`, once every `PULSE_PERIOD` seconds.
+pub const PULSE_STEPS: u8 = 8;
+pub const PULSE_LOW: f32 = 0.35;
+pub const PULSE_PERIOD: f32 = 1.2;
+
+/// The pulse's step at time `t` (seconds): a soft rise and fall.
+pub fn pulse_step(t: f32) -> u8 {
+    let phase = (t / PULSE_PERIOD).fract();
+    let wave = 0.5 - 0.5 * (phase * std::f32::consts::TAU).cos();
+    (wave * PULSE_STEPS as f32).round() as u8
+}
+
+/// The leader's ground (D-V18): the black of the panel's outer fill and its backdrop, and
+/// of the inventory sheet's ground, turns this grey for the leader, fading in and out over
+/// `GLOW_TIME` seconds (`Control::glow`). The alpha stays `OUTER_ALPHA`.
+pub const LEADER_GROUND: [u8; 3] = [72, 72, 80];
+pub const GLOW_TIME: f32 = 0.3;
+/// The steps a panel recomposes at while its ground fades.
+pub const GLOW_STEPS: u8 = 8;
+
+/// The ground colour at fade `t` (0 retail's black `clear`, 1 the leader's grey).
+pub fn ground(clear: [u8; 3], t: f32) -> [u8; 3] {
+    let t = t.clamp(0.0, 1.0);
+    let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
+    [
+        mix(clear[0], LEADER_GROUND[0]),
+        mix(clear[1], LEADER_GROUND[1]),
+        mix(clear[2], LEADER_GROUND[2]),
+    ]
+}
+
+/// The part under the pointer: its lit picture in grey, drawn whole over the outline at
+/// this brightness (`compose`).
+pub const HOVER_MIX: f32 = 0.8;
 
 /// How long a button is held before the hold acts: the torch toggles once, the ring turns
 /// again (retail: 30 calls of the 50 Hz interrupt, `$A95A`, `$A81C`; party.md, Torches).
@@ -171,6 +209,34 @@ pub struct Art {
     images: HashMap<String, Option<Image>>,
     /// The button of each zone (`spec.buttons`), None for an action this engine doesn't know.
     buttons: Vec<Option<Button>>,
+    /// Each zone's part as a mask of panel pixels (its lit picture's opaque pixels): a click
+    /// hits a part only on it (`button_at`).
+    masks: Vec<Mask>,
+    /// The outer fill's pixels per picture (`outer_mask`), found once: every member's
+    /// figure has the same outline.
+    outer: HashMap<Portrait, Vec<bool>>,
+}
+
+/// A part's shape on the panel: opaque pixels of its lit picture, placed.
+#[derive(Default)]
+struct Mask {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    on: Vec<bool>,
+}
+
+impl Mask {
+    fn at(&self, x: i32, y: i32) -> bool {
+        let (u, v) = (x - self.x, y - self.y);
+        u >= 0 && v >= 0 && u < self.w && v < self.h && self.on[(v * self.w + u) as usize]
+    }
+
+    /// On the shape, or within `r` pixels of it.
+    fn near(&self, x: i32, y: i32, r: i32) -> bool {
+        (-r..=r).any(|dy| (-r..=r).any(|dx| self.at(x + dx, y + dy)))
+    }
 }
 
 impl Art {
@@ -189,11 +255,36 @@ impl Art {
             .iter()
             .map(|b| Button::from_action(&b.action))
             .collect();
+        // the parts' shapes, from the first palette's lit pictures (every palette's are the
+        // same shape)
+        let p = spec.palettes.first().copied().unwrap_or(0);
+        let masks = spec
+            .buttons
+            .iter()
+            .map(|b| {
+                let Some(q) = spec.parts.iter().find(|q| q.name == b.part) else {
+                    return Mask::default();
+                };
+                let rel = q.file.replace("{m}", "0").replace("{p}", &p.to_string());
+                let Ok(img) = load_png(&dir.join(rel)) else {
+                    return Mask::default();
+                };
+                Mask {
+                    x: q.x,
+                    y: q.y,
+                    w: img.w as i32,
+                    h: img.h as i32,
+                    on: img.rgba.chunks(4).map(|px| px[3] >= 128).collect(),
+                }
+            })
+            .collect();
         Some(Art {
             spec,
             dir: dir.to_path_buf(),
             images: HashMap::new(),
             buttons,
+            masks,
+            outer: HashMap::new(),
         })
     }
 
@@ -242,11 +333,18 @@ impl Art {
             .unwrap_or([255, 255, 255])
     }
 
-    /// The button under panel pixel (x, y): the first zone holding it.
+    /// The button whose part is under panel pixel (x, y): on the part's own pixels, or
+    /// within a pixel of them inside its zone; None between the parts (a click there only
+    /// makes the member the leader). Retail's zones are rectangles covering the whole
+    /// panel, so any click on it pressed something (ui.md, Buttons; D-C23).
     pub fn button_at(&self, x: i32, y: i32) -> Option<Button> {
-        let k = self.spec.buttons.iter().position(|b| {
+        let in_zone = |b: &ButtonSpec| {
             let [zx, zy, zw, zh] = b.zone;
             x >= zx && y >= zy && x < zx + zw && y < zy + zh
+        };
+        let k = (self.masks.iter().position(|m| m.at(x, y))).or_else(|| {
+            (self.spec.buttons.iter().zip(&self.masks))
+                .position(|(b, m)| in_zone(b) && m.near(x, y, 1))
         })?;
         self.buttons[k]
     }
@@ -321,6 +419,12 @@ impl Art {
 /// Does panel picture `p` stand on an outer fill of black (the figures and the skull), made
 /// translucent by `outer_fill`? The face and the away emblem are whole pictures: their black
 /// is shading and the emblem's cape (drawn on a dithered ground), and stays.
+/// Does picture `p` show the figure, whose parts are buttons? The face, the away emblem and
+/// the skull hide it: a click there only makes the member the leader (D-C23).
+fn shows_body(p: Portrait) -> bool {
+    matches!(p, Portrait::Leader | Portrait::Figure)
+}
+
 fn has_outer_fill(p: Portrait) -> bool {
     matches!(p, Portrait::Skull | Portrait::Leader | Portrait::Figure)
 }
@@ -337,6 +441,12 @@ pub struct Shown {
     /// The cursor mode on (the leader's parts light for it) and the ring button held.
     pub mode: Option<Mode>,
     pub ring: Option<Button>,
+    /// The implied mode and its pulse step (`Control::implied`): the leader's part pulses.
+    pub implied: Option<(Mode, u8)>,
+    /// The part under the pointer (`Control::hover`), on a living member's figure.
+    pub hover: Option<Button>,
+    /// The leader's ground, in steps of `GLOW_STEPS` (`Control::glow`).
+    pub glow: u8,
     /// The flame: the member gives light.
     pub light: bool,
     /// The hand item: the object (of the current level), and what its look depends on
@@ -370,6 +480,11 @@ impl Shown {
             picture,
             mode: control.mode.filter(|_| leader),
             ring: control.ring_held().filter(|_| leader),
+            implied: control.implied.filter(|_| leader),
+            hover: control
+                .hover
+                .filter(|_| matches!(picture, Portrait::Leader | Portrait::Figure)),
+            glow: (control.glow.clamp(0.0, 1.0) * GLOW_STEPS as f32).round() as u8,
             light: world.gives_light(m),
             hand: (!away)
                 .then(|| world.slot(m, HAND))
@@ -421,10 +536,12 @@ impl PlayerPanel {
         self.overlay.scale = Some(scale as f32);
         let p = art.palette(world.data.levels[world.level.index].palette);
         let clear = art.colour("clear", s.art, p);
+        let fill = ground(clear, s.glow as f32 / GLOW_STEPS as f32);
         if self.shown.as_ref() != Some(s) || self.palette != p {
             let mut c = compose(art, sprites, world, s, p);
             if has_outer_fill(s.picture) {
-                outer_fill(&mut c, clear, OUTER_ALPHA);
+                let mask = outer_mask(art, sprites, world, s, p);
+                outer_fill(&mut c, &mask, clear, OUTER_ALPHA, fill);
             }
             self.overlay.set_canvas(gpu, Some(&c));
             self.shown = Some(s.clone());
@@ -434,7 +551,7 @@ impl PlayerPanel {
         self.overlay.backdrop = self
             .overlay
             .rect(ww, wh, 1.0)
-            .map(|r| backdrop(r, scale, window, clear));
+            .map(|r| backdrop(r, scale, window, fill));
     }
 
     pub fn hide(&mut self, gpu: &Gpu) {
@@ -451,10 +568,13 @@ impl PlayerPanel {
         self.overlay.contains(p, w, h, 1.0)
     }
 
-    /// The button under window pixel `p`, if it is on the panel.
+    /// The button under window pixel `p`, if it is on the panel and the panel shows the
+    /// figure: on the face, the away emblem or the skull a click presses nothing (it only
+    /// makes the member the leader: D-C23).
     pub fn button_at(&self, art: &Art, p: (f32, f32), (w, h): (u32, u32)) -> Option<Button> {
+        let body = self.shown.as_ref().is_some_and(|s| shows_body(s.picture));
         let (x, y) = self.overlay.point_at(p, w, h, 1.0)?;
-        art.button_at(x, y)
+        art.button_at(x, y).filter(|_| body)
     }
 }
 
@@ -489,6 +609,44 @@ fn compose(art: &mut Art, sprites: &mut Sprites, world: &World, s: &Shown, p: u1
             if let Some(img) = art.image(&file, m, p) {
                 c.image(img, x, y);
             }
+        }
+        // the implied part (the context cursor's action): its lit picture whole over the
+        // outline, as a selected part's, pulsing in brightness; not over a lit one
+        if let Some((mode, step)) = s.implied {
+            let k = PULSE_LOW + (1.0 - PULSE_LOW) * step as f32 / PULSE_STEPS as f32;
+            let implied = art.lit_bits(Some(mode), None) & !bits;
+            let parts: Vec<(String, i32, i32)> = art
+                .spec
+                .buttons
+                .iter()
+                .filter(|b| implied & (1 << b.highlight_bit) != 0)
+                .filter_map(|b| art.spec.parts.iter().find(|q| q.name == b.part))
+                .map(|q| (q.file.clone(), q.x, q.y))
+                .collect();
+            for (file, x, y) in parts {
+                if let Some(img) = art.image(&file, m, p) {
+                    c.image_dim(img, x, y, k);
+                }
+            }
+        }
+    }
+    // the part under the pointer, in grey (not over one lit for the selected mode)
+    if let Some(b) = s.hover
+        && matches!(s.picture, Portrait::Leader | Portrait::Figure)
+    {
+        let lit = if s.picture == Portrait::Leader {
+            art.lit_bits(s.mode, s.ring)
+        } else {
+            0
+        };
+        let part = (art.buttons.iter().zip(&art.spec.buttons))
+            .find(|(k, spec)| **k == Some(b) && lit & (1 << spec.highlight_bit) == 0)
+            .and_then(|(_, spec)| art.spec.parts.iter().find(|q| q.name == spec.part))
+            .map(|q| (q.file.clone(), q.x, q.y));
+        if let Some((file, x, y)) = part
+            && let Some(img) = art.image(&file, m, p)
+        {
+            c.image_grey(img, x, y, HOVER_MIX);
         }
     }
     // the name strip: cleared, then the name in the member's colour
@@ -534,7 +692,64 @@ fn compose(art: &mut Art, sprites: &mut Sprites, world: &World, s: &Shown, p: u1
 /// a figure's outline, drawn with diagonal steps, keeps its inside apart). Everything else
 /// (the figure's inside, outlines, ornaments, the name's letters, badges, the bar) stays
 /// opaque, and the colours stay retail's.
-fn outer_fill(c: &mut Canvas, bg: [u8; 3], alpha: u8) {
+/// The outer fill's pixels for `s`'s picture: the flood of the ground (`outer_flood`) on the
+/// bare picture (no name, hand item, numbers or bar), joined with its flood on the picture
+/// with every part lit (a lit part has the ground's black where the outline runs), so
+/// nothing drawn over the ground walls a pocket off (the sword icon against the arm, a
+/// closed letter of the name), and a lit part's black gets the fill. Found once per picture (the figure, the
+/// skull: every member's has the same outline), and kept.
+fn outer_mask(art: &mut Art, sprites: &mut Sprites, world: &World, s: &Shown, p: u16) -> Vec<bool> {
+    // the leader's figure is the same picture as the others'
+    let key = match s.picture {
+        Portrait::Leader => Portrait::Figure,
+        p => p,
+    };
+    if let Some(m) = art.outer.get(&key) {
+        return m.clone();
+    }
+    let bare = Shown {
+        art: s.art,
+        name: String::new(),
+        picture: s.picture,
+        mode: None,
+        ring: None,
+        implied: None,
+        hover: None,
+        glow: 0,
+        light: false,
+        hand: None,
+        taken: None,
+        dealt: None,
+        hp: (0, 0),
+        unavailable: false,
+    };
+    let bg = art.colour("clear", s.art, p);
+    let mut c = compose(art, sprites, world, &bare, p);
+    let mut mask = outer_flood(&c, bg);
+    // and with every part lit: a lit part's picture has the ground's black where the
+    // outline runs, which a lit part shows and the fill must reach
+    if matches!(s.picture, Portrait::Leader | Portrait::Figure) {
+        let parts: Vec<(String, i32, i32)> = art
+            .spec
+            .parts
+            .iter()
+            .map(|q| (q.file.clone(), q.x, q.y))
+            .collect();
+        for (file, x, y) in parts {
+            if let Some(img) = art.image(&file, s.art, p) {
+                c.image(img, x, y);
+            }
+        }
+        for (m, lit) in mask.iter_mut().zip(outer_flood(&c, bg)) {
+            *m |= lit;
+        }
+    }
+    art.outer.insert(key, mask.clone());
+    mask
+}
+
+/// The pixels of `bg` joined to the canvas's border.
+fn outer_flood(c: &Canvas, bg: [u8; 3]) -> Vec<bool> {
     let (w, h) = (c.w, c.h);
     let is_bg = |c: &Canvas, x: i32, y: i32| c.pixel(x, y) == [bg[0], bg[1], bg[2], 255];
     let mut seen = vec![false; (w * h) as usize];
@@ -549,15 +764,29 @@ fn outer_fill(c: &mut Canvas, bg: [u8; 3], alpha: u8) {
         seen[(y * w + x) as usize] = true;
         stack.extend([(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)]);
     }
-    for (k, _) in seen.iter().enumerate().filter(|(_, s)| **s) {
-        c.set_alpha(k as i32 % w, k as i32 / w, alpha);
+    seen
+}
+
+/// The outer fill (`mask`, `outer_mask`): of its pixels, those still showing the ground
+/// `bg` get `fill` at `alpha`; whatever was drawn over them (the hand item, the name's
+/// letters, the numbers, the bar) stays opaque.
+fn outer_fill(c: &mut Canvas, mask: &[bool], bg: [u8; 3], alpha: u8, fill: [u8; 3]) {
+    let w = c.w;
+    for (k, _) in mask.iter().enumerate().filter(|(_, on)| **on) {
+        let (x, y) = (k as i32 % w, k as i32 / w);
+        if c.pixel(x, y) == [bg[0], bg[1], bg[2], 255] {
+            c.put(x, y, fill);
+            c.set_alpha(x, y, alpha);
+        }
     }
 }
 
 /// The backdrop of a panel shown at window rect `(x, y, w, h)`, `scale` screen pixels per
-/// retail pixel, in a window of `window` pixels: the outer fill's colour and alpha, fading out
-/// over `FADE` retail pixels from the sides facing the view; a side by the window's edge
-/// (within `MARGIN`) reaches it unfaded, so the panel's corner of the window is shaded whole.
+/// retail pixel, in a window of `window` pixels: the outer fill's colour and alpha, fading
+/// out
+/// over `FADE` retail pixels from the sides facing the view, and over the `MARGIN` gap on the
+/// sides by the window's edge, ending there: the fade shows into the map on every side (the
+/// user, 2026-12-15; before, those sides reached the edge unfaded).
 pub(crate) fn backdrop(
     (x, y, w, h): (f32, f32, f32, f32),
     scale: u32,
@@ -572,12 +801,13 @@ pub(crate) fn backdrop(
         solid: [0.0; 4],
         fade: [0.0; 4],
     };
+    // a side by the window's edge fades over the margin, ending at the edge
     for (k, &g) in gaps.iter().enumerate() {
-        if g <= MARGIN as f32 {
-            b.solid[k] = g.max(0.0);
+        b.fade[k] = if g <= MARGIN as f32 + 0.5 {
+            g.max(0.0).min(fade)
         } else {
-            b.fade[k] = fade;
-        }
+            fade
+        };
     }
     b
 }
@@ -715,6 +945,13 @@ struct Hold {
     since: f32,
     last: f32,
     fired: bool,
+    /// A press of the lit part: its release deselects (`Control::press`).
+    deselect: bool,
+}
+
+/// Does mode `mode` light button `b`'s part (put/throw: both arms)?
+fn lights(mode: Mode, b: Button) -> bool {
+    mode.button() == b || (mode == Mode::PutThrow && b == Button::AttackUse)
 }
 
 /// One member's panel input: the cursor mode its buttons turned on (party.md, cursor modes),
@@ -723,25 +960,48 @@ struct Hold {
 pub struct Control {
     pub mode: Option<Mode>,
     hold: Option<Hold>,
+    /// The mode a plain click would act in now (ACTION CONTEXT AWARENESS: the context
+    /// cursor's action for what is under the pointer), and the pulse's step
+    /// (0..=`PULSE_STEPS`): its part pulses on the leader's figure. Set every frame by the
+    /// game (`App::implied_mode`).
+    pub implied: Option<(Mode, u8)>,
+    /// The part under the pointer (`App::update`): drawn in grey, steady, so the click's
+    /// target shows (D-C23).
+    pub hover: Option<Button>,
+    /// The leader's ground, 0–1 (`ground`): the App eases it toward 1 for the leader and
+    /// 0 for the others every frame (D-V18).
+    pub glow: f32,
 }
 
 impl Control {
     /// Member `m`'s button `b` goes down at time `now` (seconds): the sim's press
     /// (`World::panel_press`), which wakes the member, cancels its pending action and acts.
+    /// A press of the part already lit for the mode (put/throw: either arm) instead
+    /// deselects it, when the button comes up without its hold having acted (the left arm's
+    /// held torch): back to no mode, nothing cancelled (ours: retail presses again, D-C23).
     pub fn press(&mut self, world: &mut World, m: usize, b: Button, now: f32) {
-        self.mode = world.panel_press(m, b, self.mode);
+        let again = self.mode.is_some_and(|md| lights(md, b));
+        if !again {
+            self.mode = world.panel_press(m, b, self.mode);
+        }
         self.hold = Some(Hold {
             button: b,
             member: m,
             since: now,
             last: now,
             fired: false,
+            deselect: again,
         });
     }
 
-    /// The mouse button is up.
+    /// The mouse button is up: a second press of the lit part deselects it.
     pub fn release(&mut self) {
-        self.hold = None;
+        if let Some(h) = self.hold.take()
+            && h.deselect
+            && !h.fired
+        {
+            self.mode = None;
+        }
     }
 
     /// Every frame: a held ring button turns the ring again each `HOLD` (`$A81C`); the
@@ -968,35 +1228,43 @@ mod tests {
         assert_eq!(a.slots(), 4);
         let o = |s, size| a.origin(s, size, 2).unwrap();
         let size = (1280, 800);
-        assert_eq!(o(0, size), (8, 8));
-        assert_eq!(o(1, size), (1176, 8));
-        assert_eq!(o(2, size), (8, 672));
-        assert_eq!(o(3, size), (1176, 672));
+        let m = MARGIN;
+        assert_eq!(o(0, size), (m, m));
+        assert_eq!(o(1, size), (1280 - m - 96, m));
+        assert_eq!(o(2, size), (m, 800 - m - 120));
+        assert_eq!(o(3, size), (1280 - m - 96, 800 - m - 120));
         // scale 3 (Auto at 1280×720): 144×180 panels
         assert_eq!(
             a.slot_rect(3, (1280, 720), 3),
-            Some((1280 - 8 - 144, 720 - 8 - 180, 144, 180))
+            Some((1280 - m - 144, 720 - m - 180, 144, 180))
         );
         assert_eq!(a.origin(4, size, 2), None, "four slots");
     }
 
-    /// ui.md, Buttons: the zones on the figure (first match wins) and the parts each mode
-    /// lights; put/throw lights both arms.
+    /// The buttons on the figure, hit by their parts' shapes (D-C23; retail's zones, ui.md,
+    /// Buttons, cover the whole panel), and the parts each mode lights; put/throw lights
+    /// both arms.
     #[test]
     fn buttons_and_lit_parts() {
         let Some(a) = art() else { return };
         let at = |x, y| a.button_at(x, y);
-        assert_eq!(at(24, 5), Some(Button::Head));
+        // on each part's own pixels (D-C23: only the parts are hit, not retail's whole-panel
+        // zones)
+        assert_eq!(at(21, 9), Some(Button::Head));
         assert_eq!(
             at(5, 15),
             Some(Button::RingForward),
-            "the arrow before the arm"
+            "the arrow, not the arm"
         );
         assert_eq!(at(5, 43), Some(Button::RingBack));
-        assert_eq!(at(10, 25), Some(Button::AttackUse));
-        assert_eq!(at(30, 25), Some(Button::Take));
-        assert_eq!(at(10, 50), Some(Button::Formation));
-        assert_eq!(at(30, 50), Some(Button::Walk));
+        assert_eq!(at(15, 19), Some(Button::AttackUse));
+        assert_eq!(at(25, 21), Some(Button::Take));
+        assert_eq!(at(18, 36), Some(Button::Formation));
+        assert_eq!(at(27, 40), Some(Button::Walk));
+        // a pixel beside a part still hits it; farther, between the parts, nothing
+        assert_eq!(at(17, 41), Some(Button::Formation), "a pixel off the leg");
+        assert_eq!(at(10, 50), None, "beside the leg");
+        assert_eq!(at(40, 5), None, "beside the head");
         assert_eq!(at(48, 30), None, "outside");
         assert_eq!(a.lit_bits(Some(Mode::Walk), None), 1 << 6);
         assert_eq!(a.lit_bits(Some(Mode::Examine), None), 1 << 0);
@@ -1035,6 +1303,188 @@ mod tests {
         assert_ne!(c.pixel(14 + 16, 56)[..3], member);
     }
 
+    /// D-C23: pressing the lit part again deselects it on release; a press of another part
+    /// switches; the left arm held long enough for its torch keeps the mode; put/throw goes
+    /// with either arm.
+    #[test]
+    fn a_second_press_deselects() {
+        let Some(mut w) = common::wizard_in("....\n....", 0.5, 0.5) else {
+            return;
+        };
+        let mut c = Control::default();
+        let tap = |c: &mut Control, w: &mut World, b, t: f32| {
+            c.press(w, 0, b, t);
+            c.release();
+        };
+        tap(&mut c, &mut w, Button::Take, 0.0);
+        assert_eq!(c.mode, Some(Mode::Take));
+        c.press(&mut w, 0, Button::Take, 1.0);
+        assert_eq!(c.mode, Some(Mode::Take), "still on while down");
+        c.release();
+        assert_eq!(c.mode, None, "deselected");
+        tap(&mut c, &mut w, Button::Walk, 2.0);
+        tap(&mut c, &mut w, Button::Head, 3.0);
+        assert_eq!(c.mode, Some(Mode::Examine), "another part switches");
+        // the left arm held past its torch hold keeps the mode
+        tap(&mut c, &mut w, Button::AttackUse, 4.0);
+        c.press(&mut w, 0, Button::AttackUse, 5.0);
+        c.tick(&mut w, 5.7);
+        c.release();
+        assert_eq!(c.mode, Some(Mode::AttackUse), "a hold, not a deselect");
+        // put/throw (the right arm in the attack/use mode with a hand item): either arm
+        common::give(&mut w, 0, "tsword", HAND, json!({}));
+        tap(&mut c, &mut w, Button::Take, 6.0);
+        assert_eq!(c.mode, Some(Mode::PutThrow));
+        tap(&mut c, &mut w, Button::AttackUse, 7.0);
+        assert_eq!(c.mode, None);
+    }
+
+    /// D-C23: the part under the pointer shows in grey on a living member's figure, not
+    /// over a part lit for the mode.
+    #[test]
+    fn the_hovered_part_greys() {
+        let (Some(mut a), Some(w)) = (art(), common::wizard_in("....\n....", 0.5, 0.5)) else {
+            return;
+        };
+        let mut sprites = Sprites::new(&a.dir.clone());
+        let p = a.palette(0);
+        let diff = |x: &Canvas, y: &Canvas| {
+            (0..x.w)
+                .flat_map(|i| (0..x.h).map(move |j| (i, j)))
+                .filter(|&(i, j)| x.pixel(i, j) != y.pixel(i, j))
+                .count()
+        };
+        for pic in [Portrait::Leader, Portrait::Figure] {
+            let mut ctl = Control::default();
+            let plain = compose(&mut a, &mut sprites, &w, &Shown::of(&w, 0, 1, pic, &ctl), p);
+            ctl.hover = Some(Button::Walk);
+            let hov = compose(&mut a, &mut sprites, &w, &Shown::of(&w, 0, 1, pic, &ctl), p);
+            assert!(diff(&plain, &hov) > 0, "{pic:?}: the leg greys");
+        }
+        let mut ctl = Control {
+            mode: Some(Mode::Walk),
+            ..Control::default()
+        };
+        let lit = compose(
+            &mut a,
+            &mut sprites,
+            &w,
+            &Shown::of(&w, 0, 1, Portrait::Leader, &ctl),
+            p,
+        );
+        ctl.hover = Some(Button::Walk);
+        let both = compose(
+            &mut a,
+            &mut sprites,
+            &w,
+            &Shown::of(&w, 0, 1, Portrait::Leader, &ctl),
+            p,
+        );
+        assert_eq!(diff(&lit, &both), 0, "the lit leg stays lit");
+        ctl.hover = Some(Button::Walk);
+        let s = Shown::of(&w, 0, 1, Portrait::Skull, &ctl);
+        assert_eq!(s.hover, None, "not on the skull");
+    }
+
+    /// D-C23, D-V18: only the figure's parts are buttons (the face, the away emblem and the
+    /// skull hide them); the leader's ground runs from retail's black to its grey.
+    #[test]
+    fn hidden_bodies_and_the_leader_ground() {
+        assert!(shows_body(Portrait::Leader) && shows_body(Portrait::Figure));
+        for p in [Portrait::Face, Portrait::Away, Portrait::Skull] {
+            assert!(!shows_body(p), "{p:?}");
+        }
+        assert_eq!(ground([0, 0, 0], 0.0), [0, 0, 0]);
+        assert_eq!(ground([0, 0, 0], 1.0), LEADER_GROUND);
+        assert_eq!(ground([0, 0, 0], 2.0), LEADER_GROUND, "clamped");
+        let half = ground([0, 0, 0], 0.5);
+        assert!(half[0] > 0 && half[0] < LEADER_GROUND[0]);
+    }
+
+    /// The implied part (ACTION CONTEXT AWARENESS): the mode's lit part drawn whole over the
+    /// figure, its brightness pulsing, dim at its low and the lit picture itself at its high; only on the
+    /// leader's figure, and never over a part lit by the selected mode.
+    #[test]
+    fn the_implied_part_pulses() {
+        let (Some(mut a), Some(w)) = (art(), common::wizard_in("....\n....", 0.5, 0.5)) else {
+            return;
+        };
+        let mut sprites = Sprites::new(&a.dir.clone());
+        let p = a.palette(0);
+        let mut ctl = Control::default();
+        let plain = compose(
+            &mut a,
+            &mut sprites,
+            &w,
+            &Shown::of(&w, 0, 1, Portrait::Leader, &ctl),
+            p,
+        );
+        ctl.mode = Some(Mode::Take);
+        let lit = compose(
+            &mut a,
+            &mut sprites,
+            &w,
+            &Shown::of(&w, 0, 1, Portrait::Leader, &ctl),
+            p,
+        );
+        ctl.mode = None;
+        let differ = |x: &Canvas, y: &Canvas| {
+            (0..x.w)
+                .flat_map(|i| (0..x.h).map(move |j| (i, j)))
+                .filter(|&(i, j)| x.pixel(i, j) != y.pixel(i, j))
+                .count()
+        };
+        let lit_px = differ(&plain, &lit);
+        assert!(lit_px > 0, "the right arm lights");
+        ctl.implied = Some((Mode::Take, PULSE_STEPS));
+        let high = compose(
+            &mut a,
+            &mut sprites,
+            &w,
+            &Shown::of(&w, 0, 1, Portrait::Leader, &ctl),
+            p,
+        );
+        assert_eq!(
+            differ(&high, &lit),
+            0,
+            "at the pulse's top it is the lit part"
+        );
+        ctl.implied = Some((Mode::Take, 0));
+        let low = compose(
+            &mut a,
+            &mut sprites,
+            &w,
+            &Shown::of(&w, 0, 1, Portrait::Leader, &ctl),
+            p,
+        );
+        assert!(
+            differ(&low, &plain) > 0 && differ(&low, &lit) > 0,
+            "faint at the bottom"
+        );
+        // not on a member's plain figure
+        let fig = compose(
+            &mut a,
+            &mut sprites,
+            &w,
+            &Shown::of(&w, 0, 1, Portrait::Figure, &ctl),
+            p,
+        );
+        let fig_plain = compose(
+            &mut a,
+            &mut sprites,
+            &w,
+            &Shown::of(&w, 0, 1, Portrait::Figure, &Control::default()),
+            p,
+        );
+        assert_eq!(differ(&fig, &fig_plain), 0);
+        // the pulse goes from 0 up to the top and back within its period
+        let steps: Vec<u8> = (0..12)
+            .map(|k| pulse_step(k as f32 * PULSE_PERIOD / 12.0))
+            .collect();
+        assert_eq!(steps[0], 0);
+        assert_eq!(*steps.iter().max().unwrap(), PULSE_STEPS);
+    }
+
     /// The outer fill: the black joined to the border turns translucent, the figure's inside
     /// (closed off by its outline), the outline and the name's letters stay opaque, and every
     /// colour stays retail's; the face is a whole picture and keeps its black.
@@ -1050,7 +1500,8 @@ mod tests {
         let bg = a.colour("clear", 1, p);
         let retail = compose(&mut a, &mut sprites, &w, &s, p);
         let mut c = compose(&mut a, &mut sprites, &w, &s, p);
-        outer_fill(&mut c, bg, OUTER_ALPHA);
+        let mask = outer_mask(&mut a, &mut sprites, &w, &s, p);
+        outer_fill(&mut c, &mask, bg, OUTER_ALPHA, bg);
         for (x, y) in (0..c.w).flat_map(|x| (0..c.h).map(move |y| (x, y))) {
             assert_eq!(c.pixel(x, y)[..3], retail.pixel(x, y)[..3], "colours kept");
             if c.pixel(x, y)[3] != 255 {
@@ -1067,24 +1518,52 @@ mod tests {
         assert_eq!(c.pixel(letter, 2)[3], 255);
         assert!(has_outer_fill(Portrait::Skull) && has_outer_fill(Portrait::Leader));
         assert!(!has_outer_fill(Portrait::Face) && !has_outer_fill(Portrait::Away));
+
+        // the mask is the bare picture's: a sword in the hand and the name's closed letters
+        // (WIZARD's A, R, D) wall off pockets a flood of the finished panel can't reach,
+        // which the mask still fills; what was drawn over the ground stays opaque
+        let mut w = w;
+        common::give(&mut w, 0, "tsword", HAND, json!({}));
+        let s = Shown::of(&w, 0, 1, Portrait::Leader, &Control::default());
+        assert!(s.hand.is_some());
+        let drawn = compose(&mut a, &mut sprites, &w, &s, p);
+        let live = outer_flood(&drawn, bg);
+        let mask = outer_mask(&mut a, &mut sprites, &w, &s, p);
+        let mut c = compose(&mut a, &mut sprites, &w, &s, p);
+        outer_fill(&mut c, &mask, bg, OUTER_ALPHA, [9, 9, 9]);
+        let pockets = (0..c.w * c.h)
+            .filter(|&k| mask[k as usize] && !live[k as usize])
+            .filter(|&k| drawn.pixel(k % c.w, k / c.w) == [bg[0], bg[1], bg[2], 255])
+            .count();
+        assert!(pockets > 0, "pockets the live flood missed");
+        for k in 0..c.w * c.h {
+            let (x, y) = (k % c.w, k / c.w);
+            let was = drawn.pixel(x, y);
+            if mask[k as usize] && was == [bg[0], bg[1], bg[2], 255] {
+                assert_eq!(c.pixel(x, y), [9, 9, 9, OUTER_ALPHA], "{x},{y} filled");
+            } else {
+                assert_eq!(c.pixel(x, y), was, "{x},{y} kept");
+            }
+        }
     }
 
-    /// The backdrop fades out from the sides facing the view and reaches the window's edge
-    /// unfaded on the others (bottom row: left and bottom; corners: each corner's own).
+    /// The backdrop fades out from every side (2026-12-15): over `FADE` retail pixels into
+    /// the view, over the margin on the sides by the window's edge.
     #[test]
     fn backdrop_sides() {
         let win = (1280, 720);
-        let f = FADE * 2.0;
-        let at = |x: f32, y: f32| backdrop((x, y, 96.0, 120.0), 2, win, [0; 3]);
-        let b = at(8.0, 720.0 - 8.0 - 120.0);
-        assert_eq!(b.solid, [8.0, 0.0, 0.0, 8.0]);
-        assert_eq!(b.fade, [0.0, f, f, 0.0]);
-        let b = at(1280.0 - 8.0 - 96.0, 8.0);
-        assert_eq!(b.solid, [0.0, 8.0, 8.0, 0.0]);
-        assert_eq!(b.fade, [f, 0.0, 0.0, f]);
-        // the bottom row's second slot: only the bottom is the window's
-        let b = at(8.0 + 128.0, 720.0 - 8.0 - 120.0);
-        assert_eq!(b.fade, [f, f, f, 0.0]);
+        let m = MARGIN as f32;
+        let at = |x: f32, y: f32, s: u32| backdrop((x, y, 96.0, 120.0), s, win, [0; 3]);
+        // the top-left corner at 2X: right and bottom into the view, left and top the margin
+        let b = at(m, m, 2);
+        assert_eq!(b.solid, [0.0; 4]);
+        assert_eq!(
+            b.fade,
+            [m.min(FADE * 2.0), m.min(FADE * 2.0), FADE * 2.0, FADE * 2.0]
+        );
+        // the bottom-right corner at 4X: the margin is shorter than the fade
+        let b = at(1280.0 - m - 96.0, 720.0 - m - 120.0, 4);
+        assert_eq!(b.fade, [FADE * 4.0, FADE * 4.0, m, m]);
     }
 
     /// The holds (`$A81C`, `$A88E`): a held ring button turns the ring again every 0.6 s;

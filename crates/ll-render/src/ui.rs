@@ -707,6 +707,37 @@ impl Canvas {
         self.blit(img, x, y, 1);
     }
 
+    /// `image` at `k` of its brightness (0 black, 1 as it is): every opaque pixel drawn,
+    /// so the shape is the image's own whatever `k`.
+    pub fn image_dim(&mut self, img: &Image, x: i32, y: i32, k: f32) {
+        self.overlay(img, x, y, k, false);
+    }
+
+    /// `image_dim` with the image in grey (its luma).
+    pub fn image_grey(&mut self, img: &Image, x: i32, y: i32, k: f32) {
+        self.overlay(img, x, y, k, true);
+    }
+
+    fn overlay(&mut self, img: &Image, x: i32, y: i32, k: f32, grey: bool) {
+        let k = k.clamp(0.0, 1.0);
+        let (iw, ih) = (img.w as i32, img.h as i32);
+        for py in 0..ih {
+            for px in 0..iw {
+                let i = ((py * iw + px) * 4) as usize;
+                if img.rgba[i + 3] < 128 {
+                    continue;
+                }
+                let mut c = [img.rgba[i], img.rgba[i + 1], img.rgba[i + 2]];
+                if grey {
+                    let l = 0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32;
+                    c = [l.round() as u8; 3];
+                }
+                let d = |v: u8| (v as f32 * k).round() as u8;
+                self.put(x + px, y + py, [d(c[0]), d(c[1]), d(c[2])]);
+            }
+        }
+    }
+
     /// A retail-resolution image centred in the box (x, y, w, h): one panel pixel per image
     /// pixel if it fits, else shrunk to fit.
     pub fn image_in(&mut self, img: &Image, x: i32, y: i32, w: i32, h: i32) {

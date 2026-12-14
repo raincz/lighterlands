@@ -313,6 +313,9 @@ pub struct Input {
     pub force: Option<(usize, bool)>,
     /// A ring arrow held: the member and the direction.
     pub ring: Option<(usize, i32)>,
+    /// Each member's leader ground, 0–1 (`player_panel::ground`, `Control::glow`): its
+    /// sheet's ground and backdrop, as its panel's (D-V18).
+    pub glow: Vec<f32>,
 }
 
 /// One open (or closing) sheet.
@@ -475,9 +478,10 @@ impl Sheets {
             };
             ov.set_canvas(gpu, Some(&c));
             let ink = Ink::of(self.art.as_ref(), 0);
+            let fill = player_panel::ground(ink.clear, input.glow.get(m).copied().unwrap_or(0.0));
             ov.backdrop = ov
                 .rect(size.0, size.1, 1.0)
-                .map(|r| player_panel::backdrop(r, scale, size, ink.clear));
+                .map(|r| player_panel::backdrop(r, scale, size, fill));
         }
     }
 
@@ -603,8 +607,8 @@ impl Draw<'_> {
         hovered: Option<Target>,
         dimmed: bool,
     ) {
-        // the translucent ground, as the player panel's outer fill
-        let clear = self.ink.clear;
+        // the translucent ground, as the player panel's outer fill (the leader's grey)
+        let clear = player_panel::ground(self.ink.clear, input.glow.get(m).copied().unwrap_or(0.0));
         let (cw, ch) = (self.c.w, self.c.h);
         self.c.fill(0, 0, cw, ch, clear);
         for y in 0..ch {
