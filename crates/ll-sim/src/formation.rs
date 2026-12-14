@@ -367,24 +367,33 @@ impl World {
         self.follow_walks(lead);
     }
 
-    /// Retail's tick step 11 (party.md, The game tick): followers that have stopped copy the
-    /// formation leader's facing. Here: while the party follows, every member that follows
-    /// the leader (`follows`: here, alive, awake, in the leader's sight, nothing under way)
-    /// and stands still (no walk, no held heading) takes the leader's facing.
+    /// Retail's tick step 11 (party.md, The game tick) has followers that have stopped copy
+    /// the formation leader's facing every tick, so they turn with every facing op of the
+    /// leader's scripts too (a swing shows facing 7, a punch facing 0). Ours (D-C20): a
+    /// member the follow walked (`Member::face_leader`) takes the leader's facing once,
+    /// when it stands still (no walk, no held heading, nothing under way) and the leader is
+    /// at rest (no walk, heading, attack, item action or cast). An attack, item action or
+    /// cast of the leader's cancels that: the followers keep their own facing.
     pub(crate) fn follow_face(&mut self) {
         let lead = self.leader;
-        if !self.follow || self.party.get(lead).is_none_or(|mb| mb.life != Life::Alive) {
+        let Some(l) = self.party.get(lead).filter(|mb| mb.life == Life::Alive) else {
             return;
-        }
-        let facing = self.party[lead].body.facing;
-        let seen = self.visible_cells(lead);
+        };
+        let acting = l.attack.is_some() || l.acting.is_some() || l.cast.is_some();
+        let resting = !acting && l.target.is_none() && l.heading.is_none();
+        let facing = l.body.facing;
         for m in 0..self.party.len() {
-            if m == lead || !self.follows(m, &seen) {
+            let mb = &mut self.party[m];
+            if m == lead || !mb.face_leader {
                 continue;
             }
-            let mb = &mut self.party[m];
-            if mb.target.is_none() && mb.heading.is_none() {
+            if acting || !self.follow {
+                mb.face_leader = false;
+                continue;
+            }
+            if resting && mb.target.is_none() && mb.heading.is_none() && !mb.busy() {
                 mb.body.facing = facing;
+                mb.face_leader = false;
             }
         }
     }
@@ -410,6 +419,7 @@ impl World {
             if at != want && mb.target != Some(want) && fresh {
                 self.order_walk(m, want.0, want.1);
                 self.party[m].follow_walk = Some((want, tick));
+                self.party[m].face_leader = true;
             }
         }
         targets

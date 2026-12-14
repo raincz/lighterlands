@@ -86,6 +86,9 @@ pub struct Swing {
     pub t: u32,
     /// A punch: nothing (no weapon) in the hand when it started.
     pub fist: bool,
+    /// The facing it started with (toward the creature): a punch ends turned back to it
+    /// (D-F6).
+    pub facing: u8,
 }
 
 impl Attack {
@@ -259,14 +262,25 @@ impl World {
                 sw.t = t;
             }
             self.attack_anim(m, t);
+            // a punch's last frame is the stand (frame 0) under its `[face0]`: stand facing
+            // the creature instead (D-F6)
+            if fist && self.party[m].body.frame == 0 {
+                self.party[m].body.facing = sw.facing;
+            }
             if t == blow_at.max(1) {
                 self.blow(m);
             }
             if t < len.max(blow_at.max(1) + 1) {
                 return true;
             }
-            // the end (event 0): the next order, else swing again while the target lives
+            // the end (event 0): the next order, else swing again while the target lives. A
+            // punch's script ends showing facing 0 (its pose's bank, retail's `[face0]`): turn
+            // back to where it started (D-F6)
             let mb = &mut self.party[m];
+            if fist {
+                mb.body.facing = sw.facing;
+            }
+
             if let Some(a) = mb.attack.as_mut() {
                 a.swing = None;
                 if a.stop {
@@ -432,12 +446,19 @@ impl World {
         let mb = &mut self.party[m];
         mb.target = None;
         mb.heading = None;
-        mb.body.facing = dir4(ox - mb.body.x, oy - mb.body.y);
+        let facing = dir4(ox - mb.body.x, oy - mb.body.y);
+        mb.body.facing = facing;
         if let Some(a) = mb.attack.as_mut() {
-            a.swing = Some(Swing { t: 0, fist });
+            a.swing = Some(Swing { t: 0, fist, facing });
         }
-        let script = if fist { PUNCH_SCRIPT } else { SWING_SCRIPT };
-        self.start_member_script(m, script, true);
+        // the swing has an entry per quarter; the punch has one (retail enters it at the
+        // swing's quarter offset too, `$10560`–`$10582`, skipping its start: D-F6)
+        let (script, directional) = if fist {
+            (PUNCH_SCRIPT, false)
+        } else {
+            (SWING_SCRIPT, true)
+        };
+        self.start_member_script(m, script, directional);
         self.attack_anim(m, 0);
     }
 

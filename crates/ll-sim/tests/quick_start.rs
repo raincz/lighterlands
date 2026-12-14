@@ -166,8 +166,9 @@ fn the_party_follows_the_leader_to_a_point() {
     at_corners(&w, 0);
 }
 
-/// Retail's tick step 11 (party.md, The game tick): followers that have stopped take the
-/// leader's facing.
+/// D-C20: after a formation walk, the followers take the leader's facing once the party has
+/// come to rest (retail's tick step 11 copies it every tick); later turns of the leader's,
+/// on the spot, are its own.
 #[test]
 fn stopped_followers_take_the_leader_s_facing() {
     let Some(mut w) = party_in(ROOM, 4.5, 4.5) else {
@@ -181,14 +182,57 @@ fn stopped_followers_take_the_leader_s_facing() {
         "{:?} vs {facing}",
         w.party.iter().map(|m| m.body.facing).collect::<Vec<_>>()
     );
-    // the leader turns on the spot, nobody walks: the standing others turn with it
-    let turned = (facing + 3) & 7;
-    w.party[0].body.facing = turned;
-    w.step();
+    // the leader turns on the spot, nobody walks: the others keep their facing
+    w.party[0].body.facing = (facing + 3) & 7;
+    for _ in 0..5 {
+        w.step();
+    }
     assert!(
-        w.party[1..].iter().all(|m| m.body.facing == turned),
-        "{:?} vs {turned}",
+        w.party[1..].iter().all(|m| m.body.facing == facing),
+        "{:?} vs {facing}",
         w.party.iter().map(|m| m.body.facing).collect::<Vec<_>>()
+    );
+}
+
+/// D-C20, D-F6: while the leader punches a creature to its west, the standing followers
+/// don't turn with the punch's facing ops; the leader stands facing the creature between
+/// punches, and its punch starts from the script's start (the pose frames 86–88).
+#[test]
+fn the_followers_stay_put_while_the_leader_fights() {
+    let Some(mut w) = party_in(ROOM, 6.5, 3.5) else {
+        return;
+    };
+    w.follow = true;
+    for _ in 0..30 {
+        w.step();
+    }
+    let before: Vec<u8> = w.party[1..].iter().map(|m| m.body.facing).collect();
+    let (lx, ly) = (w.party[0].body.x, w.party[0].body.y);
+    let p = json!({"hp": 5000, "home": [0, 0], "range": [64, 64], "attack": 0});
+    // in reach at once (boxes touching), so the leader doesn't step and the party stays;
+    // west, outside the formation (a creature across a corner's walk line moves that
+    // member to another spot, D-C19)
+    let i = w.place("monster7", lx - 0x80, ly, p);
+    w.level.objects[i].frozen = true;
+    assert!(w.order_attack(0, i));
+    let (mut poses, mut stands) = (0, 0);
+    for _ in 0..80 {
+        w.step();
+        let after: Vec<u8> = w.party[1..].iter().map(|m| m.body.facing).collect();
+        assert_eq!(after, before, "the followers turned");
+        let l = &w.party[0].body;
+        if (86..=88).contains(&l.frame) {
+            poses += 1;
+        } else if l.frame == 0 {
+            stands += 1;
+            assert_eq!(l.facing, 6, "standing toward the creature");
+        }
+    }
+    assert!(poses > 20 && stands > 0, "poses {poses}, stands {stands}");
+    assert_eq!(
+        (w.party[0].body.x, w.party[0].body.y),
+        (lx, ly),
+        "the leader never stepped"
     );
 }
 

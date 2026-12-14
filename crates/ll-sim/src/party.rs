@@ -117,6 +117,9 @@ pub struct Member {
     /// D-C19): a walk there isn't given again while it walks there, nor, stopped short of
     /// it, before `formation::FOLLOW_RETRY` ticks have passed.
     pub follow_walk: Option<((i32, i32), u64)>,
+    /// The party's follow walked it: when it and the leader come to rest, it takes the
+    /// leader's facing, once (`World::follow_face`, D-C20).
+    pub face_leader: bool,
 }
 
 /// A fall in progress (movement.md, Landing).
@@ -235,6 +238,7 @@ impl Member {
             light: None,
             waited: 0,
             follow_walk: None,
+            face_leader: false,
         }
     }
 
