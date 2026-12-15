@@ -52,7 +52,8 @@ fn tables_match_the_bakes() {
     }
 }
 
-/// A few names as the hints show them: by the icon, a scroll with its spell, a blank one.
+/// A few names as the hints show them: by the icon, a scroll with its spell, a spent one
+/// (retail: plain SCROLL).
 #[test]
 fn names_by_state() {
     let Some(mut w) = common::kitted_wizard_in("#####\n#...#\n#####", 1.5, 1.5) else {
@@ -75,7 +76,7 @@ fn names_by_state() {
         at(1.5),
         serde_json::json!({"spell": 0, "charges": 1}),
     );
-    assert_eq!(w.name_of(spent).as_deref(), Some("BLANK SCROLL"));
+    assert_eq!(w.name_of(spent).as_deref(), Some("SCROLL"));
     let rat = w.place("trat", at(3.5), at(1.5), serde_json::json!(null));
     assert_eq!(w.name_of(rat).as_deref(), Some("RAT"));
     let table = w.place("ttable", at(3.5), at(1.5), serde_json::json!(null));

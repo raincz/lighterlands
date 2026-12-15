@@ -243,6 +243,7 @@ Any throw whose path crosses the teleporter's square is caught. Confirmed in the
 | 4 | Forced choice | Level 4's only code-5 key, 10289, opens one of three code-5 locks (10290–10292), each opening a different door. Level 2 has another code-5 key (11087) and lock (11086). |
 | 4 | Teleporter ring | Teleporters 10438 → 10439 → 10440 → 10438, shown by three levers for 24 ticks, each landing on the next. Lever 10390 shows 10388, whose destination plate hides two pits. |
 | 3 | "CAST SOME LIGHT ON THE PROBLEM" | A hidden sign (10176) for light-switch puzzles. Levers 10108/10113 show party teleporters 10109/10114. |
+| 2–11 | The ankh keys | Level 11's seven locks (12446–12452) all take key code 15, the ankh (`tkey` frame 15; our name ANKH KEY). Twelve ankhs exist: one in a chest on each of levels 2–10 (11545, 11547, 11548, 11551, 11552, 11555, 11556, 11559, 12405), a loose one on level 9 (11199), and two carried by Anubis types on level 11 (12468, 12470), dropped when they die. So the trail through the game gives ten before level 11, three more than its locks need with the two found there, and a party can miss up to five (the user, from a walkthrough: "at least 5", which fits). |
 
 ## Needs an emulator (and how to see it by playing)
 

@@ -27,6 +27,13 @@ $144A   objtab_free_n               free $1388 records from a0
 $1466   level_bank_replace          replace level d1's packed list in the bank $37020 (index $36FD8), shifting the others
 $14F0   objlist_crunch              cruncher for packed object lists (pairs with $43DC)
 $16A0   fill_rect                   fill (d0, d1) d2 wide, d3+1 rows in colour d4 into screen a1 (solid; $180E set = dithered)
+$18D8   item_name                   a1 = object record -> a0 = its display name (inventory item line, $F838)
+$1974   item_name_find_pair         search (byte, byte, name) entries for (d1, d2); Z set when found, a0 = name
+$1998   item_name_find_frame        search item_name_by_frame for type d0, frame d3
+$19C2   item_name_find_type         search item_name_by_type for type d0
+$19DA   item_name_unknown           [data] "UNKNOWN", the fallback name
+$19E2   item_name_by_type           [data] item-name entries (type, name): TORCH..STAFF, 0-terminated
+$1A4E   item_name_by_frame          [data] item-name blocks (word length, type, (frame, name)..., 0): coins, flasks, food, keys, swords
 $1932   scroll_name_check           scroll is named by spell only if member $358D0 has the magic level
 $1B4E   item_name_spells            [data] item-name entries ($FF,spell,name): FIREBALL..UNDEAD (15 spells)
 $1C1E   msg_dark                    [data] byte: message cell is dark -> box drawn in colour 7

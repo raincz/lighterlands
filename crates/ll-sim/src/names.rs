@@ -8,12 +8,14 @@ use serde::Deserialize;
 
 use crate::{Game, World};
 
-/// A type's name: one for every state, or one per inventory icon.
+/// A type's name: one for every state, one per inventory icon, or one per frame (where the
+/// icon doesn't tell the frames apart, as Shadoworlds' pistol's).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
 enum Name {
     One(String),
     ByIcon(Vec<String>),
+    ByFrame { frames: Vec<String> },
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -66,18 +68,28 @@ pub fn monster_name(game: Game, type_name: &str) -> String {
         .unwrap_or_else(|| fallback(type_name))
 }
 
-/// The name of an item of type `type_name` in game `game` showing inventory icon `icon`; a
-/// scroll's "{spell}" becomes `spell`.
-pub fn item_name(game: Game, type_name: &str, icon: usize, spell: &str) -> String {
+/// The name of an item of type `type_name` in game `game` at frame `frame`, showing
+/// inventory icon `icon`; a scroll's "{spell}" becomes `spell`.
+pub fn item_name(game: Game, type_name: &str, icon: usize, frame: u16, spell: &str) -> String {
+    let pick = |v: &[String], k: usize| v.get(k).or(v.last()).cloned();
     let name = match names(game).items.get(type_name) {
-        None => return fallback(type_name),
-        Some(Name::One(s)) => s,
-        Some(Name::ByIcon(v)) => match v.get(icon).or(v.last()) {
-            Some(s) => s,
-            None => return fallback(type_name),
-        },
+        None => None,
+        Some(Name::One(s)) => Some(s.clone()),
+        Some(Name::ByIcon(v)) => pick(v, icon),
+        Some(Name::ByFrame { frames }) => pick(frames, frame as usize),
     };
-    name.replace("{spell}", spell)
+    match name {
+        Some(n) => n.replace("{spell}", spell),
+        None => fallback(type_name),
+    }
+}
+
+/// How many frames the table names type `type_name` by, if it names it by frame.
+pub fn named_frames(game: Game, type_name: &str) -> Option<usize> {
+    match names(game).items.get(type_name)? {
+        Name::ByFrame { frames } => Some(frames.len()),
+        _ => None,
+    }
 }
 
 impl World {
@@ -97,7 +109,13 @@ impl World {
             .and_then(|v| v.as_u64())
             .and_then(|s| self.rules.rules().magic.spells.get(s as usize))
             .map_or("", |s| s.name.as_str());
-        Some(item_name(self.data.game, &o.type_name, icon, spell))
+        Some(item_name(
+            self.data.game,
+            &o.type_name,
+            icon,
+            o.frame,
+            spell,
+        ))
     }
 }
 

@@ -1,17 +1,20 @@
-# Shadowlands: the names hints show (design.md, Hints; `crate::names`). The user's
-# to write: these are Claude's drafts (2026-12-15), from the manual (manual.md, Names) and
-# the icons; a trailing "?" marks a pure guess. In retail's small font: capitals, digits and
-# a little punctuation only.
+# Shadowlands: the names hints and the inventory sheets show (design.md, Hints;
+# `crate::names`). Retail names items too (ui.md, Item names: the inventory's item line, from
+# tables in the main program); its names are the defaults here, and the user's calls go over
+# them (2026-12-15: the shields, every monster). Retail names no monsters: those are ours,
+# from the manual (manual.md, Names). A trailing "?" marks a guess still to settle. In
+# retail's small font: capitals, digits and a little punctuation only.
 #
 # Keys are the bake's type names (`types.json`). A string names the type whatever its state;
 # a list names each inventory icon the item can show (`World::item_icon`: by frame, or a
-# torch's state, a scroll's spell icon), the last entry standing for any icon past it. In a
-# scroll's name "{spell}" is its spell's name; a scroll that shows the blank icon (spent, or
-# above its holder's magic level) takes the first entry, so the hint gives no more away than
-# the icon.
+# torch's state, a scroll's spell icon), the last entry standing for any icon past it;
+# `{ frames = [...] }` names each frame (for a type whose icon doesn't follow its frame). In
+# a scroll's name "{spell}" is its spell's name; a scroll that shows the blank icon (spent,
+# or above its holder's magic level) takes the first entry, so a name gives no more away
+# than the icon.
 
 [items]
-tsword = ["SWORD", "LONG SWORD?", "BROADSWORD?", "RAPIER?"]
+tsword = ["LONG SWORD", "CUTLASS", "BROAD SWORD", "BASTARD SWORD"]
 taxe = "AXE"
 tdaxe = "DOUBLE AXE"
 thammer = "HAMMER"
@@ -19,25 +22,27 @@ tdagger = "DAGGER"
 tstaff = "STAFF"
 tstick = "STICK"
 tbow = "BOW"
-# round wooden, black, ornate, kite, red and black
-shield = ["ROUND SHIELD", "BLACK SHIELD?", "ORNATE SHIELD?", "KITE SHIELD", "RED SHIELD?"]
+# retail: SHIELD for all five
+shield = ["ROUND SHIELD", "BUCKLER", "ORNATE SHIELD", "KITE SHIELD", "TOWER SHIELD"]
 tcoin = ["GOLD COIN", "SILVER COIN", "COPPER COIN"]
 # potions: rules `potions.frames` (empty, water, force, strength, armour, heal)
 tflask = [
-  "EMPTY FLASK", "FLASK OF WATER", "FORCE POTION", "STRENGTH POTION", "ARMOUR POTION",
-  "HEALING POTION",
+  "EMPTY FLASK", "WATER FLASK", "ENERGY POTION", "STRENGTH POTION", "ARMOUR POTION",
+  "HEALTH POTION",
 ]
-tfood = ["BREAD", "CHICKEN", "STEAK", "APPLE", "CARROT"]
-# three gold, three silver, an odd one, the great key
+tfood = ["BREAD", "DRUMSTICK", "MEAT", "APPLE", "CARROT"]
+# retail: KEY for all; the user's calls (2026-12-15) from the icons: three gold, three
+# silver, the ornate one, the ankh
 tkey = [
-  "GOLD KEY?", "GOLD KEY?", "GOLD KEY?", "SILVER KEY?", "SILVER KEY?", "SILVER KEY?",
-  "TWISTED KEY?", "GREAT KEY?",
+  "GOLD KEY", "GOLD KEY", "GOLD KEY", "SILVER KEY", "SILVER KEY", "SILVER KEY", "ORNATE KEY",
+  "ANKH KEY",
 ]
-# icons: lit, burnt out, unlit
+# icons: lit, burnt out, unlit (retail: TORCH for all)
 ttorch = ["LIT TORCH", "BURNT-OUT TORCH", "TORCH"]
 tchest = "CHEST"
-tbook = "SPELLBOOK"
-tscroll = ["BLANK SCROLL", "{spell} SCROLL"]
+tbook = "SPELL BOOK"
+# retail: the spell's name alone (FIREBALL), SCROLL when it can't be read
+tscroll = ["SCROLL", "{spell} SCROLL"]
 tbones = "BONES"
 
 [monsters]

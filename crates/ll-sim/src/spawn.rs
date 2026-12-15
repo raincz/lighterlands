@@ -72,8 +72,8 @@ impl World {
         v
     }
 
-    /// The variants of item type `t`: by its icon rule, a variant per frame where the icon
-    /// goes by frame; per spell, and spent, where it goes by spell; lit and spent where it
+    /// The variants of item type `t`: a variant per frame the names table names it by; else
+    /// by its icon rule, a variant per frame where the icon goes by frame; per spell, and spent, where it goes by spell; lit and spent where it
     /// has those cases; else the plain one.
     pub fn item_variants(&self, t: &str) -> Vec<Spawnable> {
         let item = |variant| Spawnable {
@@ -81,6 +81,10 @@ impl World {
             variant,
             monster: false,
         };
+        // named by frame: a variant per named frame
+        if let Some(n) = crate::names::named_frames(self.data.game, t) {
+            return (0..n as u16).map(|f| item(Variant::Frame(f))).collect();
+        }
         let Some(rule) = self.data.types.get(t).and_then(|d| d.icon.as_ref()) else {
             return vec![item(Variant::Plain)];
         };
@@ -133,12 +137,8 @@ impl World {
             Variant::Spell(k) => self.rules.rules().magic.spells.get(k),
             _ => None,
         };
-        crate::names::item_name(
-            game,
-            &s.type_name,
-            icon,
-            spell.map_or("", |s| s.name.as_str()),
-        )
+        let spell = spell.map_or("", |s| s.name.as_str());
+        crate::names::item_name(game, &s.type_name, icon, st.frame, spell)
     }
 
     /// Place `s` at (x, y) on the current level; its index. A monster takes the record of
