@@ -113,6 +113,37 @@ const NAME_AT: (i32, i32) = (5, 121);
 /// The name strip's zone (`Target::Member`): the left column below the eye and the mouth.
 const MEMBER_ZONE: Rect4 = (2, 117, COLUMN - 2, H - 2 - 117);
 const COLUMN: i32 = 109;
+
+// The compact layout (`Draw::sheet_compact`), in sheet pixels, the same `W` × `H`.
+/// The top strip's lower rope, the columns' rope, the rope under the pack (left), the rope
+/// under the item line (right).
+const C_STRIP: i32 = 20;
+const C_COLUMN: i32 = 126;
+const C_MID: i32 = 76;
+const C_RIGHT: i32 = 64;
+const C_SLEEP: (i32, i32) = (4, 3);
+const C_MOUTH: (i32, i32) = (23, 3);
+const C_NAME: (i32, i32) = (45, 8);
+/// The name strip's zone width (`Target::Member`), from the name on.
+const C_MEMBER_W: i32 = 110;
+/// The grid shared by the pack and the storage: the first box's left edge, the pitch.
+const C_GRID: (i32, i32) = (6, 0);
+const C_PITCH: (i32, i32) = (19, 17);
+const C_PACK_Y: i32 = 24;
+const C_RING: [(i32, i32); 2] = [(101, 32), (101, 49)];
+const C_TABS: (i32, i32) = (6, 79);
+const C_STORE_Y: i32 = 87;
+/// The storage rows shown.
+const C_ROWS: usize = 3;
+const C_SCROLL: (i32, i32) = (120, 86);
+const C_SHIELD: (i32, i32) = (132, 25);
+const C_HAND: (i32, i32) = (155, 25);
+const C_FORCE: (i32, i32) = (180, 25);
+const C_ITEM: (i32, i32) = (130, 45);
+const C_STATS: (i32, i32) = (130, 69);
+/// The link between a container and its storage row (the pointer on either): their frames'
+/// colour.
+const LINK: [u8; 3] = [64, 208, 224];
 const ROW: i32 = 6;
 
 /// A sheet's zones: rects in sheet pixels and what each is.
@@ -135,6 +166,13 @@ pub enum Target {
     Mouth,
     /// The name strip, standing for the member's panel: leader, or the panel's drop.
     Member,
+    /// The compact layout's tab: the chests' storage (false) or the books' spells (true).
+    Tab(bool),
+    /// A box of the compact layout's storage section: the container (a chest or book the
+    /// member carries) and the box (`Place::In`).
+    Store(usize, usize),
+    /// The storage's scrollbar: a row up (−1) or down (1).
+    Scroll(i32),
 }
 
 // ----------------------------------------------------------------------------------------
@@ -339,6 +377,15 @@ pub struct Sheets {
     format: ll_render::wgpu::TextureFormat,
     /// Show the XP lines (wizard mode, for debugging): retail shows only the levels.
     pub show_xp: bool,
+    /// The compact layout (the DEBUG setting SHEET LAYOUT while it is tried out; design.md,
+    /// Inventory: takes, storage and spells).
+    pub compact: bool,
+    /// The members whose compact sheet shows the SPELLS tab (else STORAGE).
+    spells: Vec<usize>,
+    /// Each member's first storage row shown (the compact layout).
+    scroll: Vec<(usize, usize)>,
+    /// Wheel movement not yet a whole row.
+    wheel: f32,
 }
 
 impl Sheets {
@@ -351,6 +398,61 @@ impl Sheets {
             dir: dir.to_path_buf(),
             format,
             show_xp: false,
+            compact: false,
+            spells: Vec::new(),
+            scroll: Vec::new(),
+            wheel: 0.0,
+        }
+    }
+
+    /// Member `m`'s first storage row shown.
+    fn scrolled(&self, m: usize) -> usize {
+        self.scroll
+            .iter()
+            .find(|&&(k, _)| k == m)
+            .map_or(0, |&(_, r)| r)
+    }
+
+    fn set_scroll(&mut self, m: usize, first: usize) {
+        self.scroll.retain(|&(k, _)| k != m);
+        self.scroll.push((m, first));
+    }
+
+    /// Scroll member `m`'s storage by `n` rows (kept to its rows when next drawn).
+    pub fn scroll_by(&mut self, m: usize, n: i32) {
+        let first = (self.scrolled(m) as i32 + n).max(0) as usize;
+        self.set_scroll(m, first);
+    }
+
+    /// The wheel moved by `d` (notches, up positive) with the pointer at window pixel `p`:
+    /// over a compact sheet's storage section it scrolls the rows (a notch a row) instead of
+    /// zooming the view; whether it did.
+    pub fn wheel(&mut self, p: (f32, f32), (w, h): (u32, u32), d: f32) -> bool {
+        if !self.compact {
+            return false;
+        }
+        let u = unit(self.font.as_ref());
+        let k = |v: i32| v * u / 6;
+        let over = self.open.iter().find_map(|o| {
+            let ov = o.overlay.as_ref().filter(|_| o.opening)?;
+            let (x, y) = ov.point_at(p, w, h, 1.0)?;
+            (x < k(C_COLUMN) && y > k(C_MID)).then_some(o.member)
+        });
+        let Some(m) = over else { return false };
+        self.wheel += d;
+        while self.wheel.abs() >= 1.0 {
+            let step = self.wheel.signum();
+            self.wheel -= step;
+            self.scroll_by(m, -step as i32);
+        }
+        true
+    }
+
+    /// Show member `m`'s SPELLS tab (`spells`) or its STORAGE tab.
+    pub fn set_tab(&mut self, m: usize, spells: bool) {
+        self.spells.retain(|&k| k != m);
+        if spells {
+            self.spells.push(m);
         }
     }
 
@@ -519,6 +621,26 @@ impl Sheets {
         hovered: Option<Target>,
         dimmed: bool,
     ) -> (Canvas, Zones) {
+        // the compact layout's tab and scroll, kept to the rows there are
+        let spells = self.spells.contains(&m);
+        let first = match self.compact {
+            true => {
+                let rows = storage_rows(world, m, spells);
+                let n = rows.len().saturating_sub(C_ROWS);
+                let mut first = self.scrolled(m).min(n);
+                // a container hovered whose rows are all out of sight scrolls them in
+                if let Some(Target::Slot(s)) = hovered {
+                    let mine: Vec<usize> = (0..rows.len()).filter(|&r| rows[r].1 == s).collect();
+                    let seen = mine.iter().any(|&r| r >= first && r < first + C_ROWS);
+                    if let (Some(&r), false) = (mine.first(), seen) {
+                        first = r.min(n);
+                    }
+                }
+                self.set_scroll(m, first);
+                first
+            }
+            false => 0,
+        };
         let font = self.font.take();
         let f = font.as_ref();
         let art = self.art.take();
@@ -535,8 +657,13 @@ impl Sheets {
             sprites: &mut self.sprites,
             ink: Ink::of(a, art_member(world, m)),
             show_xp: self.show_xp,
+            scroll: first,
         };
-        d.sheet(world, m, input, hovered, dimmed);
+        if self.compact {
+            d.sheet_compact(world, m, input, hovered, dimmed, spells);
+        } else {
+            d.sheet(world, m, input, hovered, dimmed);
+        }
         let Draw { c, zones, .. } = d;
         self.art = art;
         self.font = font;
@@ -586,6 +713,8 @@ struct Draw<'a> {
     /// The layout's unit (`unit`): positions are in sixths of it.
     u: i32,
     show_xp: bool,
+    /// The first storage row shown (the compact layout).
+    scroll: usize,
 }
 
 impl Draw<'_> {
@@ -708,8 +837,8 @@ impl Draw<'_> {
         }
         self.zones.push(((fx, fy, fw, fh), Target::Force));
         self.containers(world, m, held, &lit, here);
-        self.item_line(world, m, held, hovered, here);
-        self.stats(world, m);
+        self.item_line(world, m, held, hovered, here, ITEM_AT, None);
+        self.stats(world, m, STATS_AT, false);
         self.totals(world, m);
         // the eye and the mouth
         let (sx, sy) = self.p(SLEEP_AT);
@@ -758,6 +887,310 @@ impl Draw<'_> {
             self.outline(zone.0, zone.1, zone.2, zone.3, label);
         }
         self.zones.push((zone, Target::Member));
+    }
+
+    /// The compact layout (design.md, Inventory: takes, storage and spells; tried out behind
+    /// the DEBUG setting SHEET LAYOUT): the same footprint as retail's, rearranged. A strip
+    /// across the top with the eye, the mouth, the name and state and the weight; on the
+    /// left the pack in a 5×3 grid in reading order (the ring runs along it from the hand)
+    /// with the ring's arrows beside it, and under it the STORAGE | SPELLS section: a row
+    /// of six boxes per chest (or per book: its pages) the member carries, in ring order,
+    /// three rows shown, a scrollbar beside them when there are more; on the right the
+    /// shield, the hand and the FORCE scales, the item line, the stats folded to four lines
+    /// and the bars. Only the row of a chest or book in the hand takes items yet (its boxes
+    /// are retail's container boxes); the others show what is in them.
+    fn sheet_compact(
+        &mut self,
+        world: &World,
+        m: usize,
+        input: &Input,
+        hovered: Option<Target>,
+        dimmed: bool,
+        spells: bool,
+    ) {
+        let clear = player_panel::ground(self.ink.clear, input.glow.get(m).copied().unwrap_or(0.0));
+        let (cw, ch) = (self.c.w, self.c.h);
+        self.c.fill(0, 0, cw, ch, clear);
+        for y in 0..ch {
+            for x in 0..cw {
+                self.c.set_alpha(x, y, OUTER_ALPHA);
+            }
+        }
+        // the frames: around, under the top strip, between the columns, under the pack,
+        // under the item line
+        let (strip, col, mid, right) = (
+            self.k(C_STRIP),
+            self.k(C_COLUMN),
+            self.k(C_MID),
+            self.k(C_RIGHT),
+        );
+        for (x, y, len, across) in [
+            (0, 0, cw, true),
+            (0, ch - 2, cw, true),
+            (0, 0, ch, false),
+            (cw - 2, 0, ch, false),
+            (0, strip, cw, true),
+            (col, strip, ch - strip, false),
+            (0, mid, col, true),
+            (col, right, cw - col, true),
+        ] {
+            self.rope(x, y, len, across);
+        }
+        let mb = &world.party[m];
+        let here = mb.level == world.level.index;
+        let held = input.held.filter(|&(hm, _)| hm == m).map(|(_, p)| p);
+        let lit = |t: Target| input.held.is_some() && !dimmed && hovered == Some(t);
+        // the top strip: the eye, the mouth, the name and state, the weight
+        let b = self.k(16);
+        let (sx, sy) = self.p(C_SLEEP);
+        let eye = if mb.asleep { "sleep_asleep" } else { "sleep" };
+        if !self.piece(eye, sx, sy) {
+            self.button(sx, sy, b, b, "Z", mb.asleep);
+        }
+        self.zones.push(((sx, sy, b, b), Target::Sleep));
+        let (mx, my) = self.p(C_MOUTH);
+        let eating = input
+            .held
+            .is_some_and(|(hm, p)| crate::cursor::edible(world, hm, p))
+            && hovered == Some(Target::Mouth);
+        let mouth = if eating { "mouth_eating" } else { "mouth" };
+        // without art a labelled box, as wide as the retail layout's
+        let mw = if self.piece(mouth, mx, my) {
+            b
+        } else {
+            self.button(mx, my, self.k(24), b, "EAT", eating);
+            self.k(24)
+        };
+        self.zones.push(((mx, my, mw, b), Target::Mouth));
+        let (nx, ny) = self.p(C_NAME);
+        let nx = nx.max(mx + mw + self.k(3));
+        let name = mb.sheet.name.to_uppercase();
+        let member = self.ink.member;
+        self.text(nx, ny, &name, member);
+        let state = match mb.life {
+            Life::Dying(_) => "DYING",
+            Life::Dead => "DEAD",
+            Life::Reviving(_) => "REVIVING",
+            Life::Alive if !here => "AWAY",
+            Life::Alive if mb.asleep => "ASLEEP",
+            Life::Alive if mb.overloaded => "OVERLOADED",
+            Life::Alive if mb.attack.is_some() => "ATTACKING",
+            Life::Alive => "",
+        };
+        let high = self.ink.high;
+        let gap = self.font.map_or(0, |f| f.width(&name) + f.width("  "));
+        self.text(nx + gap, ny, state, high);
+        let p = &world.rules.rules().party;
+        let kg = |u: i32| u as f32 / p.weight_units_per_kg as f32;
+        let weight = format!(
+            "{:.1}/{:.1} KG",
+            kg(world.carried_weight(m)),
+            kg(p.capacity(mb.sheet.strength))
+        );
+        let ink = if mb.overloaded {
+            self.ink.high
+        } else {
+            self.ink.value
+        };
+        self.text_right(cw - self.k(4), ny, &weight, ink);
+        let zone = (nx - 2, self.k(2), self.k(C_MEMBER_W), strip - self.k(2));
+        if lit(Target::Member) {
+            let label = self.ink.label;
+            self.outline(zone.0, zone.1, zone.2, zone.3, label);
+        }
+        self.zones.push((zone, Target::Member));
+        // the storage's rows (the chests or the books carried, in ring order, and the slot
+        // each is in, directly or in a chest), and the link the pointer makes, one way: a
+        // container hovered lights its rows, a box hovered its container's slot
+        let rows = storage_rows(world, m, spells);
+        let linked_rows = match hovered {
+            Some(Target::Slot(s)) => Some(s),
+            _ => None,
+        };
+        let linked_slot = match hovered {
+            Some(Target::Store(c, _)) => rows.iter().find(|&&(r, _)| r == c).map(|&(_, s)| s),
+            _ => None,
+        };
+        // the pack, in reading order, and the ring's arrows beside it
+        for k in 0..15 {
+            let at = (
+                C_GRID.0 + C_PITCH.0 * (k % 5) as i32,
+                C_PACK_Y + C_PITCH.1 * (k / 5) as i32,
+            );
+            let at = self.p(at);
+            let (on, link) = (lit(Target::Slot(k + 1)), linked_slot == Some(k + 1));
+            self.slot_linked(world, m, k + 1, at, "slot_frame", held, on, link, here);
+        }
+        for (k, (name, n)) in [("ring_forward", 1), ("ring_back", -1)]
+            .into_iter()
+            .enumerate()
+        {
+            let (x, y) = self.p(C_RING[k]);
+            let on = input.ring == Some((m, n));
+            let img = if on {
+                format!("{name}_lit")
+            } else {
+                name.to_string()
+            };
+            if !self.piece(&img, x, y) {
+                let label = if n > 0 { "^" } else { "V" };
+                self.text(
+                    x + 5,
+                    y,
+                    label,
+                    if on { self.ink.label } else { self.ink.value },
+                );
+            }
+            let (w, h) = (self.k(16), self.k(6));
+            self.zones.push(((x, y, w, h), Target::Ring(n)));
+        }
+        // the shield, the hand, the FORCE scales
+        let shield = self.p(C_SHIELD);
+        let shield_lit = lit(Target::Slot(ARMOUR_SLOT));
+        self.slot(
+            world,
+            m,
+            ARMOUR_SLOT,
+            shield,
+            "slot_frame_portrait",
+            held,
+            shield_lit,
+            here,
+        );
+        let hand = self.p(C_HAND);
+        let (on, link) = (lit(Target::Slot(HAND)), linked_slot == Some(HAND));
+        self.slot_linked(world, m, HAND, hand, "slot_frame", held, on, link, here);
+        let force = match input.force {
+            Some((fm, true)) if fm == m => {
+                let into = world
+                    .slot_object(m, HAND)
+                    .and_then(|o| o.item_kind())
+                    .is_some_and(|k| matches!(k, ItemKind::Book | ItemKind::Scroll));
+                if into { "force_fill" } else { "force_drain" }
+            }
+            _ => "force",
+        };
+        let (fx, fy) = self.p(C_FORCE);
+        let (fw, fh) = (self.k(32), self.k(16));
+        if !self.piece(force, fx, fy) {
+            self.button(
+                fx,
+                fy,
+                fw,
+                fh,
+                "FORCE",
+                input.force.is_some_and(|(fm, _)| fm == m),
+            );
+        }
+        self.zones.push(((fx, fy, fw, fh), Target::Force));
+        // the STORAGE | SPELLS section
+        self.storage(world, m, held, &lit, here, spells, &rows, linked_rows);
+        // a storage box: the item in it
+        let stored = match hovered {
+            Some(Target::Store(c, k)) => world.content(c, k),
+            _ => None,
+        };
+        self.item_line(world, m, held, hovered, here, C_ITEM, stored);
+        self.stats(world, m, C_STATS, true);
+    }
+
+    /// The compact layout's lower left: the tabs, then a row of six boxes for each chest
+    /// (STORAGE) or book (SPELLS) member `m` carries, in ring order (the hand first), three
+    /// rows shown, a scrollbar beside them when there are more. The row of the chest or book
+    /// in the hand is live (retail's container boxes, `Target::Content`), with a book's
+    /// current page marked; the others show their items.
+    #[allow(clippy::too_many_arguments)]
+    fn storage(
+        &mut self,
+        world: &World,
+        m: usize,
+        held: Option<Place>,
+        lit: &dyn Fn(Target) -> bool,
+        here: bool,
+        spells: bool,
+        rows: &[(usize, usize)],
+        linked: Option<usize>,
+    ) {
+        let (tx, ty) = self.p(C_TABS);
+        let tabs = [("STORAGE", false), ("SPELLS", true)];
+        let mut x = tx;
+        for (label, sp) in tabs {
+            let ink = if sp == spells {
+                self.ink.label
+            } else {
+                self.ink.rope
+            };
+            self.text(x, ty, label, ink);
+            let w = self.font.map_or(0, |f| f.width(label));
+            self.zones
+                .push(((x - 1, ty - 1, w + 2, self.k(ROW) + 1), Target::Tab(sp)));
+            x += w + self.font.map_or(0, |f| f.width("  "));
+        }
+        if !here {
+            return;
+        }
+        let hand = world.slot(m, HAND);
+        let n = world.rules.rules().items.container_slots.min(6);
+        let first = self.scroll.min(rows.len().saturating_sub(C_ROWS));
+        let held_item = held.and_then(|p| world.item_at(m, p));
+        for (v, &(c, slot)) in rows.iter().enumerate().skip(first).take(C_ROWS) {
+            let r = v - first;
+            let live = Some(c) == hand;
+            let page = (live && spells)
+                .then(|| {
+                    world
+                        .book_page(c)
+                        .map(|_| world.level.objects[c].page as usize)
+                })
+                .flatten();
+            for k in 0..n {
+                let at = (
+                    C_GRID.0 + C_PITCH.0 * k as i32,
+                    C_STORE_Y + C_PITCH.1 * r as i32,
+                );
+                let (x, y) = self.p(at);
+                // a drop target lit, else a book's current page, else the link
+                let ink = if lit(Target::Store(c, k)) {
+                    Some(self.ink.label)
+                } else if page == Some(k) {
+                    Some(self.ink.high)
+                } else if linked == Some(slot) {
+                    Some(LINK)
+                } else {
+                    None
+                };
+                let drawn = match ink {
+                    Some(ink) => self.tinted("slot_frame", x, y, ink),
+                    None => self.piece("slot_frame", x, y),
+                };
+                if !drawn {
+                    let rope = self.ink.rope;
+                    corners(&mut self.c, x - 1, y - 1, 18, 18, ink.unwrap_or(rope));
+                }
+                if let Some(i) = world.content(c, k) {
+                    self.item(world, m, i, (x, y), held_item == Some(i));
+                }
+                self.zones.push(((x, y, 16, 16), Target::Store(c, k)));
+            }
+        }
+        // the scrollbar: a track the rows' height, a thumb for the rows shown
+        if rows.len() > C_ROWS {
+            let (bx, by) = self.p(C_SCROLL);
+            let (bw, bh) = (self.k(4), self.k(C_PITCH.1 * C_ROWS as i32 - 1));
+            let rope = self.ink.rope;
+            self.outline(bx, by, bw, bh, rope);
+            let n = rows.len() as i32;
+            let th = (bh * C_ROWS as i32 / n).max(3);
+            let ty = (bh - th) * first as i32 / (n - C_ROWS as i32).max(1);
+            let label = self.ink.label;
+            self.c.fill(bx + 1, by + 1 + ty, bw - 2, th - 2, label);
+            // its upper half scrolls up a row, its lower half down
+            let half = bh / 2;
+            self.zones
+                .push(((bx - 1, by, bw + 2, half), Target::Scroll(-1)));
+            self.zones
+                .push(((bx - 1, by + half, bw + 2, bh - half), Target::Scroll(1)));
+        }
     }
 
     /// The rope frames: around the sheet, between its columns and their panes (tiles cut
@@ -883,14 +1316,35 @@ impl Draw<'_> {
         lit: bool,
         here: bool,
     ) {
-        let drawn = if lit {
-            let label = self.ink.label;
-            self.tinted(frame, x, y, label)
+        self.slot_linked(world, m, s, (x, y), frame, held, lit, false, here);
+    }
+
+    /// `slot`, its frame in `LINK` when `link` (a container linked to its storage row).
+    #[allow(clippy::too_many_arguments)]
+    fn slot_linked(
+        &mut self,
+        world: &World,
+        m: usize,
+        s: usize,
+        (x, y): (i32, i32),
+        frame: &str,
+        held: Option<Place>,
+        lit: bool,
+        link: bool,
+        here: bool,
+    ) {
+        let drawn = if lit || link {
+            let ink = if lit { self.ink.label } else { LINK };
+            self.tinted(frame, x, y, ink)
         } else {
             self.piece(frame, x, y)
         };
         if !drawn {
-            let ink = if lit { self.ink.label } else { self.ink.rope };
+            let ink = match (lit, link) {
+                (true, _) => self.ink.label,
+                (_, true) => LINK,
+                _ => self.ink.rope,
+            };
             corners(&mut self.c, x - 1, y - 1, 18, 18, ink);
         }
         if let Some(i) = world.slot(m, s).filter(|_| here) {
@@ -974,8 +1428,10 @@ impl Draw<'_> {
         }
     }
 
-    /// The item line: the item under the pointer, else the one on the cursor (this member's),
-    /// else the hand's: its name, its numbers, its weight.
+    /// The item line: the item under the pointer (`stored`: in a storage box not wired yet),
+    /// else the one on the cursor (this member's), else the hand's: its name, its numbers,
+    /// its weight.
+    #[allow(clippy::too_many_arguments)]
     fn item_line(
         &mut self,
         world: &World,
@@ -983,6 +1439,8 @@ impl Draw<'_> {
         held: Option<Place>,
         hovered: Option<Target>,
         here: bool,
+        at: (i32, i32),
+        stored: Option<usize>,
     ) {
         if !here {
             return;
@@ -990,11 +1448,12 @@ impl Draw<'_> {
         let shown = match hovered {
             Some(Target::Slot(s)) => world.slot(m, s),
             Some(Target::Content(k)) => world.item_at(m, Place::Content(k)),
+            Some(Target::Store(..)) => stored,
             _ => world.item_at(m, held.unwrap_or(Place::Slot(HAND))),
         };
         let Some(i) = shown else { return };
         let (name, detail) = describe_parts(world, m, i);
-        let (x, y) = self.p(ITEM_AT);
+        let (x, y) = self.p(at);
         let row = self.k(ROW);
         let (item, label, value) = (self.ink.item, self.ink.label, self.ink.value);
         self.text(x, y, &name, item);
@@ -1009,7 +1468,7 @@ impl Draw<'_> {
     /// water, FORCE and health as bars a full row high, touching, out to the sheet's right
     /// edge, each number centred on its bar (food and water low below 30, as retail; health
     /// as a red bar, ours: retail shows it as a number among the stats).
-    fn stats(&mut self, world: &World, m: usize) {
+    fn stats(&mut self, world: &World, m: usize, at: (i32, i32), compact: bool) {
         let mb = &world.party[m];
         let sh = &mb.sheet;
         let r = world.rules.rules();
@@ -1025,15 +1484,43 @@ impl Draw<'_> {
             }
         };
         let mut rows = vec![("COMBAT LVL:", format!("{:02}", sh.combat_level), value)];
-        if self.show_xp {
+        if compact {
+            // a level and its XP on one line
+            let lvl = |l: i32, x: i32, next: i32| match self.show_xp {
+                true => format!("{l:02} {x}/{next}"),
+                false => format!("{l:02}"),
+            };
+            rows = vec![
+                (
+                    "COMBAT",
+                    lvl(
+                        sh.combat_level,
+                        sh.combat_xp,
+                        xp.combat_to_next(sh.combat_level),
+                    ),
+                    value,
+                ),
+                (
+                    "MAGIK",
+                    lvl(
+                        sh.magic_level,
+                        sh.magic_xp,
+                        xp.magic_to_next(sh.magic_level),
+                    ),
+                    value,
+                ),
+            ];
+        } else if self.show_xp {
             rows.push((
                 "COMBAT XP:",
                 format!("{}/{}", sh.combat_xp, xp.combat_to_next(sh.combat_level)),
                 value,
             ));
         }
-        rows.push(("MAGIK LVL:", format!("{:02}", sh.magic_level), value));
-        if self.show_xp {
+        if !compact {
+            rows.push(("MAGIK LVL:", format!("{:02}", sh.magic_level), value));
+        }
+        if self.show_xp && !compact {
             rows.push((
                 "MAGIK XP:",
                 format!("{}/{}", sh.magic_xp, xp.magic_to_next(sh.magic_level)),
@@ -1041,12 +1528,16 @@ impl Draw<'_> {
             ));
         }
         rows.push((
-            "STRENGTH:",
+            if compact { "STRENGTH" } else { "STRENGTH:" },
             format!("{}/{}", sh.strength, sh.max_strength),
             vs(sh.strength, sh.max_strength, &self.ink),
         ));
-        rows.push(("ARMOUR:", format!("{:02}", world.armour(m)), value));
-        let (x, y) = self.p(STATS_AT);
+        rows.push((
+            if compact { "ARMOUR" } else { "ARMOUR:" },
+            format!("{:02}", world.armour(m)),
+            value,
+        ));
+        let (x, y) = self.p(at);
         let (row, right) = (self.k(ROW), self.c.w - 4);
         for (k, (l, v, ink)) in rows.iter().enumerate() {
             let yy = y + k as i32 * row;
@@ -1091,7 +1582,11 @@ impl Draw<'_> {
         // the bars sit at the bottom of the strip, below the stats, inside the rope frame
         // (the same 4-pixel inset as the values); they start after the longest label
         let inset = 4;
-        let top = (y + rows.len() as i32 * row).max(self.c.h - inset - 4 * row + 1);
+        // (compact: right under the stats, a row between)
+        let top = match compact {
+            true => y + (rows.len() as i32 + 1) * row,
+            false => (y + rows.len() as i32 * row).max(self.c.h - inset - 4 * row + 1),
+        };
         let gap = self.font.map_or(0, |f| f.width(" "));
         let bx = (x + self.font.map_or(0, |f| f.width("HEALTH")) + gap).max(self.k(BAR_X));
         let bw = self.c.w - inset - bx;
@@ -1128,6 +1623,35 @@ impl Draw<'_> {
         self.text(x, y, &format!("WEIGHT:{total:06.2} KG."), ink);
         self.text(x, y + self.k(ROW), &format!("LIMIT: {cap:06.2} KG."), label);
     }
+}
+
+/// The compact layout's storage rows: the chests (`spells`: the books, those inside a chest
+/// where the chest is) member `m` carries, in ring order (the hand first), each with the
+/// ring slot it is in, directly or in its chest.
+fn storage_rows(world: &World, m: usize, spells: bool) -> Vec<(usize, usize)> {
+    let want = if spells {
+        ItemKind::Book
+    } else {
+        ItemKind::Chest
+    };
+    let kind = |i: usize| world.level.objects[i].item_kind();
+    let mut rows = Vec::new();
+    for s in 0..ll_sim::items::RING {
+        let Some(i) = world.slot(m, s) else { continue };
+        if kind(i) == Some(want) {
+            rows.push((i, s));
+        } else if spells && kind(i) == Some(ItemKind::Chest) {
+            // the books in a chest, where the chest is
+            rows.extend(
+                world
+                    .contents(i)
+                    .into_iter()
+                    .filter(|&b| kind(b) == Some(ItemKind::Book))
+                    .map(|b| (b, s)),
+            );
+        }
+    }
+    rows
 }
 
 /// Retail's slot frame drawn plainly: the four corners of the box (x, y, w, h).
@@ -1230,6 +1754,29 @@ mod tests {
     use super::*;
     use crate::common;
     use crate::settings::{Id, Scales, Settings};
+
+    /// The compact layout's storage rows run in ring order: on STORAGE the chests; on SPELLS
+    /// the books, a book inside a chest where the chest is.
+    #[test]
+    fn storage_rows_follow_the_ring() {
+        let Some(mut w) = common::kitted_wizard_in("....\n....", 0.5, 0.5) else {
+            return;
+        };
+        let books: Vec<usize> = (13..16).map(|s| w.slot(0, s).unwrap()).collect();
+        let chest = w
+            .give_new_item(0, "tchest", 3, serde_json::json!({}))
+            .unwrap();
+        let inner = w
+            .give_new_item(0, "tbook", 4, serde_json::json!({}))
+            .unwrap();
+        // into the chest (the chest needn't be in the hand for the rows)
+        w.party[0].slots[4] = None;
+        w.level.objects[chest].contents.push(Some(inner));
+        assert_eq!(storage_rows(&w, 0, false), [(chest, 3)]);
+        let mut want = vec![(inner, 3)];
+        want.extend(books.iter().zip(13..16).map(|(&b, s)| (b, s)));
+        assert_eq!(storage_rows(&w, 0, true), want);
+    }
 
     /// The item line names a scroll by its spell (or SCROLL, beyond the member's magic
     /// level, as retail), with its power or SPENT; a book by its current page.

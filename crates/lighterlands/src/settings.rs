@@ -82,6 +82,7 @@ pub enum Id {
     WalkToDrop,
     Pathfinding,
     GiveReach,
+    ChestStorage,
     RoutePreview,
 }
 
@@ -129,7 +130,7 @@ const VOLUMES: &[(&str, &str)] = &[
 ];
 
 /// Every setting, in menu order within its page.
-pub const SETTINGS: [Setting; 15] = [
+pub const SETTINGS: [Setting; 16] = [
     // read by main.rs (`App::apply_window`): at start and when changed
     Setting {
         id: Id::WindowMode,
@@ -320,6 +321,18 @@ pub const SETTINGS: [Setting; 15] = [
         help: "HOW FAR APART MEMBERS CAN PASS ITEMS",
         inert: false,
     },
+    // read every frame by main.rs (`Sheets::compact`); design.md, Inventory: takes, storage
+    // and spells
+    Setting {
+        id: Id::ChestStorage,
+        key: "chest_storage",
+        label: "CHEST STORAGE",
+        group: Group::Enhancements,
+        choices: &[("on", "ON"), ("off", "OFF (RETAIL)")],
+        default: 0,
+        help: "CHESTS AND BOOKS OPEN ON A COMPACT SHEET",
+        inert: false,
+    },
     // read by main.rs (`App::route_line`); design.md, Pathfinding
     Setting {
         id: Id::RoutePreview,
@@ -442,6 +455,11 @@ impl Settings {
     /// PATHFINDING: the party's walks find their way (D-C3).
     pub fn pathfinding(&self) -> bool {
         self.get(Id::Pathfinding) == 0
+    }
+
+    /// CHEST STORAGE: the compact inventory sheet, every chest and book carried open on it.
+    pub fn compact_sheets(&self) -> bool {
+        self.get(Id::ChestStorage) == 0
     }
 
     /// ROUTE PREVIEW (debug): the way a walk would take, under the pointer.

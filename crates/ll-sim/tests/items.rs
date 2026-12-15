@@ -1024,3 +1024,66 @@ fn eating_from_the_floor_bends_down() {
     assert!(frames.iter().any(|f| (5..=7).contains(f)), "{frames:?}");
     assert!(!frames.iter().any(|f| (8..=11).contains(f)), "{frames:?}");
 }
+
+/// The sheets' storage (the Enhancement CHEST STORAGE): `Place::In(c, k)` is box k of any
+/// chest or book a member carries, in a pack slot or (a book) inside a carried chest, with
+/// the boxes' rules (a chest takes anything but a chest, a book only scrolls, nothing into
+/// its own box); between members only in giving reach. `place_of` finds an item wherever
+/// the member holds it.
+#[test]
+fn storage_boxes_of_every_carried_container() {
+    use ll_sim::items::Place::In;
+    let Some(mut w) = common::wizard_in(ROOM, 3.5, 3.5) else {
+        return;
+    };
+    assert_eq!(w.spawn_companions(), 3);
+    let (a, b) = (
+        give(&mut w, 0, "tchest", 5, json!(null)),
+        give(&mut w, 0, "tchest", 6, json!(null)),
+    );
+    let key = give(&mut w, 0, "tkey", 2, json!(null));
+    let food = give(&mut w, 0, "tfood", 3, json!({"charges": 50}));
+    // a chest in the pack, not the hand: its boxes take and give
+    assert!(w.move_item((0, Slot(2)), (0, In(a, 0))));
+    assert_eq!(
+        (w.content(a, 0), w.item_at(0, In(a, 0))),
+        (Some(key), Some(key))
+    );
+    assert_eq!(w.place_of(0, key), Some(In(a, 0)));
+    // from one chest to another, and swapped with a full box
+    assert!(w.move_item((0, In(a, 0)), (0, In(b, 3))));
+    assert!(w.move_item((0, Slot(3)), (0, In(b, 3))));
+    assert_eq!((w.content(b, 3), w.slot(0, 3)), (Some(food), Some(key)));
+    // a book inside a chest: its boxes take scrolls only
+    let book = give(&mut w, 0, "tbook", 7, json!(null));
+    assert!(w.move_item((0, Slot(7)), (0, In(a, 1))));
+    assert_eq!(w.carried_container(0, book), Some(book));
+    let scroll = give(&mut w, 0, "tscroll", 8, json!({"spell": 1, "charges": 50}));
+    assert!(
+        !w.move_item((0, Slot(3)), (0, In(book, 0))),
+        "a key isn't a page"
+    );
+    assert!(w.move_item((0, Slot(8)), (0, In(book, 0))));
+    assert_eq!(w.place_of(0, scroll), Some(In(book, 0)));
+    // refusals: a chest into a chest, a container into its own box, a box's item swapped
+    // with its own container, a container nobody here carries
+    assert!(
+        !w.move_item((0, Slot(6)), (0, In(a, 2))),
+        "no chest in a chest"
+    );
+    assert!(
+        !w.move_item((0, In(a, 1)), (0, In(book, 1))),
+        "the book into itself"
+    );
+    assert!(
+        !w.move_item((0, In(b, 3)), (0, Slot(6))),
+        "into the chest it came from"
+    );
+    let loose = w.place("tchest", at(6.5), at(3.5), json!(null));
+    assert!(!w.move_item((0, Slot(3)), (0, In(loose, 0))), "not carried");
+    // into another member's chest, in giving reach
+    let theirs = give(&mut w, 1, "tchest", 4, json!(null));
+    assert!(w.move_item((0, Slot(3)), (1, In(theirs, 0))));
+    assert_eq!(w.content(theirs, 0), Some(key));
+    assert!(!w.move_item((0, In(b, 3)), (1, In(a, 0))), "not theirs");
+}

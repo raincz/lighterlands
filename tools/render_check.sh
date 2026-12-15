@@ -57,6 +57,9 @@ game game-sheets-bottom --game sl --wizard --level 3 --at 22.5,49.5 --companions
 game game-sheet-dimmed --game sl --wizard --level 3 --at 22.5,49.5 --companions --place 3:22.5,53.5 --hold 0:0 --open 0 --open 1 --open 3 --size 1280x720 --ticks 5
 game game-sheet-chest --game sl --wizard --level 3 --at 22.5,49.5 --chest --inventory --size 1280x720 --ticks 5
 game game-sw-sheet --game sw --wizard --level 1 --inventory --size 1280x720 --ticks 5
+game game-sheet-retail --game sl --wizard --level 3 --at 22.5,49.5 --inventory --set chest_storage=off --size 1280x720 --ticks 5
+game game-sheet-chest-retail --game sl --wizard --level 3 --at 22.5,49.5 --chest --inventory --set chest_storage=off --size 1280x720 --ticks 5
+game game-sheet-storage --game sl --wizard --level 3 --at 22.5,49.5 --chests 4 --inventory --size 1280x720 --ticks 5
 game game-sw-wizard --game sw --wizard --level 1 --ticks 5
 game game-menu --game sl --wizard --level 3 --at 22.5,49.5 --menu main --ticks 5
 game game-menu-quit --game sl --wizard --level 3 --at 22.5,49.5 --menu quit --size 1280x720 --ticks 5

@@ -142,8 +142,8 @@
 //!             shoots it once at the floor point X,Y (cells), as a Ctrl+click
 //!   --picker LIST[:PAGE]: the shot shows the WIZARD panel's SPAWN picker (with --wizard):
 //!             LIST is monsters, items or an item type (its variants); PAGE from 1
-//!   --hint X,Y: the shot shows the hint at window pixel X,Y (a right click's in the view,
-//!             a hover's on a player panel)
+//!   --hint X,Y: the shot puts the pointer at window pixel X,Y: its hint (a right click's
+//!             in the view, a hover's on a player panel) and what the sheets light under it
 //!   --route X,Y: the shot shows the route preview of a walk by the leader to X,Y (cells)
 //!   --walk X,Y: a formation walk to X,Y (cells) at start, as a left-leg click (the leader
 //!             walks there, the party following; in wizard mode the leader alone)
@@ -217,6 +217,10 @@ struct Args {
     place: Vec<(usize, f32, f32)>,
     /// A new chest into the wizard's hand, holding its spare torch and ration.
     chest: bool,
+    /// Extra chests filled with assorted items into the wizard's pack (`--chests N`).
+    chests: usize,
+    /// The sheets open on the SPELLS tab (`--sheet-tab spells`; the compact layout).
+    spells_tab: bool,
     /// A new lit torch into the leader's hand.
     torch: bool,
     /// The item on the cursor at start: member, slot.
@@ -303,6 +307,15 @@ fn parse_args() -> Result<Args> {
                 a.place.push((m.parse()?, x.parse()?, y.parse()?));
             }
             "--chest" => a.chest = true,
+            "--chests" => a.chests = v()?.parse()?,
+            "--sheet-tab" => {
+                let t = v()?;
+                anyhow::ensure!(
+                    t == "spells" || t == "storage",
+                    "--sheet-tab storage|spells"
+                );
+                a.spells_tab = t == "spells";
+            }
             "--torch" => a.torch = true,
             "--hold" => {
                 let s = v()?;
@@ -384,6 +397,7 @@ fn parse_args() -> Result<Args> {
                 && a.shoot.is_none()
                 && !a.companions
                 && !a.chest
+                && a.chests == 0
                 && a.place.is_empty()),
         "--magic, --cast, --shoot, --companions, --chest and --place need --wizard"
     );
@@ -463,6 +477,7 @@ fn main() -> Result<()> {
         if args.chest {
             chest_at_start(&mut world)?;
         }
+        chests_at_start(&mut world, args.chests)?;
         if let Some((spell, x, y)) = &args.cast {
             cast_at_start(&mut world, spell, (*x, *y))?;
         }
@@ -605,12 +620,14 @@ fn main() -> Result<()> {
                     p.scale = sc.panel;
                 }
                 sheets.show_xp = args.wizard;
+                sheets.compact = session.compact_sheets();
                 for &m in &open {
+                    sheets.set_tab(m, args.spells_tab);
                     sheets.set(m, true, true);
                 }
                 let input = sheets::Input {
                     held,
-                    cursor: None,
+                    cursor: args.hint,
                     reach_of: held.map_or(world.leader, |h| h.0),
                     force: None,
                     ring: None,
@@ -618,6 +635,10 @@ fn main() -> Result<()> {
                 };
                 let panel_of = |m| panels.as_ref().and_then(|p| p.rect_of(m, size));
                 sheets.update(&gpu, &world, &input, size, &panel_of, sc.panel, 0.0);
+                if args.hint.is_some() {
+                    // again, now that the sheets are laid out, so the pointer lands on them
+                    sheets.update(&gpu, &world, &input, size, &panel_of, sc.panel, 0.0);
+                }
                 sheets.draw(&gpu, view, w, h);
                 if let Some(p) = &mut panels {
                     let flipped = |m| sheets.is_open(m);
@@ -1544,12 +1565,7 @@ impl App {
             }
             (Some((m, p)), Some(obj)) if at(m, p) == Some(obj) => {}
             (Some((m, _)), Some(obj)) => {
-                let n = self.world.rules.rules().items.container_slots;
-                self.held = (0..SLOTS)
-                    .map(Place::Slot)
-                    .chain((0..n).map(Place::Content))
-                    .find(|&p| at(m, p) == Some(obj))
-                    .map(|p| (m, p));
+                self.held = self.world.place_of(m, obj).map(|p| (m, p));
                 if self.held.is_none() {
                     self.held_item = None;
                 }
@@ -2369,6 +2385,17 @@ impl App {
                 });
             }
             Target::Member => {}
+            Target::Store(c, k) => cursor::place_click(w, &mut self.held, m, Place::In(c, k)),
+            Target::Scroll(n) => {
+                if let Some(st) = self.state.as_mut() {
+                    st.sheets.scroll_by(m, n);
+                }
+            }
+            Target::Tab(spells) => {
+                if let Some(st) = self.state.as_mut() {
+                    st.sheets.set_tab(m, spells);
+                }
+            }
         }
     }
 
@@ -2898,7 +2925,17 @@ impl ApplicationHandler for App {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / 60.0,
                 };
-                ll_input::wheel_zoom(&mut self.cam, d);
+                // over a sheet's storage the wheel scrolls it, elsewhere it zooms
+                let over = match (&mut self.state, self.cursor) {
+                    (Some(st), Some(c)) => {
+                        let size = st.win.size();
+                        st.sheets.wheel(c, size, d)
+                    }
+                    _ => false,
+                };
+                if !over {
+                    ll_input::wheel_zoom(&mut self.cam, d);
+                }
             }
             WindowEvent::RedrawRequested => {
                 self.update();
@@ -2974,6 +3011,7 @@ impl ApplicationHandler for App {
                     let panels = &s.panels;
                     let panel_of = |m| panels.as_ref().and_then(|p| p.rect_of(m, size));
                     let gpu = &s.win.gpu;
+                    s.sheets.compact = self.settings.compact_sheets();
                     s.sheets
                         .update(gpu, &self.world, &input, size, &panel_of, sc.panel, dt);
                 }
@@ -3081,6 +3119,43 @@ fn chest_at_start(world: &mut World) -> Result<()> {
         let kind = world.slot_object(ME, k).and_then(|o| o.item_kind());
         if matches!(kind, Some(ItemKind::Torch | ItemKind::Food)) {
             world.slot_to_container(ME, k);
+        }
+    }
+    Ok(())
+}
+
+/// `--chests N`: N chests into the wizard's free pack slots, each filled with assorted items,
+/// the first with a spellbook of three scrolls in place of its dagger (a dev aid for the
+/// sheets' storage and spells).
+fn chests_at_start(world: &mut World, n: usize) -> Result<()> {
+    const FILL: [&str; 6] = ["tcoin", "tkey", "tfood", "tflask", "tdagger", "tscroll"];
+    for k in 0..n {
+        let slot = (1..ll_sim::items::RING)
+            .find(|&s| world.slot(ME, s).is_none())
+            .context("--chests: the pack is full")?;
+        let chest = world
+            .give_new_item(ME, "tchest", slot, serde_json::json!({}))
+            .context("--chests: no chest type")?;
+        for (j, t) in FILL.iter().enumerate().take(6 - k % 3) {
+            let at = (world.party[ME].body.x, world.party[ME].body.y);
+            let params = serde_json::json!({"charges": 50, "spell": (k + j) % 10});
+            let t = if k == 0 && *t == "tdagger" {
+                "tbook"
+            } else {
+                t
+            };
+            let i = world.place(t, at.0, at.1, params);
+            world.level.objects[i].frame = ((k + j) % 3) as u16;
+            world.level.objects[i].carried = true;
+            world.level.objects[chest].contents.push(Some(i));
+            if t == "tbook" {
+                for p in 0..3 {
+                    let params = serde_json::json!({"charges": 50, "spell": p + 4});
+                    let sc = world.place("tscroll", at.0, at.1, params);
+                    world.level.objects[sc].carried = true;
+                    world.level.objects[i].contents.push(Some(sc));
+                }
+            }
         }
     }
     Ok(())
