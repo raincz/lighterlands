@@ -75,7 +75,9 @@ Addresses refer to the Amiga SKR main program; `tlock+$C2` means offset `$C2` in
 |---|---|---|
 | 7 | wall, north | 7 |
 | 8 | wall, west | 7 |
-| 9 / `$A` | floor take / put | 10 |
+| 9 / `$A` | floor take / put, and the examine of food or a flask on the floor | 10 |
+
+**Examine without a script** **[static]**: an examine (command 7, `+0x15` bit 5) whose target isn't food or a flask (module `+0x25` bit 5 clear: a sign, a fountain) starts script 0 (`party_arrive_action` `$104C2`–`$104DA`): no pose. `party_examine_tick` (`$10850`) turns the member to the wall (facing 0 for a north-wall object, else 2: `$10866`–`$1087C`) and, through the two-step toggle `+0x2A` bit 3 (`$10882`), reads the sign or drinks on its second tick. Ours plays it so (`World::order_read`, `order_examine`); until 2026-12-15 it played the wall scripts 7/8 (the user saw a pose that retail doesn't have).
 
 **At event 1:**
 - the take (`$13B96`), put (`$13CA2`) or consume (`$10904`) runs;

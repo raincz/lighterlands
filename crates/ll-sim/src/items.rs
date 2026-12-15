@@ -34,6 +34,10 @@ use crate::world::{Level, Object, World};
 use crate::{CELL, Mount};
 
 /// Inventory slots: 0 the hand, 1–15 the pack (with the hand, a ring), 16 the armour slot.
+/// Ticks from arriving to read a sign or drink at a fountain to the action: the second tick
+/// (`party_examine_tick`'s two-step toggle, `+0x2A` bit 3).
+const EXAMINE_TICKS: u32 = 2;
+
 pub const SLOTS: usize = 17;
 pub const HAND: usize = 0;
 pub const ARMOUR_SLOT: usize = 16;
@@ -620,6 +624,24 @@ impl World {
         if (mb.body.x, mb.body.y) != o.at {
             return; // blocked on the way: the action is cancelled
         }
+        // examining what isn't food or a flask (a sign, a fountain: module `+0x25` bit 5
+        // clear) plays no script (`party_arrive_action` `$104C2`–`$104DA`: script 0): the
+        // member turns to the wall (facing 0 at a north wall, else 2) and acts on the second
+        // tick (`party_examine_tick` `$10866`–`$10888`, the two-step toggle `+0x2A` bit 3)
+        if let Act::Examine(i) | Act::Read(i) = o.act {
+            let consumable =
+                self.level.objects.get(i).is_some_and(|t| {
+                    matches!(t.item_kind(), Some(ItemKind::Food | ItemKind::Flask))
+                });
+            if !consumable {
+                let north = self.level.objects.get(i).is_some_and(|t| t.frame & 4 == 0);
+                let mb = &mut self.party[m];
+                mb.acting = Some((o.act, EXAMINE_TICKS));
+                mb.body.facing = if north { 0 } else { 2 };
+                self.start_member_script(m, 0, false);
+                return;
+            }
+        }
         let p = &self.rules.rules().party;
         let t = if o.wall {
             p.action_ticks_wall
@@ -642,7 +664,8 @@ impl World {
         let script = match (side, o.act) {
             (Some(false), _) => 7,
             (Some(true), _) => 8,
-            (None, Act::Take(_)) => 9,
+            // food or a flask on the floor is examined (eaten, drunk) with the take's pose
+            (None, Act::Take(_) | Act::Examine(_)) => 9,
             (None, Act::Put(..)) => 10,
             _ => 7,
         };

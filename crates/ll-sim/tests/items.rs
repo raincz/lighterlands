@@ -945,19 +945,35 @@ fn reading_walks_to_the_sign_first() {
     assert!(w.order_read(0, s));
     assert_eq!(w.take_read(), None, "not before the walk");
     let mut read = None;
-    for _ in 0..200 {
+    let mut arrived = None;
+    for t in 0..200 {
         w.step();
+        let b = &w.party[0].body;
+        if arrived.is_none() && (b.x, b.y) == at {
+            arrived = Some(t);
+        }
+        if arrived.is_some() {
+            // no item script: retail's examine plays none for a sign (`$104C2`)
+            assert!(b.frame <= 4, "frame {} while reading", b.frame);
+        }
         if let Some(r) = w.take_read() {
-            read = Some(r);
+            read = Some((r, t));
             break;
         }
     }
-    assert_eq!(read, Some(s));
+    let (r, t) = read.expect("read");
+    assert_eq!(r, s);
+    // the arrival is taken the tick after the last step (as for every order), and the
+    // read comes on the second tick after it (`$10882`)
+    assert_eq!(t - arrived.unwrap(), 3);
     assert_eq!(
         (w.party[0].body.x, w.party[0].body.y),
         at,
         "read where it stood"
     );
+    let north = w.level.objects[s].frame & 4 == 0;
+    let facing = w.party[0].body.facing;
+    assert_eq!(facing, if north { 0 } else { 2 }, "turned to the wall");
     let lever = w
         .level
         .objects
@@ -965,4 +981,28 @@ fn reading_walks_to_the_sign_first() {
         .position(|o| o.beh.operable())
         .unwrap();
     assert!(!w.order_read(0, lever), "not a sign");
+}
+
+/// Examining food on the floor (eating it where it lies) plays the take's floor pose,
+/// script 9 (`party_arrive_action` `$104D2`–`$104FE`), not a wall script.
+#[test]
+fn eating_from_the_floor_bends_down() {
+    let Some(mut w) = common::wizard_in(ROOM, 3.5, 3.5) else {
+        return;
+    };
+    let f = w.place(
+        "tfood",
+        common::at(6.5),
+        common::at(3.5),
+        json!({"charges": 10}),
+    );
+    assert!(w.order_examine(0, f));
+    let mut frames = std::collections::BTreeSet::new();
+    for _ in 0..80 {
+        w.step();
+        frames.insert(w.party[0].body.frame);
+    }
+    assert!(w.level.objects[f].gone, "eaten");
+    assert!(frames.iter().any(|f| (5..=7).contains(f)), "{frames:?}");
+    assert!(!frames.iter().any(|f| (8..=11).contains(f)), "{frames:?}");
 }
