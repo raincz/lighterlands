@@ -27,6 +27,7 @@ fn wizard_walks_onto_a_teleporter() {
     let Some(mut w) = common::wizard_in(ROOM, 2.5, 2.5) else {
         return;
     };
+    w.pathfinding = false; // retail's straight walk, onto it
     let tele = w.place(
         "ttele",
         at(5.5),
@@ -89,6 +90,7 @@ fn wizard_falls_through_a_pit() {
     let Some(mut w) = common::wizard_in(ROOM, 2.5, 2.5) else {
         return;
     };
+    w.pathfinding = false; // retail's straight walk, over it
     w.place(
         "tpit",
         at(6.5),
@@ -118,6 +120,7 @@ fn pit_reach() {
     let Some(mut w) = common::wizard_in(ROOM, 2.5, 2.5) else {
         return;
     };
+    w.pathfinding = false; // retail's straight walk, over it
     w.place(
         "tpit",
         at(6.5),

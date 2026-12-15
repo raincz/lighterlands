@@ -5,6 +5,7 @@
 pub mod assets;
 pub mod cut;
 pub mod light;
+pub mod lines;
 mod render;
 pub mod surface;
 pub mod ui;

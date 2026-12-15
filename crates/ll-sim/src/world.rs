@@ -418,6 +418,9 @@ pub struct World {
     pub(crate) sound_mute: u8,
     /// The leader's footsteps sound (retail key F, on at start: party.md, Keys).
     pub footsteps: bool,
+    /// The party's walks find their way (`crate::path`, the PATHFINDING Enhancement, D-C3);
+    /// off, they go straight as retail's.
+    pub pathfinding: bool,
     /// A sign whose message a read reached (`World::order_read`, `take_read`).
     pub(crate) read: Option<usize>,
 }
@@ -457,6 +460,7 @@ impl World {
             sounds: Vec::new(),
             sound_mute: SETTLE_MUTE,
             footsteps: true,
+            pathfinding: true,
             read: None,
         };
         w.sync_day_light();

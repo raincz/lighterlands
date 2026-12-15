@@ -29,14 +29,17 @@ pub enum Group {
     Sound,
     Interface,
     Enhancements,
+    /// Aids for troubleshooting, all off by default.
+    Debug,
 }
 
 impl Group {
-    pub const ALL: [Group; 4] = [
+    pub const ALL: [Group; 5] = [
         Group::Display,
         Group::Sound,
         Group::Interface,
         Group::Enhancements,
+        Group::Debug,
     ];
 
     /// The page's title (and its entry on the options page).
@@ -46,6 +49,7 @@ impl Group {
             Group::Sound => "SOUND",
             Group::Interface => "INTERFACE",
             Group::Enhancements => "ENHANCEMENTS",
+            Group::Debug => "DEBUG",
         }
     }
 
@@ -76,7 +80,9 @@ pub enum Id {
     ContextActions,
     ItemCursor,
     WalkToDrop,
+    Pathfinding,
     GiveReach,
+    RoutePreview,
 }
 
 /// One setting: how it is stored, shown and offered.
@@ -123,7 +129,7 @@ const VOLUMES: &[(&str, &str)] = &[
 ];
 
 /// Every setting, in menu order within its page.
-pub const SETTINGS: [Setting; 13] = [
+pub const SETTINGS: [Setting; 15] = [
     // read by main.rs (`App::apply_window`): at start and when changed
     Setting {
         id: Id::WindowMode,
@@ -284,6 +290,18 @@ pub const SETTINGS: [Setting; 13] = [
         help: "WALK TO WHERE AN ITEM IS PUT DOWN",
         inert: false,
     },
+    // read every frame by main.rs (`App::sound_settings`: `World::pathfinding`); deviations.md
+    // D-C3
+    Setting {
+        id: Id::Pathfinding,
+        key: "pathfinding",
+        label: "PATHFINDING",
+        group: Group::Enhancements,
+        choices: &[("on", "ON"), ("off", "OFF (RETAIL)")],
+        default: 0,
+        help: "WALKS FIND THEIR WAY AROUND OBSTACLES",
+        inert: false,
+    },
     // read every frame by main.rs (`App::apply_settings`: the rules' `items.give_reach`);
     // deviations.md D-C16
     Setting {
@@ -300,6 +318,17 @@ pub const SETTINGS: [Setting; 13] = [
         ],
         default: 2,
         help: "HOW FAR APART MEMBERS CAN PASS ITEMS",
+        inert: false,
+    },
+    // read by main.rs (`App::route_line`); design.md, Pathfinding
+    Setting {
+        id: Id::RoutePreview,
+        key: "route_preview",
+        label: "ROUTE PREVIEW",
+        group: Group::Debug,
+        choices: &[("off", "OFF"), ("on", "ON")],
+        default: 0,
+        help: "SHOW THE WAY A CLICK WOULD WALK",
         inert: false,
     },
 ];
@@ -408,6 +437,16 @@ impl Settings {
     /// WALK TO DROP: putting an item down walks to the point (D-C22).
     pub fn walk_to_drop(&self) -> bool {
         self.get(Id::WalkToDrop) == 0
+    }
+
+    /// PATHFINDING: the party's walks find their way (D-C3).
+    pub fn pathfinding(&self) -> bool {
+        self.get(Id::Pathfinding) == 0
+    }
+
+    /// ROUTE PREVIEW (debug): the way a walk would take, under the pointer.
+    pub fn route_preview(&self) -> bool {
+        self.get(Id::RoutePreview) == 1
     }
 
     /// ITEM PASSING REACH in position units, both ways (D-C16): 1 to 5 cells.

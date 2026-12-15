@@ -20,6 +20,7 @@ pub mod magic;
 pub mod monster;
 pub mod panel;
 pub mod party;
+pub mod path;
 pub mod rules;
 pub mod sheet;
 pub mod sound;

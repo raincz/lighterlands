@@ -571,12 +571,14 @@ fn the_party_follows_the_leader_down_the_stairs() {
 }
 
 /// D-P10: members don't walk through each other. One walking into another standing in its
-/// way stops at its box; one walking behind another on the move waits and follows.
+/// way stops at its box; one walking behind another on the move waits and follows. With
+/// PATHFINDING off (on, the standing one is gone around: `a_standing_member_is_gone_around`).
 #[test]
 fn members_block_each_other() {
     let Some(mut w) = party_in(ROOM, 4.5, 4.5) else {
         return;
     };
+    w.pathfinding = false;
     // member 1 (3.5 east of 0 is 5.5, 3.5) walks west through member 0 at (3.5, 3.5)
     let (x0, y0) = (w.party[0].body.x, w.party[0].body.y);
     w.order_walk(1, x0 - 2 * CELL, y0);

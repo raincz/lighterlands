@@ -106,13 +106,14 @@ fn full_pack_take_swaps() {
 }
 
 /// interaction.md, The approach point (O11): a walk to an object stops at the first obstacle,
-/// and the take is cancelled there; the item stays on the floor. (No pathfinding yet,
-/// D-C3.)
+/// and the take is cancelled there; the item stays on the floor. With PATHFINDING off
+/// (D-C3).
 #[test]
 fn a_blocked_take_is_cancelled() {
     let Some(mut w) = common::kitted_wizard_in(ROOM, 3.5, 3.5) else {
         return;
     };
+    w.pathfinding = false;
     w.place("ttable", at(8.5), at(3.5), json!(null));
     let ration = w.place("tfood", at(11.5), at(3.5), json!({"charges": 50}));
     w.order_take(0, ration);

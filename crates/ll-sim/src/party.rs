@@ -120,6 +120,9 @@ pub struct Member {
     /// The party's follow walked it: when it and the leader come to rest, it takes the
     /// leader's facing, once (`World::follow_face`, D-C20).
     pub face_leader: bool,
+    /// The way its walk to `target` takes (`crate::path`, with PATHFINDING on): kept while
+    /// `target` is its goal.
+    pub route: Option<crate::path::Route>,
 }
 
 /// A fall in progress (movement.md, Landing).
@@ -238,6 +241,7 @@ impl Member {
             light: None,
             waited: 0,
             follow_walk: None,
+            route: None,
             face_leader: false,
         }
     }
@@ -253,6 +257,14 @@ impl Member {
 
     /// Alive in the AI's sense (HP ≠ 0, `$1543E`): not dying, dead or at HP 0. An
     /// invulnerable member counts as alive at any HP.
+    /// Its box where it stands (centre, half-extents), for routes around it.
+    pub fn box_here(&self) -> crate::path::BoxAt {
+        (
+            (self.body.x, self.body.y),
+            collision::half_extents(&self.body),
+        )
+    }
+
     pub fn alive(&self) -> bool {
         matches!(self.life, Life::Alive | Life::Reviving(_))
             && (self.sheet.hp > 0 || self.powers.invulnerable)
@@ -367,13 +379,14 @@ impl World {
         m
     }
 
-    /// Order member `m` to walk to (x, y); it goes in a straight line and stops at the first
-    /// obstacle, as in retail (pathfinding comes later: design.md, Controls). It ends an
-    /// attack (D-C6), after the swing under way.
+    /// Order member `m` to walk to (x, y): with PATHFINDING it finds its way (`crate::path`,
+    /// D-C3), else it goes in a straight line and stops at the first obstacle, as in retail.
+    /// It ends an attack (D-C6), after the swing under way.
     pub fn order_walk(&mut self, m: usize, x: i32, y: i32) {
         self.end_attack_for_walk(m);
         if let Some(mb) = self.party.get_mut(m) {
             mb.target = Some((snap(x), snap(y)));
+            mb.route = None;
             mb.heading = None;
             mb.order = None;
             mb.next = None;
@@ -560,6 +573,15 @@ impl World {
     /// Retail walking (`$1028E`): turn 45° toward the target or take one step, never both.
     fn walk_tick(&mut self, m: usize) {
         let div = self.rules.rules().party.overload_speed_div.max(1);
+        // where the walk heads: the target, or with PATHFINDING the end of the route's
+        // stretch under way (`crate::path`)
+        let aim = if self.party[m].heading.is_none() {
+            let Some(aim) = self.steer(m) else { return };
+            Some(aim)
+        } else {
+            None
+        };
+        let routed = aim.is_some() && self.pathfinding;
         let mb = &mut self.party[m];
         let (x, y) = (mb.body.x, mb.body.y);
         // overloaded, half the step (`$10CEE`)
@@ -573,9 +595,10 @@ impl World {
             let (sx, sy) = STEP[d as usize & 7];
             (d & 7, (x + sx.signum() * step, y + sy.signum() * step))
         } else {
-            let Some((tx, ty)) = mb.target else { return };
+            let Some((tx, ty)) = aim else { return };
             let Some(dir) = direction(tx - x, ty - y) else {
                 mb.target = None; // arrived
+                mb.route = None;
                 return;
             };
             // one step on each axis the facing points along, never past the target (a step
@@ -614,12 +637,18 @@ impl World {
             Some(Blocker::Member(b)) => {
                 // another member in the way (D-P10): one on the move is waited for, a while;
                 // one standing stops the walk as an obstacle would (a held direction stays)
+                // (with PATHFINDING the walk then goes around it instead)
                 let moving = self.party[b].target.is_some() || self.party[b].heading.is_some();
                 let mb = &mut self.party[m];
                 mb.waited = mb.waited.saturating_add(1);
                 if !moving || mb.waited > MEMBER_WAIT {
-                    mb.target = None;
                     mb.waited = 0;
+                    if routed {
+                        let around = [self.party[b].box_here()];
+                        self.reroute(m, &around);
+                    } else {
+                        self.party[m].target = None;
+                    }
                 }
                 if let Some(p) = self.attack_closer(m, (x, y), to, step) {
                     let mb = &mut self.party[m];
@@ -644,12 +673,36 @@ impl World {
             Some(b) => {
                 // a wall or a solid object: the member stops walking (a held direction
                 // stays, and keeps pressing); walking into a creature alerts it
-                // (`party_bump_creature` `$10CB4`, `monster_alert`)
-                self.party[m].target = None;
+                // (`party_bump_creature` `$10CB4`, `monster_alert`). With PATHFINDING a
+                // creature that isn't the one attacked is waited for, then gone around; a
+                // wall or furniture the route didn't foresee plans it again from here.
+                let creature = match b {
+                    Blocker::Object(i) if self.level.objects[i].beh.monster => Some(i),
+                    _ => None,
+                };
+                let attacked = self.party[m].attack.and_then(|a| a.target);
+                let first = self.party[m].waited == 0;
                 if let Blocker::Object(i) = b
                     && self.level.objects[i].beh.sentient
+                    && (first || !routed)
                 {
                     self.monster_alert(i, m);
+                }
+                match creature {
+                    Some(i) if routed && attacked != Some(i) => {
+                        let mb = &mut self.party[m];
+                        mb.waited = mb.waited.saturating_add(1);
+                        if mb.waited > MEMBER_WAIT {
+                            mb.waited = 0;
+                            let o = &self.level.objects[i];
+                            let around = [((o.x, o.y), collision::half_extents(o))];
+                            self.reroute(m, &around);
+                        }
+                    }
+                    None if routed => {
+                        self.reroute(m, &[]);
+                    }
+                    _ => self.party[m].target = None,
                 }
                 // an attack walk gets on toward its creature where it can (D-C15)
                 if let Some(p) = self.attack_closer(m, (x, y), to, step) {

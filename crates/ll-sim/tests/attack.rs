@@ -278,13 +278,14 @@ fn the_clicked_monster_is_hit() {
 
 /// D-C1, D-C2 (retail C3: the member bumps the nearer of two monsters in a line and fights
 /// it): ordered onto the farther one, the member walks up to the nearer one and stops; it
-/// never swings at it, and keeps its order on the farther one (walks are still straight:
-/// pathfinding comes later).
+/// never swings at it, and keeps its order on the farther one. With PATHFINDING off (on:
+/// `a_monster_in_the_way_is_gone_around`).
 #[test]
 fn a_monster_in_the_way_isn_t_hit() {
     let Some(mut w) = common::wizard_in(ROOM, 4.5, 4.5) else {
         return;
     };
+    w.pathfinding = false;
     give(&mut w, 0, "tsword", HAND, json!({"charges": 99, "max": 99}));
     let near = monster(&mut w, "monster5", 6.5, 4.5, json!({"hp": 500}));
     let far = monster(&mut w, "monster5", 7.5, 4.5, json!({"hp": 500}));
@@ -307,6 +308,30 @@ fn a_monster_in_the_way_isn_t_hit() {
     );
     assert_eq!(w.party[0].attack.and_then(|a| a.target), Some(far));
     // the bump alerted the one in the way (`party_bump_creature`)
+    assert_eq!(w.level.objects[near].monster.as_ref().unwrap().state, CHASE);
+}
+
+/// D-C3 with PATHFINDING: ordered onto the farther of two monsters in a line, the member
+/// bumps the nearer one (alerting it), waits a little, then goes around it and fights the
+/// farther one; the nearer one is never struck.
+#[test]
+fn a_monster_in_the_way_is_gone_around() {
+    let Some(mut w) = common::wizard_in(ROOM, 4.5, 4.5) else {
+        return;
+    };
+    give(&mut w, 0, "tsword", HAND, json!({"charges": 99, "max": 99}));
+    let near = monster(&mut w, "monster5", 6.5, 4.5, json!({"hp": 500}));
+    let far = monster(&mut w, "monster5", 7.5, 4.5, json!({"hp": 500}));
+    for k in [near, far] {
+        w.level.objects[k].frozen = true;
+    }
+    assert!(w.order_attack(0, far));
+    for _ in 0..200 {
+        w.step();
+    }
+    assert!(w.party[0].hits >= 3, "{} hits", w.party[0].hits);
+    assert_eq!(hp(&w, near), 500, "the one in the way isn't struck");
+    assert_eq!(hp(&w, far) as u64, 500 - w.party[0].damage_dealt);
     assert_eq!(w.level.objects[near].monster.as_ref().unwrap().state, CHASE);
 }
 

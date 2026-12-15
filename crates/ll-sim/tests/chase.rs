@@ -513,6 +513,7 @@ fn walking_into_a_monster_alerts_it() {
     let Some(mut w) = common::wizard_in(ROOM, 3.5, 4.5) else {
         return;
     };
+    w.pathfinding = false; // retail's walk stops at it
     let i = monster(&mut w, "monster7", 6.5, 4.5, 4, json!({"aggression": 9}));
     let hold = |w: &mut World, state| {
         let a = ai(w, i);

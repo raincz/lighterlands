@@ -31,7 +31,7 @@ pub enum Page {
 }
 
 impl Page {
-    /// For `--menu`: main, quit, options, display, sound, interface, enhancements.
+    /// For `--menu`: main, quit, options, display, sound, interface, enhancements, debug.
     pub fn parse(s: &str) -> Option<Page> {
         Some(match s {
             "main" => Page::Main,
@@ -41,6 +41,7 @@ impl Page {
             "sound" => Page::Group(Group::Sound),
             "interface" => Page::Group(Group::Interface),
             "enhancements" => Page::Group(Group::Enhancements),
+            "debug" => Page::Group(Group::Debug),
             _ => return None,
         })
     }

@@ -13,7 +13,7 @@
 //!   Alt+Enter  fullscreen / window, anywhere (the menu's window mode, saved)
 //!   the game menu (`menu.rs`; the world is paused while it is open): Resume, Save game,
 //!   Load game, Exit to main menu (those three not yet), Options (display, sound,
-//!   interface, enhancements; kept in the settings file, `settings.rs`), Quit
+//!   interface, enhancements, debug; kept in the settings file, `settings.rs`), Quit
 //!   (asks first); hover or up / down select, click or Enter activate, left / right (or a
 //!   click on < / >) step a setting, Esc goes back a page, P resumes
 //!   with no party (Shadoworlds without --wizard):  WASD / arrows move the view
@@ -114,7 +114,7 @@
 //!                     [--wizard [--at X,Y] [--tool N] [--inventory] [--press B]
 //!                     [--magic N] [--cast SPELL:X,Y] [--shoot X,Y] [--companions]
 //!                     [--place M:X,Y]... [--chest]] [--open M]... [--hold M:S]
-//!                     [--walk X,Y] [--kill M]... [--time PHASE] [--torch]
+//!                     [--walk X,Y] [--route X,Y] [--kill M]... [--time PHASE] [--torch]
 //!                     [--size WxH]
 //!                     [--set KEY=VALUE]... [--menu PAGE] [--music ID]
 //!                     [--shot out.png [--ticks N]]
@@ -137,6 +137,7 @@
 //!             (cells) at start, as a click of the cast cursor (e.g. --cast FIREBALL:22.5,54.5);
 //!             --shoot X,Y puts a new bow in the hand (the hand item into the pack) and
 //!             shoots it once at the floor point X,Y (cells), as a Ctrl+click
+//!   --route X,Y: the shot shows the route preview of a walk by the leader to X,Y (cells)
 //!   --walk X,Y: a formation walk to X,Y (cells) at start, as a left-leg click (the leader
 //!             walks there, the party following; in wizard mode the leader alone)
 //!   --kill M: member M dies at start, as from a blow (repeatable; a shot of the skull,
@@ -148,7 +149,7 @@
 //!   --set KEY=VALUE: a setting for this run only, as the settings file writes it
 //!             (e.g. --set player_panel_scale=3, --set plaque_scale=auto)
 //!   --menu PAGE: start with the game menu open at PAGE (main, quit, options, display,
-//!             sound, interface, enhancements)
+//!             sound, interface, enhancements, debug)
 //!   --music ID: play the bake's music ID (looping; `title`) from start: there is no
 //!             title screen yet to play it
 //!   --shot: render one frame headless after N ticks and exit; it neither reads nor writes
@@ -220,6 +221,9 @@ struct Args {
     /// A formation walk ordered at start: the leader walks here (cells), the party
     /// following.
     walk: Option<(f32, f32)>,
+    /// A shot shows the route preview the leader would walk to here (cells), whatever the
+    /// ROUTE PREVIEW setting.
+    route: Option<(f32, f32)>,
     /// Members killed at start (they die as from a blow).
     kill: Vec<usize>,
     /// The window's size (else the settings').
@@ -310,6 +314,11 @@ fn parse_args() -> Result<Args> {
                 let s = v()?;
                 let (x, y) = s.split_once(',').context("--walk X,Y")?;
                 a.walk = Some((x.parse()?, y.parse()?));
+            }
+            "--route" => {
+                let s = v()?;
+                let (x, y) = s.split_once(',').context("--route X,Y")?;
+                a.route = Some((x.parse()?, y.parse()?));
             }
             "--kill" => a.kill.push(v()?.parse()?),
             "--tool" => {
@@ -514,6 +523,7 @@ fn main() -> Result<()> {
         cam.cut_from = cut_cell(&world);
         let reach = session.give_reach();
         world.rules.rules_mut().items.give_reach = [reach, reach];
+        world.pathfinding = session.pathfinding();
         let size = args.size.unwrap_or(session.window_size());
         let (w, h) = size;
         let fmt = ll_render::COLOR_FORMAT;
@@ -523,6 +533,23 @@ fn main() -> Result<()> {
         }
         let px = ll_render::capture(&gpu, size, |view| {
             r.render(&gpu, &world, &cam, view, w, h, 0.0)?;
+            if let Some((x, y)) = args.route {
+                let goal = (at_cells(x), at_cells(y));
+                let pts = world.preview_route(world.leader, goal.0, goal.1);
+                let line = route_screen(&cam, size, pts.as_deref().unwrap_or(&[]));
+                let l = ll_render::lines::Lines::new(&gpu, fmt);
+                l.draw(
+                    &gpu,
+                    view,
+                    w,
+                    h,
+                    &line,
+                    ROUTE_WIDTH,
+                    ROUTE_COLOUR,
+                    ROUTE_ALPHA,
+                    Some(ROUTE_DASH),
+                );
+            }
             let mut panels = None;
             if !world.party.is_empty() {
                 let seats = Seat::for_party(&world, 4);
@@ -644,6 +671,8 @@ fn main() -> Result<()> {
         settings_path: path,
         audio,
         volumes: None,
+        route_preview: None,
+        still: None,
     };
     app.follow_held();
     event_loop.run_app(&mut app)?;
@@ -768,7 +797,17 @@ struct App {
     audio: Option<ll_audio::Audio>,
     /// The volume settings last given to `audio`.
     volumes: Option<(usize, usize)>,
+    /// The route preview last planned: for whom, from where, to where, on which tick and
+    /// with PATHFINDING on or off; the walk's points (None: no way).
+    route_preview: Option<RoutePreview>,
+    /// Where the pointer came to rest and when (window pixels): the route preview waits for
+    /// it to stay there `ROUTE_DWELL` seconds.
+    still: Option<((f32, f32), Instant)>,
 }
+
+/// What a route preview was planned for (`App::route_preview`).
+type RouteKey = (usize, (i32, i32), (i32, i32), u64, bool);
+type RoutePreview = (RouteKey, Option<Vec<(i32, i32)>>);
 
 struct WindowState {
     win: WindowSurface,
@@ -781,6 +820,8 @@ struct WindowState {
     sheets: Sheets,
     /// The game menu's overlay.
     menu: MenuLayer,
+    /// The route preview's line.
+    lines: ll_render::lines::Lines,
 }
 
 /// The window's pointer.
@@ -856,6 +897,71 @@ const TOOLS: [(Tool, &str); 4] = [
 /// Hit points the DAMAGE tool takes per click: a few clicks kill most monsters.
 const TOOL_DAMAGE: u32 = 25;
 
+/// The route preview: a thin dashed line, this wide (window pixels, below 1 drawn fainter),
+/// in dashes and gaps this long (window pixels), this colour and opacity, shown once the
+/// pointer has rested on a walk target `ROUTE_DWELL` seconds (moving more than `ROUTE_STILL`
+/// window pixels starts the wait again), fading in over `ROUTE_FADE` seconds.
+const ROUTE_WIDTH: f32 = 1.3;
+const ROUTE_DASH: (f32, f32) = (5.0, 4.0);
+const ROUTE_COLOUR: [u8; 3] = [0x9A, 0x12, 0x12];
+const ROUTE_ALPHA: f32 = 0.6;
+const ROUTE_DWELL: f32 = 0.2;
+const ROUTE_STILL: f32 = 3.0;
+const ROUTE_FADE: f32 = 0.1;
+
+/// The walker's figure the route line keeps off: half its width and its height above the
+/// feet, in retail pixels.
+const ROUTE_FIGURE: (f32, f32) = (14.0, 48.0);
+
+/// A route's line in window pixels: the corners of the walk along `pts`
+/// (`ll_sim::path::walk_line`: straight on, then diagonal), on the floor, from where it
+/// leaves the walker's figure on (the line is drawn over everything: not over the figure,
+/// `ROUTE_FIGURE`).
+fn route_screen(cam: &Camera, (w, h): (u32, u32), pts: &[(i32, i32)]) -> Vec<(f32, f32)> {
+    let Some(&from) = pts.first() else {
+        return Vec::new();
+    };
+    let vp = cam.view_proj(w, h);
+    let screen = |p: (i32, i32)| {
+        let q = vp.project_point3(ll_render::glam::Vec3::new(
+            p.0 as f32 / CELL as f32,
+            0.0,
+            p.1 as f32 / CELL as f32,
+        ));
+        ((q.x + 1.0) * 0.5 * w as f32, (1.0 - q.y) * 0.5 * h as f32)
+    };
+    let feet = screen(from);
+    let (fw, fh) = (ROUTE_FIGURE.0 * cam.zoom, ROUTE_FIGURE.1 * cam.zoom);
+    let on_figure =
+        |q: (f32, f32)| (q.0 - feet.0).abs() < fw && q.1 > feet.1 - fh && q.1 < feet.1 + fw / 2.0;
+    let steps: Vec<(i32, i32)> = pts
+        .windows(2)
+        .flat_map(|pair| ll_sim::path::walk_line(pair[0], pair[1]))
+        .skip_while(|&p| on_figure(screen(p)))
+        .collect();
+    let Some(&first) = steps.first() else {
+        return Vec::new();
+    };
+    let mut corners = vec![first];
+    let mut last_dir = None;
+    let mut prev = first;
+    for &p in &steps[1..] {
+        let dir = ((p.0 - prev.0).signum(), (p.1 - prev.1).signum());
+        if last_dir.is_some_and(|d| d != dir) {
+            corners.push(prev);
+        }
+        last_dir = Some(dir);
+        prev = p;
+    }
+    corners.push(prev);
+    corners.into_iter().map(screen).collect()
+}
+
+/// Cells to position units.
+fn at_cells(c: f32) -> i32 {
+    (c * CELL as f32) as i32
+}
+
 /// The member the player controls (the wizard; the party comes later).
 const ME: usize = 0;
 
@@ -886,6 +992,7 @@ impl App {
                 c.release();
             }
         }
+        let lines = ll_render::lines::Lines::new(&win.gpu, win.format());
         self.state = Some(WindowState {
             win,
             renderer,
@@ -893,6 +1000,7 @@ impl App {
             panels,
             sheets,
             menu,
+            lines,
         });
         if self.settings.fullscreen() {
             self.apply_window();
@@ -1131,12 +1239,13 @@ impl App {
         }
     }
 
-    /// The sound settings into the world and the mixer, and the rules a setting overrides
-    /// (ITEM PASSING REACH).
+    /// The sound settings into the world and the mixer, the rules a setting overrides (ITEM
+    /// PASSING REACH) and PATHFINDING.
     fn sound_settings(&mut self) {
         let r = self.settings.give_reach();
         self.world.rules.rules_mut().items.give_reach = [r, r];
         self.world.footsteps = self.settings.footsteps();
+        self.world.pathfinding = self.settings.pathfinding();
         let v = (
             self.settings.get(Id::MusicVolume),
             self.settings.get(Id::EffectsVolume),
@@ -1658,6 +1767,75 @@ impl App {
                 .map(|f| WorldClick::PutOrThrow(f.point)),
             _ => None,
         }
+    }
+
+    /// The route preview (design.md, Pathfinding; the debug setting ROUTE PREVIEW): once the
+    /// pointer has rested on a target a click would walk to (`ROUTE_DWELL`, `click_walk`), the line along the way the walker would take, in window
+    /// pixels, and its opacity (fading in); none when there is no way. Planned only then,
+    /// and again when the walker, its position, the target or the tick changes.
+    /// Who would walk where for the click under the pointer: a walk, the formation's lead,
+    /// and every order that walks up to its object or point first (take, pull, use, read,
+    /// drink, attack, put); None when the click walks nowhere.
+    fn click_walk(&self) -> Option<(usize, (i32, i32))> {
+        use ll_sim::items::Act;
+        let me = self.actor();
+        let act = match self.planned_click()? {
+            WorldClick::Walk(p) => return Some((me, p)),
+            WorldClick::Formation(p) => return Some((self.world.leader, p)),
+            WorldClick::ShootOrWalk(p) => {
+                return (!self.world.can_shoot(me)).then_some((me, p));
+            }
+            WorldClick::Put(p) => Act::Put(p.0, p.1),
+            WorldClick::Intent(i) => match i {
+                Intent::Read(i) => Act::Read(i),
+                Intent::Attack(i) => Act::Attack(i),
+                Intent::Take(i) => Act::Take(i),
+                Intent::Operate(i) => Act::Operate(i),
+                Intent::Use(i) => Act::Use(i),
+                Intent::Drink(i) => Act::Examine(i),
+            },
+            WorldClick::Cast(_) | WorldClick::PutOrThrow(_) => return None,
+        };
+        Some((me, self.world.walk_goal(me, act)?))
+    }
+
+    fn route_line(&mut self, (w, h): (u32, u32)) -> (Vec<(f32, f32)>, f32) {
+        let none = (Vec::new(), 0.0);
+        let Some(c) = self.cursor else {
+            self.still = None;
+            return none;
+        };
+        match self.still {
+            Some((p, _)) if (p.0 - c.0).hypot(p.1 - c.1) <= ROUTE_STILL => {}
+            _ => self.still = Some((c, Instant::now())),
+        }
+        let rest = self.still.map_or(0.0, |(_, t)| t.elapsed().as_secs_f32()) - ROUTE_DWELL;
+        if rest < 0.0 || !self.settings.route_preview() || self.menu.is_open() || self.paused() {
+            return none;
+        }
+        let Some((walker, goal)) = self.click_walk() else {
+            return none;
+        };
+        let Some(mb) = self.world.party.get(walker) else {
+            return none;
+        };
+        let goal = (ll_sim::party::snap(goal.0), ll_sim::party::snap(goal.1));
+        let key = (
+            walker,
+            (mb.body.x, mb.body.y),
+            goal,
+            self.world.tick,
+            self.world.pathfinding,
+        );
+        if self.route_preview.as_ref().is_none_or(|(k, _)| *k != key) {
+            let pts = self.world.preview_route(walker, goal.0, goal.1);
+            self.route_preview = Some((key, pts));
+        }
+        let Some((_, Some(pts))) = &self.route_preview else {
+            return none;
+        };
+        let fade = (rest / ROUTE_FADE).min(1.0);
+        (route_screen(&self.cam, (w, h), pts), ROUTE_ALPHA * fade)
     }
 
     /// The part the leader's figure pulses (ACTION CONTEXT AWARENESS, with no part
@@ -2330,6 +2508,8 @@ impl ApplicationHandler for App {
                     }),
                     glow: self.panel_input.iter().map(|c| c.glow).collect(),
                 };
+                let size = self.state.as_ref().map_or((1, 1), |s| s.win.size());
+                let (route, route_alpha) = self.route_line(size);
                 let Some(s) = &mut self.state else { return };
                 s.hud.set_scale(sc.plaque);
                 let pal = self.world.data.levels[self.world.level.index].palette;
@@ -2381,6 +2561,17 @@ impl ApplicationHandler for App {
                 {
                     eprintln!("render: {e:#}");
                 }
+                s.lines.draw(
+                    &s.win.gpu,
+                    &view,
+                    w,
+                    h,
+                    &route,
+                    ROUTE_WIDTH,
+                    ROUTE_COLOUR,
+                    route_alpha,
+                    Some(ROUTE_DASH),
+                );
                 s.sheets.draw(&s.win.gpu, &view, w, h);
                 if let Some(p) = &mut s.panels {
                     let sheets = &s.sheets;

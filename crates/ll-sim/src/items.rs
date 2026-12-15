@@ -483,6 +483,24 @@ impl World {
         true
     }
 
+    /// Where member `m` would walk to carry out `act` given now: its approach point; None
+    /// for what is done from where it stands (a throw, a shot, a cast, an attack with a bow
+    /// or on a creature already in reach) or can't be given. For the front end's route
+    /// preview; it doesn't check whether the order would be accepted.
+    pub fn walk_goal(&self, m: usize, act: Act) -> Option<(i32, i32)> {
+        match act {
+            Act::Throw(..) | Act::Shoot(..) | Act::Cast(_) => None,
+            Act::Attack(i) => {
+                if self.wield(m) == crate::attack::Wield::Bow || self.in_melee_reach(m, i) {
+                    return None;
+                }
+                let o = self.level.objects.get(i).filter(|o| o.attackable())?;
+                Some((snap(o.x), snap(o.y)))
+            }
+            _ => self.make_order(act).map(|o| o.at),
+        }
+    }
+
     /// The approach point of an act.
     fn make_order(&self, act: Act) -> Option<Order> {
         let (at, wall) = match act {
@@ -546,6 +564,7 @@ impl World {
         mb.attack = None;
         mb.order = Some(o);
         mb.target = Some(o.at);
+        mb.route = None;
         mb.heading = None;
     }
 

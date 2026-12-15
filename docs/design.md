@@ -210,12 +210,12 @@ Both games paint lighting into the art. A real 3D world can do these itself, and
 - **Placed in the view** (user, 2026-12-13): panning by screen position and a gentle falloff from the view's centre, never silent on the visible map. Cosmetic polish, so no Enhancements toggle (D-A5).
 - **Volumes and footsteps** on the menu's Sound page; retail's F key for footsteps became a setting (D-A6).
 
-## Pathfinding (decided 2026-12-15, to build next)
+## Pathfinding (decided 2026-12-15, built the same day: D-C3)
 - **Shape:** A* on the cell grid, 8-way, no cutting past a wall corner; the path straightened into the fewest straight stretches, each walked by the existing retail walk (its movement, collision and animation unchanged). Every order that walks uses it: walk, the take/use/read approaches, the attack approach, the formation's followers. An Enhancement, PATHFINDING (on by default; off: retail's straight walks).
 - **Where it may go:** anywhere on the map: in the default view everything is visible, if faint, and the zoom range never shows the whole map, so a route only reaches as far as the player can see anyway. A later fog of war may restrict routes to the seen area; how fog extends needs care (later).
 - **What it avoids:** walls and closed doors; visible pits and teleporters (unless they are the destination). Not plates: they carry conditions beyond weight and are visible, so stepping on them is the player's business. Nothing hidden is avoided, ever (that would give traps away; the one hidden plate, on level 1, is a developers' plate that ignores walkers). Monsters and members are not planned around: a blocked step waits briefly, then replans.
 - **Changes on the way:** each tick the next stretch is checked against what is visible: a pit opening ahead or a door closing on the route replans, or stops when there is no way; a pit opening under the member, or on the step it is taking, drops it (retail's traps keep working).
-- **Showing the route:** only a preview, a faint dotted line while the pointer hovers a walk target; nothing while walking. If the preview proves disruptive it becomes a debug option or goes.
+- **Showing the route:** only a preview, and only as a debug aid (user, 2026-12-15: not needed in play; setting ROUTE PREVIEW on the DEBUG page, off by default): a thin faint dashed deep-red line once the pointer has rested briefly (0.2 s) on anything a click would walk to, a walk or an order's approach (nothing is planned before); nothing while walking.
 
 ## Hover hints (decided 2026-12-15, to build after pathfinding)
 - **One mechanic, two kinds,** in retail's small font on a plaque: a **tooltip** (after the pointer rests about half a second; gone as soon as it moves a few pixels; never takes a click, so it hides no neighbour's hint) and a **popup** (opens the same way, takes clicks, stays while the pointer is in it). Suppressed while dragging, with the menu open or a message up.

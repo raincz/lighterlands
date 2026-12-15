@@ -106,7 +106,7 @@ impl Attack {
 
 /// What the hand holds, to the attack (command 6, `cmd_attack` `$136FA`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Wield {
+pub(crate) enum Wield {
     Fists,
     Melee,
     Bow,
@@ -531,7 +531,7 @@ impl World {
     // The bow (`party_bow_tick` `$105AA`)
 
     /// What member `m`'s hand holds, to command 6.
-    fn wield(&self, m: usize) -> Wield {
+    pub(crate) fn wield(&self, m: usize) -> Wield {
         match self.slot_object(m, HAND) {
             None => Wield::Fists,
             Some(o) => match o.beh.item {

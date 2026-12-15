@@ -428,8 +428,9 @@ impl World {
     /// Where a member at `from` walks first on its way to `spot`: `spot` when a straight
     /// walk gets there (`walk_reaches`), else the bend of an L-shaped way (one axis, then the
     /// other) whose legs both do, else `spot` (it walks until something stops it).
+    /// With PATHFINDING on the walk finds its own way: `spot`.
     fn follow_waypoint(&self, from: (i32, i32), spot: (i32, i32), half: (i32, i32)) -> (i32, i32) {
-        if self.walk_reaches(from, spot, half) {
+        if self.pathfinding || self.walk_reaches(from, spot, half) {
             return spot;
         }
         [(spot.0, from.1), (from.0, spot.1)]
