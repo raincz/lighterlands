@@ -76,6 +76,7 @@ pub enum Id {
     ContextActions,
     ItemCursor,
     WalkToDrop,
+    GiveReach,
 }
 
 /// One setting: how it is stored, shown and offered.
@@ -122,7 +123,7 @@ const VOLUMES: &[(&str, &str)] = &[
 ];
 
 /// Every setting, in menu order within its page.
-pub const SETTINGS: [Setting; 12] = [
+pub const SETTINGS: [Setting; 13] = [
     // read by main.rs (`App::apply_window`): at start and when changed
     Setting {
         id: Id::WindowMode,
@@ -283,6 +284,24 @@ pub const SETTINGS: [Setting; 12] = [
         help: "WALK TO WHERE AN ITEM IS PUT DOWN",
         inert: false,
     },
+    // read every frame by main.rs (`App::apply_settings`: the rules' `items.give_reach`);
+    // deviations.md D-C16
+    Setting {
+        id: Id::GiveReach,
+        key: "give_reach",
+        label: "ITEM PASSING REACH",
+        group: Group::Enhancements,
+        choices: &[
+            ("1", "1 CELL (RETAIL)"),
+            ("2", "2 CELLS"),
+            ("3", "3 CELLS"),
+            ("4", "4 CELLS"),
+            ("5", "5 CELLS"),
+        ],
+        default: 2,
+        help: "HOW FAR APART MEMBERS CAN PASS ITEMS",
+        inert: false,
+    },
 ];
 
 impl Id {
@@ -389,6 +408,11 @@ impl Settings {
     /// WALK TO DROP: putting an item down walks to the point (D-C22).
     pub fn walk_to_drop(&self) -> bool {
         self.get(Id::WalkToDrop) == 0
+    }
+
+    /// ITEM PASSING REACH in position units, both ways (D-C16): 1 to 5 cells.
+    pub fn give_reach(&self) -> i32 {
+        (self.get(Id::GiveReach) as i32 + 1) * ll_sim::CELL
     }
 
     pub fn smooth_motion(&self) -> bool {
@@ -593,6 +617,19 @@ impl Scales {
 
 #[cfg(test)]
 mod tests {
+
+    /// ITEM PASSING REACH (D-C16): 1 to 5 cells, 3 by default, set from the file's value.
+    #[test]
+    fn give_reach_in_cells() {
+        let mut s = Settings::default();
+        assert_eq!(s.give_reach(), 3 * ll_sim::CELL);
+        s.set_by_key("give_reach", "1").unwrap();
+        assert_eq!(s.give_reach(), ll_sim::CELL, "retail");
+        s.set_by_key("give_reach", "5").unwrap();
+        assert_eq!(s.give_reach(), 5 * ll_sim::CELL);
+        assert!(s.set_by_key("give_reach", "6").is_err());
+    }
+
     use super::*;
 
     /// Shadowlands' panels' bounding box in the corners (x 0–304, y 16–200).

@@ -512,6 +512,8 @@ fn main() -> Result<()> {
         }
         cam.residual = session.residual_light();
         cam.cut_from = cut_cell(&world);
+        let reach = session.give_reach();
+        world.rules.rules_mut().items.give_reach = [reach, reach];
         let size = args.size.unwrap_or(session.window_size());
         let (w, h) = size;
         let fmt = ll_render::COLOR_FORMAT;
@@ -1129,8 +1131,11 @@ impl App {
         }
     }
 
-    /// The sound settings into the world and the mixer.
+    /// The sound settings into the world and the mixer, and the rules a setting overrides
+    /// (ITEM PASSING REACH).
     fn sound_settings(&mut self) {
+        let r = self.settings.give_reach();
+        self.world.rules.rules_mut().items.give_reach = [r, r];
         self.world.footsteps = self.settings.footsteps();
         let v = (
             self.settings.get(Id::MusicVolume),
