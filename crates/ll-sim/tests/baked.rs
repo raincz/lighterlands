@@ -447,3 +447,14 @@ fn levers_bricks_swinging_doors_animate() {
     w.step();
     assert_eq!(w.level.objects[plate].frame & 1, 1, "pressed plate image");
 }
+
+/// The party's sprite records its fixed poses' direction sets (the swing and the bow:
+/// combat.md, Party animation scripts), which the renderer turns with the view.
+#[test]
+fn the_party_poses_turn_with_the_view() {
+    let Some(d) = common::shadowlands() else {
+        return;
+    };
+    let st = d.sprites["tplayer"].as_ref().unwrap();
+    assert_eq!(st.turn_sets, vec![[12, 4], [67, 1], [73, 3], [86, 4]]);
+}

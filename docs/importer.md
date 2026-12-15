@@ -60,7 +60,7 @@ Content ids of the dumps in `reference/`:
 | `sw-amiga-prog-c560ce7c` | Shadoworlds Amiga program (M5 original) |
 | `sw-amiga-data-39bf8b2b` | Shadoworlds Amiga data disk |
 
-## Bake output (`assets/baked/<game>/`, format 41)
+## Bake output (`assets/baked/<game>/`, format 42)
 
 | Path | Content |
 |---|---|
@@ -71,7 +71,7 @@ Content ids of the dumps in `reference/`:
 | `tiles/beyond.pP.png` | Shadowlands' beyond tile (levels.md) in each level palette, source colours, seamless: its `ground` |
 | `tiles/ground/NN.pP.png` | a level's beyond floor tile (Shadoworlds) at full light, seamless: its `ground` |
 | `sprites/<type>/F_NN.pP.png` | object sprite frames per type, facing F, frame NN, RGBA, per level palette. Every frame of set F is read at module pixel data + bank(F) + the frame's offset, past the banks too (objects.md, Type modules) |
-| `sprites/<type>/F_NN.mM.pP.png` | the party's sprite (the profile's `member_looks`: Shadowlands' `tplayer`) once more per member look M, colour 15 remapped to the member's colour (11 + M) before the palette, as retail's per-member blitters do (objects.md, The party's sprite); sprites.json gives the type `member_looks` (4). Bake format 39 |
+| `sprites/<type>/F_NN.mM.pP.png` | the party's sprite (the profile's `member_looks`: Shadowlands' `tplayer`) once more per member look M, colour 15 remapped to the member's colour (11 + M) before the palette, as retail's per-member blitters do (objects.md, The party's sprite); sprites.json gives the type `member_looks` (4). Bake format 39 The same type's `turn_sets` in sprites.json (format 42): its fixed poses that come one set per quarter, north, east, south, west (Shadowlands: the swing from frame 12, 4 a quarter; the cast's end from 67, 1; the bow from 73, 3; the punch from 86, 4), which the renderer turns with the view. |
 | `sprites/<type>/icon_NN.png` | inventory icons of carryable types (module `+0x04`; objects.md, Inventory icons): 16×16 RGBA, colour 0 transparent, in the inventory screen's palette (`PALETTES.DAT` entry 4, the profile's `inventory_palette`), NN counting from the module's first icon. Read from the Amiga or DOS modules alike |
 | `sprites/<type>/F_NN.flat.pP.png` | wall-type frames straightened (column shift undoing the 2:1 slant) |
 | `sprites/tstairs/F_NN.{ramp,entry,side}.pP.png` | tall stairs split into a 3D wedge: the ramp (original projection, masked), the doorway and the side triangle (straightened) |

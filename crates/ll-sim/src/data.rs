@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 /// The bake format this build reads (`ll_formats::BAKE_FORMAT`; a test keeps them equal).
-pub const BAKE_FORMAT: u32 = 41;
+pub const BAKE_FORMAT: u32 = 42;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct LevelFile {
@@ -205,6 +205,22 @@ pub struct FlatInfo {
 }
 
 impl SpriteType {
+    /// Frame `frame` as a view turned by `quarters` quarter turns from the original's sees it
+    /// (positive as the creature facings turn, `Camera::facing_index`): a frame of a turn set
+    /// moves to the set `quarters` further round (north → east → south → west); any other
+    /// frame stays.
+    pub fn turned_frame(&self, frame: usize, quarters: i32) -> usize {
+        for &[first, len] in &self.turn_sets {
+            let (first, len) = (first as usize, len.max(1) as usize);
+            if frame >= first && frame < first + 4 * len {
+                let (set, k) = ((frame - first) / len, (frame - first) % len);
+                let set = (set as i32 + quarters).rem_euclid(4) as usize;
+                return first + set * len + k;
+            }
+        }
+        frame
+    }
+
     /// Image set for a record direction. Falls back to the 4-set rule (`dir >> 1`) when the
     /// bake has no explicit map.
     pub fn facing(&self, dir: usize) -> usize {
@@ -233,6 +249,10 @@ pub struct SpriteType {
     /// `F_NN.mM.pP.png`; objects.md, The party's sprite); 0 for any other type.
     #[serde(default)]
     pub member_looks: usize,
+    /// Fixed poses that come in a set per quarter (north, east, south, west): first frame,
+    /// frames per set. The renderer turns the set with the view (`SpriteType::turned_frame`).
+    #[serde(default)]
+    pub turn_sets: Vec<[u16; 2]>,
 }
 
 /// Everything the simulation needs from one baked source.
@@ -310,5 +330,32 @@ mod tests {
     #[test]
     fn bake_format_matches_the_importer() {
         assert_eq!(super::BAKE_FORMAT, ll_formats::BAKE_FORMAT);
+    }
+
+    /// A turn set's frames move round the quarters with the view (north → east → south →
+    /// west), keeping their place in the set; other frames stay.
+    #[test]
+    fn turn_sets_turn() {
+        let st = super::SpriteType {
+            facings: Vec::new(),
+            facing_map: None,
+            class: 0,
+            extent: None,
+            scripts: None,
+            member_looks: 0,
+            turn_sets: vec![[12, 4], [73, 3]],
+        };
+        // the west swing (24–27) seen from a view turned 2 quarters is the east pose
+        assert_eq!(st.turned_frame(25, 2), 17);
+        assert_eq!(st.turned_frame(25, -2), 17);
+        assert_eq!(st.turned_frame(13, 1), 17, "north → east");
+        assert_eq!(st.turned_frame(13, -1), 25, "north → west");
+        assert_eq!(st.turned_frame(27, 0), 27);
+        // the bow, 3 a quarter
+        assert_eq!(st.turned_frame(74, 1), 77);
+        assert_eq!(st.turned_frame(84, 1), 75, "west → north");
+        // not a set
+        assert_eq!(st.turned_frame(5, 1), 5);
+        assert_eq!(st.turned_frame(86, 3), 86);
     }
 }

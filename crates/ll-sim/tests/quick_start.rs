@@ -194,9 +194,9 @@ fn stopped_followers_take_the_leader_s_facing() {
     );
 }
 
-/// D-C20, D-F6: while the leader punches a creature to its west, the standing followers
-/// don't turn with the punch's facing ops; the leader stands facing the creature between
-/// punches, and its punch starts from the script's start (the pose frames 86–88).
+/// D-C20: while the leader punches a creature to its west, the standing followers don't
+/// turn with the punch's facing ops; the leader punches with the west entry's pose and
+/// stands facing the creature between punches (its entry's last facing op).
 #[test]
 fn the_followers_stay_put_while_the_leader_fights() {
     let Some(mut w) = party_in(ROOM, 6.5, 3.5) else {
@@ -221,7 +221,8 @@ fn the_followers_stay_put_while_the_leader_fights() {
         let after: Vec<u8> = w.party[1..].iter().map(|m| m.body.facing).collect();
         assert_eq!(after, before, "the followers turned");
         let l = &w.party[0].body;
-        if (86..=88).contains(&l.frame) {
+        // the punch's west entry (combat.md, Party animation scripts: 98–100)
+        if (98..=100).contains(&l.frame) {
             poses += 1;
         } else if l.frame == 0 {
             stands += 1;

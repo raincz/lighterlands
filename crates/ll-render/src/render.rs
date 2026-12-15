@@ -147,6 +147,12 @@ impl Camera {
         let (dx, dy) = ((px.round() - px) * self.snap, (py.round() - py) * self.snap);
         Mat4::from_translation(Vec3::new(dx * 2.0 / w as f32, -dy * 2.0 / h as f32, 0.0)) * vp
     }
+    /// The view's turn from the original's, in whole quarter turns (rounded): how far a
+    /// creature's facing, and a party pose's direction set, turn on screen.
+    pub fn quarters(&self) -> i32 {
+        ((self.yaw - DEFAULT_YAW) / std::f32::consts::FRAC_PI_2).round() as i32
+    }
+
     /// Which of a monster's 4 imposter facings to draw: relative angle of heading and camera.
     /// Which image set to draw. Monsters are imposters: their heading is taken relative to
     /// the camera (rotating the camera by +90° turns them by one more quarter, i.e. +2
@@ -158,9 +164,7 @@ impl Camera {
         relative: bool,
     ) -> usize {
         let dir = if relative {
-            let cam_quarter =
-                ((self.yaw - DEFAULT_YAW) / std::f32::consts::FRAC_PI_2).round() as i32;
-            (facing8 as i32 + 2 * cam_quarter).rem_euclid(8) as usize
+            (facing8 as i32 + 2 * self.quarters()).rem_euclid(8) as usize
         } else {
             facing8 as usize & 7
         };
@@ -1760,7 +1764,13 @@ fn build_sprites(
         let Some(frames) = st.facings.get(f) else {
             continue;
         };
-        let mut frame = o.frame as usize;
+        // a fixed pose of a turn set (the party's swing and bow) is the set for its quarter as
+        // the turned view sees it: the original drew each quarter's pose for its own view
+        let mut frame = if fixed && o.beh.creature {
+            st.turned_frame(o.frame as usize, cam.quarters())
+        } else {
+            o.frame as usize
+        };
         if o.door_edge
             .is_some_and(|(cx, cy, west)| cut.edge(cx, cy, west))
         {

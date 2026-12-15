@@ -125,6 +125,10 @@ pub struct Pieces {
 pub struct MemberLooks {
     pub type_name: &'static str,
     pub tints: Vec<[u8; 16]>,
+    /// Poses past the direction banks that come in one set per quarter, north, east,
+    /// south, west in turn: (first frame, frames per set). Each is drawn as the fixed view
+    /// sees it, so the renderer picks the set for the quarter as the turned view sees it.
+    pub turn_sets: &'static [(u16, u16)],
 }
 
 /// The inventory screen's art as palette indices of the inventory palette, and the game's

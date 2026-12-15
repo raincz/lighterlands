@@ -1062,3 +1062,43 @@ fn every_party_script_frame_is_drawable() {
         }
     }
 }
+
+/// The punch has an entry per quarter, as the swing (combat.md, Party animation scripts):
+/// north 86–88, east 90–92, south 94–96, west 98–100; between punches the member stands
+/// facing the creature. (D-F6, struck: the punch was taken for single-entry.)
+#[test]
+fn punches_have_a_pose_per_quarter() {
+    for ((dx, dy), frames, facing) in [
+        ((0.0, -0.5), 86..=88, 0),
+        ((0.5, 0.0), 90..=92, 2),
+        ((0.0, 0.5), 94..=96, 4),
+        ((-0.5, 0.0), 98..=100, 6),
+    ] {
+        let Some(mut w) = common::wizard_in(ROOM, 13.5, 4.5) else {
+            return;
+        };
+        let i = monster(&mut w, "monster5", 13.5 + dx, 4.5 + dy, json!({}));
+        w.level.objects[i].frozen = true;
+        assert!(w.order_attack(0, i));
+        let (mut poses, mut stands) = (0, 0);
+        for _ in 0..40 {
+            w.step();
+            let b = &w.party[0].body;
+            assert!(
+                b.frame == 0 || frames.contains(&b.frame),
+                "{frames:?}: frame {}",
+                b.frame
+            );
+            if frames.contains(&b.frame) {
+                poses += 1;
+            } else if w.party[0].attack.is_some_and(|a| a.swing.is_some()) {
+                stands += 1;
+                assert_eq!(b.facing, facing, "{frames:?}: standing toward it");
+            }
+        }
+        assert!(
+            poses > 20 && stands > 0,
+            "{frames:?}: {poses} poses, {stands} stands"
+        );
+    }
+}

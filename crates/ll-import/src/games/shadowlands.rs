@@ -170,6 +170,10 @@ pub fn load(s: &Sources) -> Result<Pieces> {
         member_looks: Some(super::MemberLooks {
             type_name: "tplayer",
             tints: member_tints(),
+            // the swing (frames 12-27, 4 a quarter), the cast's end (67-70, 1), the bow
+            // (73-84, 3) and the punch (86-101, 4: 3 used of each): combat.md, Party
+            // animation scripts
+            turn_sets: &[(12, 4), (67, 1), (73, 3), (86, 4)],
         }),
         // `message_box_draw` `$1CD0` and its frame lines `$1DBA`-`$1E20`; `msg_dark` `$1C1E`
         message: Some(super::MessageColours {

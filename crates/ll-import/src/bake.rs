@@ -781,6 +781,12 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
         if !looks.is_empty() {
             entry["member_looks"] = looks.len().into();
         }
+        if let Some(ml) = pc.member_looks.as_ref().filter(|ml| ml.type_name == name) {
+            let sets: Vec<[u16; 2]> = ml.turn_sets.iter().map(|&(a, n)| [a, n]).collect();
+            if !sets.is_empty() {
+                entry["turn_sets"] = serde_json::json!(sets);
+            }
+        }
         if let Some((offs, block)) = module::anim_scripts(module_bytes) {
             entry["scripts"] = serde_json::json!({ "offsets": offs, "code": block });
         }

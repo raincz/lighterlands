@@ -75,7 +75,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// 40 = light remap tables per game (`Pieces::light_luts`): Shadoworlds' tile copies (`.l1`–`.l3`)
 ///      and ground tiles now use its own tables (they used Shadowlands').
 /// 41 = monsters' sound ids (`behaviour.sounds`, module `+0x38..3B`).
-pub const BAKE_FORMAT: u32 = 41;
+/// 42 = the party sprite's `turn_sets` (direction sets of its fixed poses).
+pub const BAKE_FORMAT: u32 = 42;
 
 pub(crate) fn be32(d: &[u8], off: usize) -> Result<u32> {
     d.get(off..off + 4)
