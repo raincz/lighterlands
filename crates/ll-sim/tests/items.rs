@@ -28,11 +28,12 @@ fn obj(w: &World, i: usize) -> (i32, i32) {
 }
 
 /// party.md, Inventory (`$13B96`): a take walks to the item (on the 1/8-cell lattice) and,
-/// 10 ticks after arriving (interaction.md, Arrival), puts it in the hand; the old hand item
-/// moves to the first free pack slot. The item is carried: at its carrier's position, not
-/// on the floor.
+/// 10 ticks after arriving (interaction.md, Arrival), takes it; the hand keeps its item and
+/// the new one goes to the first free pack slot (D-C25; retail puts it in the hand, the old
+/// hand item into that slot). The item is carried: at its carrier's position, not on the
+/// floor.
 #[test]
-fn take_into_the_hand() {
+fn take_keeps_the_hand() {
     let Some(mut w) = common::kitted_wizard_in(ROOM, 3.5, 3.5) else {
         return;
     };
@@ -42,16 +43,28 @@ fn take_into_the_hand() {
     let arrive = common::run_until(&mut w, 100, |w| w.party[0].target.is_none()).unwrap();
     assert_eq!((w.party[0].body.x, w.party[0].body.y), obj(&w, ration));
     assert_eq!(w.party[0].acting.map(|a| a.1), Some(10));
-    let taken = common::run_until(&mut w, 100, |w| w.slot(0, HAND) == Some(ration)).unwrap();
+    let taken = common::run_until(&mut w, 100, |w| w.slot(0, 3) == Some(ration)).unwrap();
     assert_eq!(
         taken, 10,
         "the event 10 ticks after arriving (at tick {arrive})"
     );
-    assert_eq!(w.slot(0, 3), Some(sword), "the first free pack slot");
+    assert_eq!(w.slot(0, HAND), Some(sword), "the hand keeps its item");
     assert!(w.level.objects[ration].carried);
     w.order_walk(0, at(9.5), at(3.5));
     run_order(&mut w, 0, 100);
     assert_eq!(obj(&w, ration), (at(9.5), at(3.5)), "carried along");
+}
+
+/// D-C25: an empty hand takes the item.
+#[test]
+fn take_into_an_empty_hand() {
+    let Some(mut w) = common::wizard_in(ROOM, 3.5, 3.5) else {
+        return;
+    };
+    let ration = w.place("tfood", at(5.5), at(3.5), json!({"charges": 50}));
+    w.order_take(0, ration);
+    run_order(&mut w, 0, 100);
+    assert_eq!(w.slot(0, HAND), Some(ration));
 }
 
 /// party.md, Inventory (`$13CA2`): putting down sends the hand item to the point; slots 1–15
@@ -87,7 +100,8 @@ fn drop_at_the_feet() {
     assert!(!w.level.objects[food].carried);
 }
 
-/// party.md, Inventory: with a full pack the old hand item is put down where the new one was.
+/// party.md, Inventory: with a full pack the new item goes into the hand and the old hand
+/// item is put down where the new one was (retail's swap, kept by D-C25).
 #[test]
 fn full_pack_take_swaps() {
     let Some(mut w) = common::wizard_in(ROOM, 3.5, 3.5) else {
@@ -135,7 +149,8 @@ fn an_order_while_busy_waits() {
     common::run_until(&mut w, 100, |w| w.party[0].acting.is_some()).unwrap();
     assert!(w.order_take(0, b));
     run_order(&mut w, 0, 200);
-    assert_eq!((w.slot(0, HAND), w.slot(0, 1)), (Some(b), Some(a)));
+    // the first into the empty hand, the second into the pack (D-C25)
+    assert_eq!((w.slot(0, HAND), w.slot(0, 1)), (Some(a), Some(b)));
 }
 
 /// interaction.md, Containers: a chest takes anything but a chest, a book only scrolls, six
@@ -154,6 +169,8 @@ fn containers() {
         json!({"carried": true, "charges": 50}),
     );
     w.level.objects[chest].contents.push(Some(inside));
+    // an empty hand for the chest (a take keeps a full hand, D-C25)
+    w.party[0].slots[3] = w.party[0].slots[HAND].take();
     w.order_take(0, chest);
     run_order(&mut w, 0, 100);
     assert_eq!(w.slot(0, HAND), Some(chest));

@@ -714,7 +714,11 @@ impl World {
         }
     }
 
-    /// `party_pickup` (`$13B96`).
+    /// Take item `i` (`party_pickup` `$13B96`), keeping the hand (D-C25): into the hand only
+    /// when it is empty, else into the first free pack slot; with a full pack retail's swap,
+    /// the new item into the hand and the old hand item where the new one was (a torch into
+    /// the sconce of the wall torch it replaces). Retail always puts it into the hand, the
+    /// old hand item into the first free pack slot.
     fn pickup(&mut self, m: usize, i: usize) {
         let Some(o) = self.level.objects.get(i) else {
             return;
@@ -736,29 +740,36 @@ impl World {
         if o.item_kind() == Some(ItemKind::Torch) {
             o.frame = torch_frame(o);
         }
-        let old = self.party[m].slots[HAND].replace(i);
+        let mb = &mut self.party[m];
+        let free = (1..RING).find(|&s| mb.slots[s].is_none());
+        let old = match (mb.slots[HAND], free) {
+            (None, _) => {
+                mb.slots[HAND] = Some(i);
+                None
+            }
+            (Some(_), Some(s)) => {
+                mb.slots[s] = Some(i);
+                None
+            }
+            (Some(_), None) => mb.slots[HAND].replace(i),
+        };
+        // a full pack: the old hand item goes where the new one was; a torch into the
+        // sconce of the wall torch it replaces
         if let Some(old) = old {
-            let mb = &mut self.party[m];
-            if let Some(free) = (1..RING).find(|&s| mb.slots[s].is_none()) {
-                mb.slots[free] = Some(old);
+            let torch = self.level.objects[old].item_kind() == Some(ItemKind::Torch);
+            if was_wall && torch {
+                let o = &mut self.level.objects[old];
+                o.carried = false;
+                o.mount = mount;
+                o.x = from.0;
+                o.y = from.1;
+                o.frame = torch_frame(o);
+            } else if was_wall {
+                let b = &self.party[m].body;
+                let (x, y) = (b.x, b.y);
+                self.lay_down(old, x, y);
             } else {
-                // a full pack: the old hand item goes where the new one was; a torch into
-                // the sconce of the wall torch it replaces
-                let torch = self.level.objects[old].item_kind() == Some(ItemKind::Torch);
-                if was_wall && torch {
-                    let o = &mut self.level.objects[old];
-                    o.carried = false;
-                    o.mount = mount;
-                    o.x = from.0;
-                    o.y = from.1;
-                    o.frame = torch_frame(o);
-                } else if was_wall {
-                    let b = &self.party[m].body;
-                    let (x, y) = (b.x, b.y);
-                    self.lay_down(old, x, y);
-                } else {
-                    self.lay_down(old, from.0, from.1);
-                }
+                self.lay_down(old, from.0, from.1);
             }
         }
         self.carry_sync();
