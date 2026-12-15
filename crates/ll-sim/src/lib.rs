@@ -25,6 +25,7 @@ pub mod path;
 pub mod rules;
 pub mod sheet;
 pub mod sound;
+pub mod spawn;
 pub mod world;
 
 pub use world::{Object, Tile, World};

@@ -81,3 +81,31 @@ fn names_by_state() {
     let table = w.place("ttable", at(3.5), at(1.5), serde_json::json!(null));
     assert_eq!(w.name_of(table), None);
 }
+
+/// The wizard's SPAWN tools: every monster type and every item variant of both games
+/// spawns, and goes by the name the picker lists for it.
+#[test]
+fn every_spawnable_spawns_with_its_listed_name() {
+    for g in Game::ALL {
+        let Some(data) = common::data(g) else {
+            continue;
+        };
+        let mut w = ll_sim::World::new(data, 0);
+        let at = 2 * ll_sim::CELL + 0x80;
+        let mut all = w.spawnable_monsters();
+        for t in w.spawnable_item_types() {
+            all.extend(w.item_variants(&t));
+        }
+        assert!(all.len() > 40, "{}: {} spawnables", g.id(), all.len());
+        for s in &all {
+            let i = w.spawn(s, at, at);
+            assert_eq!(
+                w.name_of(i),
+                Some(w.spawnable_name(s)),
+                "{}: {}",
+                g.id(),
+                s.label()
+            );
+        }
+    }
+}

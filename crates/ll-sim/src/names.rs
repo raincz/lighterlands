@@ -57,39 +57,47 @@ fn fallback(type_name: &str) -> String {
     n.to_ascii_uppercase()
 }
 
+/// The name of a monster of type `type_name` in game `game`.
+pub fn monster_name(game: Game, type_name: &str) -> String {
+    names(game)
+        .monsters
+        .get(type_name)
+        .cloned()
+        .unwrap_or_else(|| fallback(type_name))
+}
+
+/// The name of an item of type `type_name` in game `game` showing inventory icon `icon`; a
+/// scroll's "{spell}" becomes `spell`.
+pub fn item_name(game: Game, type_name: &str, icon: usize, spell: &str) -> String {
+    let name = match names(game).items.get(type_name) {
+        None => return fallback(type_name),
+        Some(Name::One(s)) => s,
+        Some(Name::ByIcon(v)) => match v.get(icon).or(v.last()) {
+            Some(s) => s,
+            None => return fallback(type_name),
+        },
+    };
+    name.replace("{spell}", spell)
+}
+
 impl World {
     /// The name a hint shows for object `i` on the current level: an item's (by the icon
     /// it shows; a readable scroll with its spell) or a creature's; None for anything else
     /// (furniture, doors, walls' fittings).
     pub fn name_of(&self, i: usize) -> Option<String> {
         let o = self.level.objects.get(i)?;
-        let table = names(self.data.game);
         if o.beh.monster {
-            return Some(
-                table
-                    .monsters
-                    .get(&o.type_name)
-                    .cloned()
-                    .unwrap_or_else(|| fallback(&o.type_name)),
-            );
+            return Some(monster_name(self.data.game, &o.type_name));
         }
         o.item_kind()?;
         let icon = self.item_icon(i, None).unwrap_or(0);
-        let name = match table.items.get(&o.type_name) {
-            None => return Some(fallback(&o.type_name)),
-            Some(Name::One(s)) => s,
-            Some(Name::ByIcon(v)) => v.get(icon).or(v.last())?,
-        };
-        if !name.contains("{spell}") {
-            return Some(name.clone());
-        }
         let spell = o
             .params
             .get("spell")
             .and_then(|v| v.as_u64())
             .and_then(|s| self.rules.rules().magic.spells.get(s as usize))
             .map_or("", |s| s.name.as_str());
-        Some(name.replace("{spell}", spell))
+        Some(item_name(self.data.game, &o.type_name, icon, spell))
     }
 }
 

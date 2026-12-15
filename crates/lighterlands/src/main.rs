@@ -117,7 +117,7 @@
 //!                     [--wizard [--at X,Y] [--tool N] [--inventory] [--press B]
 //!                     [--magic N] [--cast SPELL:X,Y] [--shoot X,Y] [--companions]
 //!                     [--place M:X,Y]... [--chest]] [--open M]... [--hold M:S]
-//!                     [--walk X,Y] [--route X,Y] [--hint X,Y] [--kill M]... [--time PHASE] [--torch]
+//!                     [--walk X,Y] [--route X,Y] [--hint X,Y] [--picker LIST] [--kill M]... [--time PHASE] [--torch]
 //!                     [--size WxH]
 //!                     [--set KEY=VALUE]... [--menu PAGE] [--music ID]
 //!                     [--shot out.png [--ticks N]]
@@ -140,6 +140,8 @@
 //!             (cells) at start, as a click of the cast cursor (e.g. --cast FIREBALL:22.5,54.5);
 //!             --shoot X,Y puts a new bow in the hand (the hand item into the pack) and
 //!             shoots it once at the floor point X,Y (cells), as a Ctrl+click
+//!   --picker LIST[:PAGE]: the shot shows the WIZARD panel's SPAWN picker (with --wizard):
+//!             LIST is monsters, items or an item type (its variants); PAGE from 1
 //!   --hint X,Y: the shot shows the hint at window pixel X,Y (a right click's in the view,
 //!             a hover's on a player panel)
 //!   --route X,Y: the shot shows the route preview of a walk by the leader to X,Y (cells)
@@ -185,6 +187,7 @@ use ll_sim::items::{HAND, Place, SLOTS};
 use ll_sim::light::Phase;
 use ll_sim::magic::{CastClick, CastTarget};
 use ll_sim::panel::{Button, Mode};
+use ll_sim::spawn::Spawnable;
 use ll_sim::{CELL, Game, TICK_HZ, World};
 use menu::{Menu, MenuLayer, Outcome, Page};
 use player_panel::{Control, Panels, Seat};
@@ -228,6 +231,9 @@ struct Args {
     walk: Option<(f32, f32)>,
     /// A shot shows the hint a right click at this window pixel would open.
     hint: Option<(f32, f32)>,
+    /// A shot shows the WIZARD panel's SPAWN picker: `monsters`, `items` or an item type's
+    /// variants (its type name), at a page (from 1).
+    picker: Option<(String, usize)>,
     /// A shot shows the route preview the leader would walk to here (cells), whatever the
     /// ROUTE PREVIEW setting.
     route: Option<(f32, f32)>,
@@ -321,6 +327,11 @@ fn parse_args() -> Result<Args> {
                 let s = v()?;
                 let (x, y) = s.split_once(',').context("--walk X,Y")?;
                 a.walk = Some((x.parse()?, y.parse()?));
+            }
+            "--picker" => {
+                let s = v()?;
+                let (list, page) = s.split_once(':').unwrap_or((&s, "1"));
+                a.picker = Some((list.to_string(), page.parse::<usize>()?.max(1)));
             }
             "--hint" => {
                 let s = v()?;
@@ -575,6 +586,20 @@ fn main() -> Result<()> {
                 let mut hud = Hud::new(&gpu, &args.data, fmt)?;
                 hud.set_scale(sc.plaque);
                 let lines = menu_lines(&world.party[0], has_magic(&world), world.day.phase);
+                let picked = args.picker.as_ref().map(|(list, page)| {
+                    let pick = match list.as_str() {
+                        "monsters" => Pick::Monsters,
+                        "items" => Pick::Items,
+                        t => Pick::Variants(t.to_string()),
+                    };
+                    picker_lines(
+                        &world,
+                        &Picker {
+                            pick,
+                            page: page - 1,
+                        },
+                    )
+                });
                 let pal = world.data.levels[world.level.index].palette;
                 if let Some(p) = &mut panels {
                     p.scale = sc.panel;
@@ -613,8 +638,10 @@ fn main() -> Result<()> {
                 });
                 let v = View {
                     held,
-                    menu: (args.wizard)
-                        .then(|| (&lines[..], menu_style(args.tool, has_magic(&world)))),
+                    menu: (args.wizard).then(|| match &picked {
+                        Some((l, st)) => (&l[..], *st),
+                        None => (&lines[..], menu_style(args.tool, has_magic(&world), None)),
+                    }),
                     message: game_over
                         .as_deref()
                         .map(|l| (l, hud.sign_style(pal, false))),
@@ -699,6 +726,8 @@ fn main() -> Result<()> {
         route_preview: None,
         still: None,
         hint: None,
+        picker: None,
+        spawn: None,
     };
     app.follow_held();
     event_loop.run_app(&mut app)?;
@@ -832,6 +861,95 @@ struct App {
     /// The hint a right click opened (design.md, Hints): its text and the window pixel it was
     /// asked for at; closed by the next right click, a left click or Esc.
     hint: Option<(String, (f32, f32))>,
+    /// The SPAWN picker on the WIZARD panel, while open.
+    picker: Option<Picker>,
+    /// What the SPAWN tool places (`Tool::Spawn`).
+    spawn: Option<Spawnable>,
+}
+
+/// The SPAWN picker (the WIZARD panel's SPAWN lines): which list it shows, and its page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Picker {
+    pick: Pick,
+    page: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Pick {
+    /// Every monster type.
+    Monsters,
+    /// Every item type.
+    Items,
+    /// The variants of this item type.
+    Variants(String),
+}
+
+/// What a picker entry does when clicked.
+enum PickerEntry {
+    Arm(Spawnable),
+    Open(Pick),
+}
+
+/// Picker entries per page.
+const PICKER_PAGE: usize = 16;
+
+/// The open picker's entries: their text (the type id, and the name it goes by; an item
+/// type with variants the count of them) and what a click does.
+fn picker_entries(w: &World, pick: &Pick) -> Vec<(String, PickerEntry)> {
+    let arm = |s: Spawnable| {
+        (
+            format!("{}  {}", s.label(), w.spawnable_name(&s)),
+            PickerEntry::Arm(s),
+        )
+    };
+    match pick {
+        Pick::Monsters => w.spawnable_monsters().into_iter().map(arm).collect(),
+        Pick::Items => w
+            .spawnable_item_types()
+            .into_iter()
+            .map(|t| {
+                let mut v = w.item_variants(&t);
+                if v.len() == 1 {
+                    arm(v.remove(0))
+                } else {
+                    let text = format!("{} ({})", t.to_ascii_uppercase(), v.len());
+                    (text, PickerEntry::Open(Pick::Variants(t)))
+                }
+            })
+            .collect(),
+        Pick::Variants(t) => w.item_variants(t).into_iter().map(arm).collect(),
+    }
+}
+
+/// The WIZARD panel while the picker is open: a title, a page of entries, the page arrows
+/// when there is more than one, BACK.
+fn picker_lines(w: &World, p: &Picker) -> (Vec<String>, ui::Style) {
+    let entries = picker_entries(w, &p.pick);
+    let pages = entries.len().div_ceil(PICKER_PAGE).max(1);
+    let mut lines = vec![match &p.pick {
+        Pick::Monsters => "SPAWN MONSTER".to_string(),
+        Pick::Items => "SPAWN ITEM".to_string(),
+        Pick::Variants(t) => format!("SPAWN {}", t.to_ascii_uppercase()),
+    }];
+    lines.extend(
+        entries
+            .into_iter()
+            .skip(p.page * PICKER_PAGE)
+            .take(PICKER_PAGE)
+            .map(|(t, _)| t),
+    );
+    if pages > 1 {
+        lines.push(format!("< PAGE {}/{} >", p.page + 1, pages));
+    }
+    lines.push("BACK".to_string());
+    let style = ui::Style::Menu {
+        selected: None,
+        rules: 1,
+        dim: 0,
+        title: true,
+        look: ui::Look::Orange,
+    };
+    (lines, style)
 }
 
 /// What a route preview was planned for (`App::route_preview`).
@@ -914,6 +1032,8 @@ enum Tool {
     Operate,
     Inspect,
     Damage,
+    /// Place `App::spawn` where the click lands (the SPAWN lines; not numbered).
+    Spawn,
 }
 
 const TOOLS: [(Tool, &str); 4] = [
@@ -1546,6 +1666,40 @@ impl App {
         m.step = (k * STEP_INC).clamp(STEP_INC, STEP_MAX);
     }
 
+    /// Change the wizard's combat level by `n` (0 up to the rules' level cap).
+    fn change_combat(&mut self, n: i32) {
+        let max = self.world.rules.rules().party.max_level;
+        if let Some(m) = self.world.party.get_mut(ME) {
+            m.sheet.combat_level = (m.sheet.combat_level + n).clamp(0, max);
+        }
+    }
+
+    /// Change the wizard's strength by `n` steps of `STRENGTH_STEP`, from 1 up to the rules'
+    /// cap: its max (what regeneration climbs back to) and its current strength both (a
+    /// potion's boost running on top is dropped from the current).
+    fn change_strength(&mut self, n: i32) {
+        let max = self.world.rules.rules().party.max_strength;
+        if let Some(m) = self.world.party.get_mut(ME) {
+            let s = (m.sheet.max_strength + n * STRENGTH_STEP).clamp(1, max);
+            m.sheet.max_strength = s;
+            m.sheet.strength = s;
+        }
+    }
+
+    /// Change the radius of the wizard's own light by `n` half cells: its intensity, whose
+    /// bright core reaches intensity / 16 cells (`ll_sim::light`), from `LIGHT_STEP` up to
+    /// `LIGHT_MAX` (a full torch's is 2.25 cells).
+    fn change_light(&mut self, n: i32) {
+        if let Some(g) = self
+            .world
+            .party
+            .get_mut(ME)
+            .and_then(|m| m.body.glow.as_mut())
+        {
+            g.intensity = (g.intensity as i32 + n * LIGHT_STEP).clamp(LIGHT_STEP, LIGHT_MAX) as u8;
+        }
+    }
+
     /// Change the wizard's magic level by `n` (0 up to the rules' level cap).
     fn change_magic(&mut self, n: i32) {
         let max = self.world.rules.rules().party.max_level;
@@ -1681,7 +1835,7 @@ impl App {
             Some(Tool::Damage) => pick_where(&self.world, &self.cam, size, c, |_, o| {
                 o.monster.as_ref().is_some_and(|a| a.hp != 0)
             }),
-            Some(Tool::Teleport) => None,
+            Some(Tool::Teleport | Tool::Spawn) => None,
             None if self.playing() => {
                 // a cast's target object (the attack/use cursor with a spell item, or the
                 // context cursor's cast)
@@ -1764,6 +1918,11 @@ impl App {
                 if let Some(i) = self.hovered() {
                     self.shown = Some(self.world.describe(i));
                     self.shown_sign = None;
+                }
+            }
+            Some(Tool::Spawn) => {
+                if let Some(sp) = self.spawn.clone() {
+                    self.world.spawn(&sp, x, y);
                 }
             }
             Some(Tool::Damage) => {
@@ -2355,13 +2514,81 @@ impl App {
     }
 
     /// A click on a panel.
+    /// The WIZARD panel while the picker is open (`picker_lines`).
+    fn picker_lines(&self) -> Option<(Vec<String>, ui::Style)> {
+        Some(picker_lines(&self.world, self.picker.as_ref()?))
+    }
+
+    /// Back a list in the picker: from a type's variants to the types, else closed.
+    fn picker_back(&mut self) {
+        self.picker = match self.picker.take() {
+            Some(Picker {
+                pick: Pick::Variants(_),
+                ..
+            }) => Some(Picker {
+                pick: Pick::Items,
+                page: 0,
+            }),
+            _ => None,
+        };
+    }
+
+    /// A click on row `n` (text column `col`) of the open picker: an entry arms the SPAWN
+    /// tool with it (closing the picker) or opens a type's variants; the page arrows turn
+    /// the page; BACK goes back a list (Esc too).
+    fn picker_click(&mut self, n: usize, col: Option<usize>) {
+        let Some(p) = self.picker.clone() else { return };
+        let mut entries = picker_entries(&self.world, &p.pick);
+        let pages = entries.len().div_ceil(PICKER_PAGE).max(1);
+        let shown = entries
+            .len()
+            .saturating_sub(p.page * PICKER_PAGE)
+            .min(PICKER_PAGE);
+        if (1..=shown).contains(&n) {
+            match entries.swap_remove(p.page * PICKER_PAGE + n - 1).1 {
+                PickerEntry::Arm(s) => {
+                    self.spawn = Some(s);
+                    self.tool = Some(Tool::Spawn);
+                    self.set_mode(None);
+                    self.picker = None;
+                }
+                PickerEntry::Open(pick) => self.picker = Some(Picker { pick, page: 0 }),
+            }
+            return;
+        }
+        let nav = shown + 1;
+        if pages > 1 && n == nav {
+            let line = format!("< PAGE {}/{} >", p.page + 1, pages);
+            let at = |ch| line.find(ch).map(|i| line[..i].chars().count());
+            let d: i32 = match col {
+                c if c.is_some() && c == at('<') => -1,
+                c if c.is_some() && c == at('>') => 1,
+                _ => return,
+            };
+            let page = (p.page as i32 + d).rem_euclid(pages as i32) as usize;
+            self.picker = Some(Picker { page, ..p });
+            return;
+        }
+        if n == nav + usize::from(pages > 1) {
+            self.picker_back();
+        }
+    }
+
     fn panel_click(&mut self, z: Zone) {
         let w = &mut self.world;
         match z {
+            Zone::Menu(n, col) if self.picker.is_some() => self.picker_click(n, col),
             Zone::Menu(n, col) => {
                 let magic = has_magic(w);
                 match menu(magic).get(n) {
-                    Some(&l @ (Line::Step | Line::Magic | Line::Time)) => {
+                    Some(
+                        &l @ (Line::Step
+                        | Line::Magic
+                        | Line::Combat
+                        | Line::Strength
+                        | Line::Light
+                        | Line::Time),
+                    ) => {
                         // the arrows
                         let line = &menu_lines(&w.party[ME], magic, w.day.phase)[n];
                         let at = |ch| line.find(ch).map(|i| line[..i].chars().count());
@@ -2373,6 +2600,9 @@ impl App {
                         match l {
                             Line::Step => self.change_step(d),
                             Line::Magic => self.change_magic(d),
+                            Line::Combat => self.change_combat(d),
+                            Line::Strength => self.change_strength(d),
+                            Line::Light => self.change_light(d),
                             _ => {
                                 let p = self.world.day.phase.index() as i32 + d;
                                 self.world
@@ -2383,6 +2613,22 @@ impl App {
                     Some(Line::Tool(t)) => self.toggle_tool(*t),
                     Some(Line::Recharge) => {
                         w.recharge_scrolls(ME);
+                    }
+                    // the selected SPAWN line again: back to the normal cursor (as a second
+                    // click on a tool); else open its picker
+                    Some(&Line::Spawn(monsters)) => {
+                        let armed = self.tool == Some(Tool::Spawn)
+                            && self.spawn.as_ref().is_some_and(|s| s.monster == monsters);
+                        if armed {
+                            self.tool = None;
+                        } else {
+                            let pick = if monsters {
+                                Pick::Monsters
+                            } else {
+                                Pick::Items
+                            };
+                            self.picker = Some(Picker { pick, page: 0 });
+                        }
                     }
                     Some(Line::Damage) | None => {}
                 }
@@ -2395,6 +2641,10 @@ impl App {
     /// stays (a second press of its part deselects it, D-C23).
     fn escape(&mut self) -> bool {
         if self.hint.take().is_some() || self.shown.take().is_some() || self.held.take().is_some() {
+            return true;
+        }
+        if self.picker.is_some() {
+            self.picker_back();
             return true;
         }
         if self.state.as_mut().is_some_and(|s| s.sheets.close_all()) {
@@ -2663,9 +2913,20 @@ impl ApplicationHandler for App {
                 let time = self.start.elapsed().as_secs_f32();
                 let magic = has_magic(&self.world);
                 let phase = self.world.day.phase;
-                let lines = (self.world.party.first())
+                let wizard = (self.world.party.first())
                     .filter(|_| self.wizard_mode())
-                    .map(|m| menu_lines(m, magic, phase));
+                    .map(|m| match self.picker_lines() {
+                        Some(p) => p,
+                        None => {
+                            let tool = self
+                                .tool
+                                .and_then(|t| TOOLS.iter().position(|&(x, _)| x == t));
+                            let spawn = (self.tool == Some(Tool::Spawn))
+                                .then(|| self.spawn.as_ref().map(|s| s.monster))
+                                .flatten();
+                            (menu_lines(m, magic, phase), menu_style(tool, magic, spawn))
+                        }
+                    });
                 let over = self.game_over().then(|| game_over_lines(&self.world));
                 let sc = self.scales();
                 let dt = self.dt;
@@ -2718,12 +2979,7 @@ impl ApplicationHandler for App {
                 }
                 let v = View {
                     held: self.held,
-                    menu: lines.as_deref().map(|l| {
-                        let tool = self
-                            .tool
-                            .and_then(|t| TOOLS.iter().position(|&(x, _)| x == t));
-                        (l, menu_style(tool, magic))
-                    }),
+                    menu: wizard.as_ref().map(|(l, st)| (&l[..], *st)),
                     message,
                     cursor: self.cursor,
                     menu_band: s
@@ -2920,6 +3176,12 @@ enum Line {
     Step,
     /// The magic level, with arrows (a game with magic).
     Magic,
+    /// The combat level, with arrows.
+    Combat,
+    /// Strength (and the max it regenerates to), with arrows.
+    Strength,
+    /// The radius of the wizard's own light, with arrows.
+    Light,
     /// The day phase, with arrows: each jumps to the start of the next or previous phase.
     Time,
     /// The damage taken in all.
@@ -2927,6 +3189,8 @@ enum Line {
     Tool(Tool),
     /// Recharge every carried scroll (a game with magic; key 5).
     Recharge,
+    /// Open the SPAWN picker: monsters (true) or items.
+    Spawn(bool),
 }
 
 /// The wizard panel's lines, in order: the step size, the magic level, the day phase, the
@@ -2936,12 +3200,17 @@ fn menu(magic: bool) -> Vec<Line> {
     if magic {
         v.push(Line::Magic);
     }
+    v.push(Line::Combat);
+    v.push(Line::Strength);
+    v.push(Line::Light);
     v.push(Line::Time);
     v.push(Line::Damage);
     v.extend(TOOLS.iter().map(|&(t, _)| Line::Tool(t)));
     if magic {
         v.push(Line::Recharge);
     }
+    v.push(Line::Spawn(true));
+    v.push(Line::Spawn(false));
     v
 }
 
@@ -2958,30 +3227,45 @@ fn menu_lines(m: &ll_sim::party::Member, magic: bool, time: Phase) -> Vec<String
     menu(magic)
         .into_iter()
         .map(|l| match l {
-            Line::Step => format!("STEP: < {} >", trim_pct(pct)),
-            Line::Magic => format!("MAGIK: < {} >", m.sheet.magic_level),
-            // padded to NIGHT's width so the panel and its arrows stay put while cycling
-            Line::Time => format!("TIME: < {:^5} >", time.name()),
+            Line::Step => arrows("STEP:", &trim_pct(pct)),
+            Line::Magic => arrows("MAGIK:", &m.sheet.magic_level.to_string()),
+            Line::Combat => arrows("COMBAT:", &m.sheet.combat_level.to_string()),
+            Line::Strength => arrows("STRENGTH:", &m.sheet.strength.to_string()),
+            Line::Light => {
+                let i = m.body.glow.map_or(0, |g| g.intensity);
+                arrows("LIGHT:", &trim_pct(i as f32 / 16.0))
+            }
+            Line::Time => arrows("TIME:", time.name()),
             Line::Damage => format!("DMG: {}", m.damage_taken),
             Line::Tool(t) => {
                 let k = TOOLS.iter().position(|&(x, _)| x == t).unwrap_or(0);
                 format!("{} {}", k + 1, TOOLS[k].1)
             }
             Line::Recharge => format!("{} RECHARGE", TOOLS.len() + 1),
+            Line::Spawn(true) => "SPAWN MONSTER".to_string(),
+            Line::Spawn(false) => "SPAWN ITEM".to_string(),
         })
         .collect()
 }
 
-/// The wizard panel's look: tool `tool` (index into `TOOLS`) selected, a rule under the
-/// damage line (the header).
-fn menu_style(tool: Option<usize>, magic: bool) -> ui::Style {
+/// A WIZARD panel line with arrows: the label and the value in fixed columns, so the arrows
+/// stay put whatever the value (a click can be repeated on the same spot).
+fn arrows(label: &str, value: &str) -> String {
+    format!("{label:<9} < {value:>5} >")
+}
+
+/// The wizard panel's look: tool `tool` (index into `TOOLS`) selected, or the SPAWN line for
+/// monsters (`Some(true)`) or items armed, a rule under the damage line (the header).
+fn menu_style(tool: Option<usize>, magic: bool, spawn: Option<bool>) -> ui::Style {
     let lines = menu(magic);
     let at = |l: Line| lines.iter().position(|&x| x == l);
     // one rule, under the header; RECHARGE is just another entry (a rule above the last
     // line reads as a help line in our menus)
     let rules = at(Line::Damage).map_or(0, |k| 1 << k);
     ui::Style::Menu {
-        selected: tool.and_then(|k| at(Line::Tool(TOOLS[k].0))),
+        selected: tool
+            .and_then(|k| at(Line::Tool(TOOLS[k].0)))
+            .or_else(|| spawn.and_then(|k| at(Line::Spawn(k)))),
         rules,
         dim: 0,
         title: false,
@@ -2995,6 +3279,13 @@ fn menu_style(tool: Option<usize>, magic: bool) -> ui::Style {
 /// a longer step could carry its box past a wall edge between two ticks.
 const STEP_INC: i32 = 0x10;
 const STEP_MAX: i32 = 0x80;
+
+/// The wizard's strength changes by this much a click.
+const STRENGTH_STEP: i32 = 5;
+
+/// The wizard's own light changes by half a cell of radius (intensity 8), up to 15.5 cells.
+const LIGHT_STEP: i32 = 8;
+const LIGHT_MAX: i32 = 0xF8;
 
 /// A percentage with up to two decimals and no trailing zeros: 6.25, 12.5, 25.
 fn trim_pct(p: f32) -> String {
@@ -3043,21 +3334,28 @@ mod tests {
             return;
         };
         let l = menu_lines(&w.party[ME], true, w.day.phase);
-        assert_eq!(l[1], "MAGIK: < 4 >");
-        assert_eq!(l[2], "TIME: <  DAY  >", "a new world starts at day");
-        assert_eq!(l.last().map(String::as_str), Some("5 RECHARGE"));
+        assert_eq!(l[0], "STEP:     <  12.5 >");
+        assert_eq!(l[1], "MAGIK:    <     4 >");
+        assert_eq!(l[3], "STRENGTH: <    20 >");
+        assert_eq!(l[4], "LIGHT:    <  2.25 >", "a full torch's");
+        assert_eq!(l[5], "TIME:     <   DAY >", "a new world starts at day");
+        // the arrows stand in the same columns on every line
+        let cols = |t: &str| (t.find('<'), t.find('>'));
+        assert!(l[..6].iter().all(|t| cols(t) == cols(&l[0])), "{l:?}");
+        assert!(l.iter().any(|t| t == "5 RECHARGE"));
+        assert_eq!(l.last().map(String::as_str), Some("SPAWN ITEM"));
         let l = menu_lines(&w.party[ME], false, Phase::Dusk);
-        assert_eq!(l.len(), 3 + TOOLS.len());
-        assert_eq!(l[1], "TIME: < DUSK  >");
+        assert_eq!(l.len(), 8 + TOOLS.len());
+        assert_eq!(l[4], "TIME:     <  DUSK >");
         assert!(!l.iter().any(|t| t.starts_with("MAGIK")));
-        let rules = |magic| match menu_style(Some(0), magic) {
+        let rules = |magic| match menu_style(Some(0), magic, None) {
             ui::Style::Menu {
                 rules, selected, ..
             } => (rules, selected),
             _ => unreachable!(),
         };
-        assert_eq!(rules(true), (1 << 3, Some(4)));
-        assert_eq!(rules(false), (1 << 2, Some(3)));
+        assert_eq!(rules(true), (1 << 6, Some(7)));
+        assert_eq!(rules(false), (1 << 5, Some(6)));
     }
 
     /// `--cast`: the book holding the spell goes into the hand, open at its page, and the
