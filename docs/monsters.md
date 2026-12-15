@@ -2,7 +2,7 @@
 
 Monster types: `monster1`–`monster7` (31–37) and `tmummy`, `trat`, `tfireman`, `tvalk`, `tanubis`, `tlyncher` (56–61). All share one engine AI (`monster_ai` `$14CCE`, api `$6E`), called from each module's tick. The modules contribute sprites, animation scripts, class flags and sounds; none has AI code of its own.
 
-**The manual's names** (manual cross-reference, [manual.md](manual.md), Names): `tlyncher` the Overlord (Cthul Tol Anuin, "The Keeper"), `monster4` Minotaurs, `monster1` Hell Hounds [inferred from the sprite], `tanubis` Annubi, `tvalk` Valkyrie, `tfireman` Incendera ("burning men"), `monster7` and `tmummy` the Undead (skeletons, mummies), `trat` rats, `monster6` scorpions, `monster2` snakes. `monster5` (crows) and `monster3` are not named.
+**The manual's names** (manual cross-reference, [manual.md](manual.md), Names): `tlyncher` the Overlord (Cthul Tol Anuin, "The Keeper"), `monster4` Minotaurs, `monster1` Hell Hounds [inferred from the sprite], `tanubis` Annubi, `tvalk` Valkyrie, `tfireman` Incendera ("burning men"), `monster7` and `tmummy` the Undead (skeletons, mummies), `trat` rats, `monster6` scorpions, `monster2` snakes. `monster5` (crows) and `monster3` are not named. `monster3`, seen spawned in play (the user, 2026-12-15): drawn like the crow but much faster, with oddly coloured (seemingly corrupted) art; perhaps a firebird or phoenix left out of the levels for its look. Our names table calls it FIREBIRD.
 
 Addresses refer to Amiga SKR main (canon). Names come from [symbols/shadowlands-amiga-skr.sym](symbols/shadowlands-amiga-skr.sym). Movement and collision are in [movement.md](movement.md).
 

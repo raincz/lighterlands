@@ -65,6 +65,9 @@
 //!                   fountain, eat or drink food on the floor (then no cursor); in the attack/use cursor with food or a flask
 //!                   in hand: eat or drink it now
 //!       with no part lit the normal cursor (above) acts
+//!     right click on a lit item or creature in the view: its name, until the next right
+//!     click, a left click or Esc; the pointer resting on a body part of a player panel:
+//!     what it does
 //!     right click on a member's panel: its corner flips to that member's inventory sheet
 //!     (in the panel's place, from the corner toward the window's centre; all four can be
 //!     open; the panel and its buttons are gone until the corner flips back); right click
@@ -114,7 +117,7 @@
 //!                     [--wizard [--at X,Y] [--tool N] [--inventory] [--press B]
 //!                     [--magic N] [--cast SPELL:X,Y] [--shoot X,Y] [--companions]
 //!                     [--place M:X,Y]... [--chest]] [--open M]... [--hold M:S]
-//!                     [--walk X,Y] [--route X,Y] [--kill M]... [--time PHASE] [--torch]
+//!                     [--walk X,Y] [--route X,Y] [--hint X,Y] [--kill M]... [--time PHASE] [--torch]
 //!                     [--size WxH]
 //!                     [--set KEY=VALUE]... [--menu PAGE] [--music ID]
 //!                     [--shot out.png [--ticks N]]
@@ -137,6 +140,8 @@
 //!             (cells) at start, as a click of the cast cursor (e.g. --cast FIREBALL:22.5,54.5);
 //!             --shoot X,Y puts a new bow in the hand (the hand item into the pack) and
 //!             shoots it once at the floor point X,Y (cells), as a Ctrl+click
+//!   --hint X,Y: the shot shows the hint at window pixel X,Y (a right click's in the view,
+//!             a hover's on a player panel)
 //!   --route X,Y: the shot shows the route preview of a walk by the leader to X,Y (cells)
 //!   --walk X,Y: a formation walk to X,Y (cells) at start, as a left-leg click (the leader
 //!             walks there, the party following; in wizard mode the leader alone)
@@ -221,6 +226,8 @@ struct Args {
     /// A formation walk ordered at start: the leader walks here (cells), the party
     /// following.
     walk: Option<(f32, f32)>,
+    /// A shot shows the hint a right click at this window pixel would open.
+    hint: Option<(f32, f32)>,
     /// A shot shows the route preview the leader would walk to here (cells), whatever the
     /// ROUTE PREVIEW setting.
     route: Option<(f32, f32)>,
@@ -314,6 +321,11 @@ fn parse_args() -> Result<Args> {
                 let s = v()?;
                 let (x, y) = s.split_once(',').context("--walk X,Y")?;
                 a.walk = Some((x.parse()?, y.parse()?));
+            }
+            "--hint" => {
+                let s = v()?;
+                let (x, y) = s.split_once(',').context("--hint X,Y")?;
+                a.hint = Some((x.parse()?, y.parse()?));
             }
             "--route" => {
                 let s = v()?;
@@ -581,6 +593,24 @@ fn main() -> Result<()> {
                 };
                 let panel_of = |m| panels.as_ref().and_then(|p| p.rect_of(m, size));
                 sheets.update(&gpu, &world, &input, size, &panel_of, sc.panel, 0.0);
+                sheets.draw(&gpu, view, w, h);
+                if let Some(p) = &mut panels {
+                    let flipped = |m| sheets.is_open(m);
+                    p.update(&gpu, &world, &controls, size, &flipped);
+                    p.draw(&gpu, view, w, h);
+                }
+                let hint = args.hint.and_then(|c| {
+                    let at = HintAt {
+                        world: &world,
+                        cam: &cam,
+                        sheets: &sheets,
+                        panels: panels.as_ref(),
+                        hud: &hud,
+                        size,
+                    };
+                    let mode = |m: usize| controls.get(m).and_then(|c| c.mode);
+                    at.hint(c).or_else(|| at.panel_hint(c, mode))
+                });
                 let v = View {
                     held,
                     menu: (args.wizard)
@@ -591,13 +621,8 @@ fn main() -> Result<()> {
                     cursor: None,
                     menu_band: panels.as_ref().and_then(|p| menu_band(p, &sheets, size)),
                     scale: sc.plaque,
+                    hint: hint.as_deref().zip(args.hint),
                 };
-                sheets.draw(&gpu, view, w, h);
-                if let Some(p) = &mut panels {
-                    let flipped = |m| sheets.is_open(m);
-                    p.update(&gpu, &world, &controls, size, &flipped);
-                    p.draw(&gpu, view, w, h);
-                }
                 hud.update(&gpu, &world, &v, size, cam.zoom);
                 hud.draw(&gpu, view, w, h, cam.zoom);
             }
@@ -673,6 +698,7 @@ fn main() -> Result<()> {
         volumes: None,
         route_preview: None,
         still: None,
+        hint: None,
     };
     app.follow_held();
     event_loop.run_app(&mut app)?;
@@ -801,8 +827,11 @@ struct App {
     /// with PATHFINDING on or off; the walk's points (None: no way).
     route_preview: Option<RoutePreview>,
     /// Where the pointer came to rest and when (window pixels): the route preview waits for
-    /// it to stay there `ROUTE_DWELL` seconds.
+    /// it to stay there (`App::track_still`).
     still: Option<((f32, f32), Instant)>,
+    /// The hint a right click opened (design.md, Hints): its text and the window pixel it was
+    /// asked for at; closed by the next right click, a left click or Esc.
+    hint: Option<(String, (f32, f32))>,
 }
 
 /// What a route preview was planned for (`App::route_preview`).
@@ -899,15 +928,97 @@ const TOOL_DAMAGE: u32 = 25;
 
 /// The route preview: a thin dashed line, this wide (window pixels, below 1 drawn fainter),
 /// in dashes and gaps this long (window pixels), this colour and opacity, shown once the
-/// pointer has rested on a walk target `ROUTE_DWELL` seconds (moving more than `ROUTE_STILL`
-/// window pixels starts the wait again), fading in over `ROUTE_FADE` seconds.
+/// pointer has rested on a walk target `ROUTE_DWELL` seconds (`STILL`), fading in over
+/// `ROUTE_FADE` seconds.
 const ROUTE_WIDTH: f32 = 1.3;
 const ROUTE_DASH: (f32, f32) = (5.0, 4.0);
 const ROUTE_COLOUR: [u8; 3] = [0x9A, 0x12, 0x12];
 const ROUTE_ALPHA: f32 = 0.6;
 const ROUTE_DWELL: f32 = 0.2;
-const ROUTE_STILL: f32 = 3.0;
 const ROUTE_FADE: f32 = 0.1;
+
+/// The pointer is at rest while it stays within this many window pixels (`App::still`).
+const STILL: f32 = 3.0;
+
+/// What hints look at (`HintAt::hint`): the world, the view and the panels over it.
+struct HintAt<'a> {
+    world: &'a World,
+    cam: &'a Camera,
+    sheets: &'a Sheets,
+    panels: Option<&'a Panels>,
+    hud: &'a Hud,
+    size: (u32, u32),
+}
+
+impl HintAt<'_> {
+    /// The right-click hint for window pixel `c` (design.md, Hints): the name of the item or
+    /// creature there in the view, if its cell is lit. None on the panels and sheets (a
+    /// sheet shows what its items are; a panel's parts have hover hints, `panel_hint`).
+    fn hint(&self, c: (f32, f32)) -> Option<String> {
+        let (world, size) = (self.world, self.size);
+        let covered = self.hud.covers(c, size, self.cam.zoom)
+            || self.panels.is_some_and(|q| q.covers(c, size))
+            || self.sheets.covers(c, size);
+        if covered || world.party.is_empty() {
+            return None;
+        }
+        // what the picture shows: an object in a lit cell (dim or bright); in a dark one it
+        // is a black shape, and a name would give it away
+        let i = pick_where(world, self.cam, size, c, |_, o| {
+            (o.beh.monster || (o.item_kind().is_some() && !o.carried))
+                && world
+                    .level
+                    .light(o.x.div_euclid(CELL), o.y.div_euclid(CELL))
+                    > 0
+        })?;
+        world.name_of(i)
+    }
+
+    /// The hover hint for window pixel `c` on a player panel: what the body part there does
+    /// for its member, whose cursor mode is `mode(m)` (where the figure shows; not on a
+    /// panel flipped to its sheet).
+    fn panel_hint(&self, c: (f32, f32), mode: impl Fn(usize) -> Option<Mode>) -> Option<String> {
+        let (m, b) = self
+            .panels?
+            .hit(c, self.size)
+            .filter(|&(m, _)| !self.sheets.is_open(m))?;
+        let body = self
+            .world
+            .portraits()
+            .get(m)
+            .is_some_and(|&p| player_panel::shows_body(p));
+        b.filter(|_| body)
+            .map(|b| button_hint(self.world, m, b, mode(m)).to_string())
+    }
+}
+
+/// Hover hints (a player panel's parts) show once the pointer has rested this many seconds
+/// (design.md, Hints).
+const HINT_DWELL: f32 = 0.2;
+
+/// What body part `b` on member `m`'s player panel does with cursor mode `mode` lit, for its
+/// hint: as `World::panel_press` decides (with the left arm lit, the right arm throws the
+/// hand item, and the head eats or drinks food or a flask in the hand at once).
+fn button_hint(world: &World, m: usize, b: Button, mode: Option<Mode>) -> &'static str {
+    let hand = world
+        .slot(m, HAND)
+        .and_then(|i| world.level.objects.get(i))
+        .and_then(|o| o.item_kind());
+    let attack = mode == Some(Mode::AttackUse);
+    match b {
+        Button::RingForward => "NEXT ITEM",
+        Button::RingBack => "PREVIOUS ITEM",
+        Button::Walk => "WALK",
+        Button::Formation => "LEAD THE PARTY",
+        Button::AttackUse => "ATTACK OR USE",
+        Button::Take if attack && hand.is_some() => "THROW",
+        Button::Take => "TAKE OR OPERATE",
+        Button::Head if attack && matches!(hand, Some(ItemKind::Food | ItemKind::Flask)) => {
+            "EAT OR DRINK IT NOW"
+        }
+        Button::Head => "READ, EAT OR DRINK",
+    }
+}
 
 /// The walker's figure the route line keeps off: half its width and its height above the
 /// feet, in retail pixels.
@@ -1773,6 +1884,66 @@ impl App {
     /// pointer has rested on a target a click would walk to (`ROUTE_DWELL`, `click_walk`), the line along the way the walker would take, in window
     /// pixels, and its opacity (fading in); none when there is no way. Planned only then,
     /// and again when the walker, its position, the target or the tick changes.
+    /// Note where the pointer comes to rest (`App::still`), once a frame: moving more than
+    /// `STILL` window pixels starts the rest again.
+    fn track_still(&mut self) {
+        let Some(c) = self.cursor else {
+            self.still = None;
+            return;
+        };
+        match self.still {
+            Some((p, _)) if (p.0 - c.0).hypot(p.1 - c.1) <= STILL => {}
+            _ => self.still = Some((c, Instant::now())),
+        }
+    }
+
+    /// How long the pointer has rested, in seconds (0 off the window).
+    fn rested(&self) -> f32 {
+        self.still.map_or(0.0, |(_, t)| t.elapsed().as_secs_f32())
+    }
+
+    /// The hover hint on a player panel (`HintAt::panel_hint`), once the pointer has rested
+    /// `HINT_DWELL` seconds there: its text and the pointer. None while a right-click hint
+    /// is open, an item is on the cursor or a drag is under way.
+    fn panel_hover(&self) -> Option<(String, (f32, f32))> {
+        if self.rested() < HINT_DWELL
+            || self.hint.is_some()
+            || self.held.is_some()
+            || self.drag.is_some()
+        {
+            return None;
+        }
+        let (st, c) = (self.state.as_ref()?, self.cursor?);
+        let at = HintAt {
+            world: &self.world,
+            cam: &self.cam,
+            sheets: &st.sheets,
+            panels: st.panels.as_ref(),
+            hud: &st.hud,
+            size: st.win.size(),
+        };
+        let mode = |m: usize| self.panel_input.get(m).and_then(|c| c.mode);
+        Some((at.panel_hint(c, mode)?, c))
+    }
+
+    /// The hint for what is under the pointer (`HintAt::hint`): None with the menu open, a
+    /// message up or the game over, or where there is nothing to name.
+    fn hint_here(&self) -> Option<String> {
+        if self.menu.is_open() || self.paused() {
+            return None;
+        }
+        let (st, c) = (self.state.as_ref()?, self.cursor?);
+        let at = HintAt {
+            world: &self.world,
+            cam: &self.cam,
+            sheets: &st.sheets,
+            panels: st.panels.as_ref(),
+            hud: &st.hud,
+            size: st.win.size(),
+        };
+        at.hint(c)
+    }
+
     /// Who would walk where for the click under the pointer: a walk, the formation's lead,
     /// and every order that walks up to its object or point first (take, pull, use, read,
     /// drink, attack, put); None when the click walks nowhere.
@@ -1801,15 +1972,7 @@ impl App {
 
     fn route_line(&mut self, (w, h): (u32, u32)) -> (Vec<(f32, f32)>, f32) {
         let none = (Vec::new(), 0.0);
-        let Some(c) = self.cursor else {
-            self.still = None;
-            return none;
-        };
-        match self.still {
-            Some((p, _)) if (p.0 - c.0).hypot(p.1 - c.1) <= ROUTE_STILL => {}
-            _ => self.still = Some((c, Instant::now())),
-        }
-        let rest = self.still.map_or(0.0, |(_, t)| t.elapsed().as_secs_f32()) - ROUTE_DWELL;
+        let rest = self.rested() - ROUTE_DWELL;
         if rest < 0.0 || !self.settings.route_preview() || self.menu.is_open() || self.paused() {
             return none;
         }
@@ -2231,7 +2394,7 @@ impl App {
     /// sheets, else leave the tool; false when there was nothing to close. The cursor mode
     /// stays (a second press of its part deselects it, D-C23).
     fn escape(&mut self) -> bool {
-        if self.shown.take().is_some() || self.held.take().is_some() {
+        if self.hint.take().is_some() || self.shown.take().is_some() || self.held.take().is_some() {
             return true;
         }
         if self.state.as_mut().is_some_and(|s| s.sheets.close_all()) {
@@ -2413,7 +2576,8 @@ impl ApplicationHandler for App {
                 button: MouseButton::Left,
                 ..
             } => {
-                // a press that picks an item up may become a drag
+                // a press that picks an item up may become a drag; it closes the hint
+                self.hint = None;
                 let before = self.held;
                 let at = self.spot();
                 self.click();
@@ -2446,13 +2610,24 @@ impl ApplicationHandler for App {
                 button: MouseButton::Right,
                 ..
             } => {
-                // right click: on a member's player panel, flip its corner to the member's
-                // sheet (retail opens that member's inventory screen, clearing the lit part:
-                // `$A730`); on a sheet, flip it back to the panel; anywhere, put the cursor
-                // item back; at the game over, any button starts the new game
+                // right click: with an item on the cursor, put it back; else close the open
+                // hint, or open the hint for what is under the pointer in the view (a lit
+                // item or creature: design.md, Hints); else on a member's player panel flip
+                // its corner to the member's sheet (retail opens
+                // that member's inventory screen, clearing the lit part: `$A730`), on a sheet
+                // flip it back to the panel; at the game over, any button starts the new game
                 if self.game_over() {
                     self.new_game();
                     return;
+                }
+                if self.held.is_none() {
+                    if self.hint.take().is_some() {
+                        return;
+                    }
+                    if let (Some(t), Some(c)) = (self.hint_here(), self.cursor) {
+                        self.hint = Some((t, c));
+                        return;
+                    }
                 }
                 self.held = None;
                 self.drag = None;
@@ -2509,7 +2684,13 @@ impl ApplicationHandler for App {
                     glow: self.panel_input.iter().map(|c| c.glow).collect(),
                 };
                 let size = self.state.as_ref().map_or((1, 1), |s| s.win.size());
+                self.track_still();
                 let (route, route_alpha) = self.route_line(size);
+                let hover = self.panel_hover();
+                let hint = (self.hint.as_ref())
+                    .map(|(t, p)| (t.as_str(), *p))
+                    .or(hover.as_ref().map(|(t, p)| (t.as_str(), *p)))
+                    .filter(|_| !self.menu.is_open() && !self.paused());
                 let Some(s) = &mut self.state else { return };
                 s.hud.set_scale(sc.plaque);
                 let pal = self.world.data.levels[self.world.level.index].palette;
@@ -2550,6 +2731,7 @@ impl ApplicationHandler for App {
                         .as_ref()
                         .and_then(|p| menu_band(p, &s.sheets, size)),
                     scale: sc.plaque,
+                    hint,
                 };
                 s.menu.update(&s.win.gpu, &self.menu, &self.settings, &sc);
                 let Some(frame) = s.win.frame() else { return };

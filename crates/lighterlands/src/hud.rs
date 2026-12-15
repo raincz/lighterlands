@@ -39,9 +39,20 @@ pub struct View<'a> {
     pub menu_band: Option<(i32, i32)>,
     /// The plaque scale (the WIZARD panel's, unless its band is too low for it).
     pub scale: u32,
+    /// A hint (design.md, Hints): its text and the window pixel it was asked for at (a right
+    /// click), shown above and right of it.
+    pub hint: Option<(&'a str, (f32, f32))>,
 }
 
 type Rect = (i32, i32, i32, i32);
+
+/// A hint's distance from where it was asked for, in window pixels, right and up.
+const HINT_GAP: f32 = 12.0;
+/// A hint's text colour and its margin inside the wash's solid part (retail pixels).
+const HINT_INK: [u8; 3] = [0xF0, 0xE0, 0xB0];
+const HINT_PAD: i32 = 2;
+/// A hint's wash: colour, how far it fades out beyond the text's box (retail pixels), opacity.
+const HINT_WASH: ([u8; 3], f32, f32) = ([0x10, 0x0C, 0x08], 6.0, 0.88);
 
 /// An item box: 1 px bevels around 16×16 (a 16×16 icon at 1:1).
 const BOX: i32 = 18;
@@ -53,6 +64,11 @@ pub struct Hud {
     menu: Overlay,
     held: Overlay,
     message: Overlay,
+    hint: Overlay,
+    /// The UI font, for the hint's text.
+    font: Option<ui::Font>,
+    /// The hint shown (its text and scale), so it is composed again only when it changes.
+    hint_shown: Option<(String, u32)>,
 }
 
 impl Hud {
@@ -68,13 +84,21 @@ impl Hud {
             menu: overlay(Anchor::TopRight)?,
             held: overlay(Anchor::TopLeft)?,
             message: overlay(Anchor::Center)?,
+            hint: overlay(Anchor::TopLeft)?,
+            font: ui::Font::load(dir),
+            hint_shown: None,
         })
     }
 
     /// Draw every panel at `scale` screen pixels per panel pixel (the plaque scale,
     /// `settings::Scales`).
     pub fn set_scale(&mut self, scale: u32) {
-        for o in [&mut self.menu, &mut self.held, &mut self.message] {
+        for o in [
+            &mut self.menu,
+            &mut self.held,
+            &mut self.message,
+            &mut self.hint,
+        ] {
             o.scale = Some(scale as f32);
         }
     }
@@ -114,6 +138,48 @@ impl Hud {
             None => self.held.set_canvas(gpu, None),
         }
         self.message.set_message(gpu, v.message);
+        self.update_hint(gpu, v, size);
+    }
+
+    /// The hint: its text in the small font, no plaque, on a dark wash that dissolves into
+    /// the view on every side (`HINT_WASH`), above and right of where it was asked for.
+    fn update_hint(&mut self, gpu: &Gpu, v: &View, (w, h): (u32, u32)) {
+        let Some((text, at)) = v.hint else {
+            self.hint.set_canvas(gpu, None);
+            self.hint_shown = None;
+            return;
+        };
+        let scale = v.scale.max(1);
+        let shown = Some((text.to_string(), scale));
+        if self.hint_shown != shown {
+            let f = self.font.as_ref();
+            let (tw, th) = f.map_or((0, 0), |f| (f.width(text), f.height()));
+            let mut c = Canvas::new((tw + 2 * HINT_PAD) as u32, (th + 2 * HINT_PAD) as u32);
+            // the wash under the text, as translucent as the backdrop that carries it on
+            c.fill(0, 0, c.w, c.h, HINT_WASH.0);
+            let a = (HINT_WASH.2 * 255.0).round() as u8;
+            for y in 0..c.h {
+                for x in 0..c.w {
+                    c.set_alpha(x, y, a);
+                }
+            }
+            c.text(f, HINT_PAD, HINT_PAD, text, HINT_INK);
+            self.hint.set_canvas(gpu, Some(&c));
+            self.hint_shown = shown;
+        }
+        let fade = HINT_WASH.1 * scale as f32;
+        self.hint.backdrop = Some(ui::Backdrop {
+            colour: HINT_WASH.0,
+            alpha: HINT_WASH.2,
+            solid: [0.0; 4],
+            fade: [fade; 4],
+        });
+        if let Some((_, _, hw, hh)) = self.hint.rect(w, h, 1.0) {
+            // clear of the window's edges by the wash
+            let x = (at.0 + HINT_GAP).min(w as f32 - hw - fade).max(fade);
+            let y = (at.1 - hh - HINT_GAP).max(fade).min(h as f32 - hh - fade);
+            self.hint.anchor = Anchor::At(x as i32, y as i32);
+        }
     }
 
     /// How a sign's message is shown on a level in `palette`: retail's box in that palette's
@@ -124,7 +190,7 @@ impl Hud {
 
     /// Draw the panels over the finished frame.
     pub fn draw(&self, gpu: &Gpu, view: &ll_render::wgpu::TextureView, w: u32, h: u32, z: f32) {
-        for o in [&self.menu, &self.held, &self.message] {
+        for o in [&self.menu, &self.held, &self.message, &self.hint] {
             o.draw(gpu, view, w, h, z);
         }
     }

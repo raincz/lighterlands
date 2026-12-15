@@ -421,7 +421,7 @@ impl Art {
 /// is shading and the emblem's cape (drawn on a dithered ground), and stays.
 /// Does picture `p` show the figure, whose parts are buttons? The face, the away emblem and
 /// the skull hide it: a click there only makes the member the leader (D-C23).
-fn shows_body(p: Portrait) -> bool {
+pub(crate) fn shows_body(p: Portrait) -> bool {
     matches!(p, Portrait::Leader | Portrait::Figure)
 }
 

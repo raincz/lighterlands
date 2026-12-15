@@ -1189,20 +1189,19 @@ pub fn describe_parts(world: &World, m: usize, i: usize) -> (String, String) {
         }
         _ => {}
     }
-    let name = o.type_name.to_uppercase();
+    // its name from the game's names table (`World::name_of`), as its hint shows it
+    let name = world
+        .name_of(i)
+        .unwrap_or_else(|| o.type_name.to_uppercase());
     let it = o.beh.item;
     let detail = match it.map(|it| it.kind) {
         Some(ItemKind::Torch) => format!("FUEL {}{}", o.charges, if o.lit { " LIT" } else { "" }),
         Some(ItemKind::Food) => format!("FOOD +{}", o.charges),
-        Some(ItemKind::Flask) => {
-            let pot = &world.rules.rules().potions.frames;
-            let what = pot.get(o.frame as usize).map_or("?", String::as_str);
-            format!("{} {}", what.to_uppercase(), o.charges)
-        }
+        // the name says which potion (or water, or empty)
+        Some(ItemKind::Flask) => format!("POWER {}", o.charges),
         Some(ItemKind::Key) => format!("CODE {}", o.code),
-        Some(ItemKind::Coin) => ["GOLD", "SILVER", "COPPER"]
-            .get(o.frame as usize)
-            .map_or(String::new(), |s| s.to_string()),
+        // the name says which metal
+        Some(ItemKind::Coin) => String::new(),
         Some(ItemKind::Shield) => format!(
             "ARMOUR {}",
             world.rules.rules().armour.shields.at(o.frame as i32)

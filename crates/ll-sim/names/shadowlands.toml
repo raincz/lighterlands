@@ -1,0 +1,56 @@
+# Shadowlands: the names hints show (design.md, Hints; `crate::names`). The user's
+# to write: these are Claude's drafts (2026-12-15), from the manual (manual.md, Names) and
+# the icons; a trailing "?" marks a pure guess. In retail's small font: capitals, digits and
+# a little punctuation only.
+#
+# Keys are the bake's type names (`types.json`). A string names the type whatever its state;
+# a list names each inventory icon the item can show (`World::item_icon`: by frame, or a
+# torch's state, a scroll's spell icon), the last entry standing for any icon past it. In a
+# scroll's name "{spell}" is its spell's name; a scroll that shows the blank icon (spent, or
+# above its holder's magic level) takes the first entry, so the hint gives no more away than
+# the icon.
+
+[items]
+tsword = ["SWORD", "LONG SWORD?", "BROADSWORD?", "RAPIER?"]
+taxe = "AXE"
+tdaxe = "DOUBLE AXE"
+thammer = "HAMMER"
+tdagger = "DAGGER"
+tstaff = "STAFF"
+tstick = "STICK"
+tbow = "BOW"
+# round wooden, black, ornate, kite, red and black
+shield = ["ROUND SHIELD", "BLACK SHIELD?", "ORNATE SHIELD?", "KITE SHIELD", "RED SHIELD?"]
+tcoin = ["GOLD COIN", "SILVER COIN", "COPPER COIN"]
+# potions: rules `potions.frames` (empty, water, force, strength, armour, heal)
+tflask = [
+  "EMPTY FLASK", "FLASK OF WATER", "FORCE POTION", "STRENGTH POTION", "ARMOUR POTION",
+  "HEALING POTION",
+]
+tfood = ["BREAD", "CHICKEN", "STEAK", "APPLE", "CARROT"]
+# three gold, three silver, an odd one, the great key
+tkey = [
+  "GOLD KEY?", "GOLD KEY?", "GOLD KEY?", "SILVER KEY?", "SILVER KEY?", "SILVER KEY?",
+  "TWISTED KEY?", "GREAT KEY?",
+]
+# icons: lit, burnt out, unlit
+ttorch = ["LIT TORCH", "BURNT-OUT TORCH", "TORCH"]
+tchest = "CHEST"
+tbook = "SPELLBOOK"
+tscroll = ["BLANK SCROLL", "{spell} SCROLL"]
+tbones = "BONES"
+
+[monsters]
+monster1 = "HELLHOUND"
+monster2 = "SNAKE"
+monster3 = "FIREBIRD"
+monster4 = "MINOTAUR"
+monster5 = "CROW"
+monster6 = "SCORPION"
+monster7 = "SKELETON"
+tmummy = "MUMMY"
+trat = "RAT"
+tfireman = "INCENDERA"
+tvalk = "VALKYRIE"
+tanubis = "ANUBIS"
+tlyncher = "THE OVERLORD"

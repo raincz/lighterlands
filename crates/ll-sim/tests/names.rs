@@ -1,0 +1,83 @@
+//! The names tables (`names/<game>.toml`) against the bakes: every type they name exists
+//! there as an item or a monster, and every item and monster type has a name.
+
+use ll_sim::Game;
+
+mod common;
+
+#[test]
+fn tables_match_the_bakes() {
+    for g in Game::ALL {
+        let Some(data) = common::data(g) else {
+            continue;
+        };
+        let (items, monsters) = ll_sim::names::named_types(g);
+        let kind = |t: &str| {
+            data.types
+                .get(t)
+                .map(|d| (d.behaviour.item.is_some(), d.behaviour.monster))
+        };
+        for t in &items {
+            assert_eq!(
+                kind(t).map(|k| k.0),
+                Some(true),
+                "{}: {t} isn't an item",
+                g.id()
+            );
+        }
+        for t in &monsters {
+            assert_eq!(
+                kind(t).map(|k| k.1),
+                Some(true),
+                "{}: {t} isn't a monster",
+                g.id()
+            );
+        }
+        for (t, d) in &data.types {
+            if d.behaviour.item.is_some() {
+                assert!(
+                    items.contains(&t.as_str()),
+                    "{}: item {t} has no name",
+                    g.id()
+                );
+            }
+            if d.behaviour.monster {
+                assert!(
+                    monsters.contains(&t.as_str()),
+                    "{}: monster {t} has no name",
+                    g.id()
+                );
+            }
+        }
+    }
+}
+
+/// A few names as the hints show them: by the icon, a scroll with its spell, a blank one.
+#[test]
+fn names_by_state() {
+    let Some(mut w) = common::kitted_wizard_in("#####\n#...#\n#####", 1.5, 1.5) else {
+        return;
+    };
+    let at = |c: f32| (c * ll_sim::CELL as f32) as i32;
+    let coin = w.place("tcoin", at(2.5), at(1.5), serde_json::json!(null));
+    w.level.objects[coin].frame = 2;
+    assert_eq!(w.name_of(coin).as_deref(), Some("COPPER COIN"));
+    let fireball = w.place(
+        "tscroll",
+        at(2.5),
+        at(1.5),
+        serde_json::json!({"spell": 0, "charges": 50}),
+    );
+    assert_eq!(w.name_of(fireball).as_deref(), Some("FIREBALL SCROLL"));
+    let spent = w.place(
+        "tscroll",
+        at(2.5),
+        at(1.5),
+        serde_json::json!({"spell": 0, "charges": 1}),
+    );
+    assert_eq!(w.name_of(spent).as_deref(), Some("BLANK SCROLL"));
+    let rat = w.place("trat", at(3.5), at(1.5), serde_json::json!(null));
+    assert_eq!(w.name_of(rat).as_deref(), Some("RAT"));
+    let table = w.place("ttable", at(3.5), at(1.5), serde_json::json!(null));
+    assert_eq!(w.name_of(table), None);
+}

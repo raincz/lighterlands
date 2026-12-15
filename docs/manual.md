@@ -25,7 +25,7 @@ Verdicts: **agrees**; **contradicts** (what the code does, with the doc section)
 | Incendera, the "burning men" | `tfireman` | flame figure, emits light |
 | the Undead, skeletons | `monster7`; also `tmummy` | `monster7`'s sprite is a skeleton with shield; both have the undead bit (magic.md, Summary) |
 | rats, scorpions, snakes | `trat`, `monster6`, `monster2` | balance.md already names scorpions and snakes from the sprites |
-| — | `monster5` (crows), `monster3` | not in the manual; `monster3` (a small flying light-emitting creature, no instances) is unnamed |
+| — | `monster5` (crows), `monster3` | not in the manual; `monster3` (a small flying light-emitting creature, no instances) is unnamed; our names table calls it FIREBIRD (monsters.md) |
 
 The manual's "Undead" covers more than the code's undead bit: `monster1`'s death frames show bones but it isn't undead in the code.
 

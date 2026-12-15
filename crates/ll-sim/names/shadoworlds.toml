@@ -1,0 +1,44 @@
+# Shadoworlds: the names hints show (see shadowlands.toml for the format). Claude's
+# drafts (2026-12-15) from the catalogue in shadoworlds.md, whose names are descriptive, not
+# the game's; most are guesses.
+
+[items]
+tsword = "COMBAT KNIFE?"
+taxe = "AXE?"
+tdaxe = "DOUBLE AXE?"
+thammer = "HAMMER?"
+tdagger = "KNIFE?"
+tstaff = "ROD?"
+tstick = "BATON?"
+tbow = "PISTOL"
+shield = "ARMOUR?"
+tcoin = "CREDIT CHIP"
+tflask = "VIAL?"
+tfood = "RATION?"
+tkey = "KEYCARD"
+ttorch = "LAMP BULB?"
+tchest = "EQUIPMENT CRATE"
+tbook = "FIRST-AID KIT"
+tscroll = ["BLANK DISK?", "{spell} DISK?"]
+tbones = "REMAINS?"
+tstock = "GUN BODY"
+tbarrel = ["GUN ROD?", "GUN TUBE?", "GUN CLIP?"]
+tbattery = "BATTERY"
+
+[monsters]
+monster1 = "GUN DRONE?"
+monster2 = "ALIEN SNAKE?"
+monster3 = "FLYER?"
+monster4 = "PROBE?"
+monster5 = "COMBAT MECH?"
+monster6 = "LARVA?"
+monster7 = "MUTANT SOLDIER?"
+tmummy = "HEAVY DROID?"
+trat = "BURROWER?"
+tvalk = "HORNED ALIEN?"
+tanubis = "ANDROID?"
+tfireman = "FIRE ALIEN?"
+tlyncher = "OVERLORD?"
+teggs = "ALIEN POD?"
+talien2 = "BLUE ALIEN?"
+talien3 = "RED ALIEN?"

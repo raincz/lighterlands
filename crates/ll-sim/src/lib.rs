@@ -18,6 +18,7 @@ pub mod light;
 pub mod logic;
 pub mod magic;
 pub mod monster;
+pub mod names;
 pub mod panel;
 pub mod party;
 pub mod path;
