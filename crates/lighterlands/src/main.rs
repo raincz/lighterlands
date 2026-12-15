@@ -107,7 +107,9 @@
 //!       2 OPERATE    use the clicked lever, switch, plate, lock, slot, door or secret wall,
 //!                    with no checks
 //!       3 INSPECT    show what the clicked object is: state, parameters, gate wiring,
-//!                    pending events
+//!                    pending events; on a party member, what decides whether it walks
+//!                    (position, step, weight, target, route, orders, states, the next
+//!                    step free or what blocks it)
 //!       4 DAMAGE     hit the clicked monster for 25 hit points (Shift+click: kill it); it
 //!                    dies as from a blow, playing its death and dropping what it carries
 //!     and, in a game with magic, 5 RECHARGE (click or press 5): every scroll the wizard
@@ -1931,8 +1933,14 @@ impl App {
                 }
             }
             Some(Tool::Inspect) => {
-                if let Some(i) = self.hovered() {
-                    self.shown = Some(self.world.describe(i));
+                // a party member: what decides whether it walks (a debug aid); else the object
+                let member = ll_input::pick_member(&self.world, &self.cam, size, c);
+                let lines = match member {
+                    Some(m) => Some(self.world.describe_member(m)),
+                    None => self.hovered().map(|i| self.world.describe(i)),
+                };
+                if let Some(lines) = lines {
+                    self.shown = Some(lines);
                     self.shown_sign = None;
                 }
             }
@@ -2919,6 +2927,8 @@ impl ApplicationHandler for App {
                 // the other buttons (middle, back, forward): any button starts the new game
                 self.new_game();
             }
+            // keys released while another window had the focus never arrive: none is held
+            WindowEvent::Focused(false) => self.controls.held.clear(),
             WindowEvent::MouseWheel { .. } if self.menu.is_open() => {}
             WindowEvent::MouseWheel { delta, .. } => {
                 let d = match delta {

@@ -806,6 +806,147 @@ impl World {
         self.enter_level(level);
     }
 
+    /// What decides whether member `m` walks, for the wizard's INSPECT tool (a debug aid):
+    /// where it is and how it steps, its walk (target, held heading, route), what keeps it
+    /// busy (order, the order waiting, action, attack, cast), its states, and the next step
+    /// toward where it heads: free, or what refuses it (walls; solid objects, carried ones
+    /// included, and members, overlapping the step but not where it stands).
+    pub fn describe_member(&self, m: usize) -> Vec<String> {
+        let Some(mb) = self.party.get(m) else {
+            return Vec::new();
+        };
+        let r = self.rules.rules();
+        let kg = |u: i32| u as f32 / r.party.weight_units_per_kg as f32;
+        let cells = |v: i32| v as f32 / CELL as f32;
+        let b = &mb.body;
+        let mut out = vec![
+            format!("{} (MEMBER {m}) LEVEL {}", mb.sheet.name, mb.level + 1).to_uppercase(),
+            format!(
+                "AT {:.3},{:.3} FACING {} STEP {:X}{}",
+                cells(b.x),
+                cells(b.y),
+                b.facing,
+                mb.step,
+                if mb.overloaded { " HALVED" } else { "" }
+            ),
+            format!(
+                "WEIGHT {:.2}/{:.2} KG{}",
+                kg(self.carried_weight(m)),
+                kg(r.party.capacity(mb.sheet.strength)),
+                if mb.overloaded { " OVERLOADED" } else { "" }
+            ),
+        ];
+        let pt = |p: Option<(i32, i32)>| {
+            p.map_or("-".to_string(), |(x, y)| {
+                format!("{:.3},{:.3}", cells(x), cells(y))
+            })
+        };
+        out.push(format!("TARGET {} HEADING {:?}", pt(mb.target), mb.heading).to_uppercase());
+        if let Some(rt) = &mb.route {
+            out.push(format!(
+                "ROUTE TO {} AIM {} {} STRETCHES{} FROM {}",
+                pt(Some(rt.goal)),
+                pt(Some(rt.aim())),
+                rt.points.len() + 1,
+                if rt.found { "" } else { " (NO WAY: STRAIGHT)" },
+                pt(Some(rt.from))
+            ));
+        }
+        let busy = [
+            mb.order.map(|o| format!("ORDER {:?}", o.act)),
+            mb.next.map(|o| format!("WAITING {:?}", o.act)),
+            mb.acting.map(|(a, t)| format!("ACTING {a:?} {t}")),
+            mb.attack.map(|_| "ATTACKING".to_string()),
+            mb.cast.as_ref().map(|_| "CASTING".to_string()),
+        ];
+        let busy: Vec<String> = busy.into_iter().flatten().collect();
+        out.push(if busy.is_empty() {
+            "NOT BUSY".to_string()
+        } else {
+            busy.join(" ").to_uppercase()
+        });
+        let states = [
+            (mb.life != Life::Alive, format!("{:?}", mb.life)),
+            (mb.asleep, "ASLEEP".into()),
+            (b.frozen, "FROZEN".into()),
+            (b.transit != 0, format!("TRANSIT {}", b.transit)),
+            (mb.fall.is_some(), "FALLING".into()),
+            (b.hidden, "HIDDEN".into()),
+            (mb.waited > 0, format!("WAITED {}", mb.waited)),
+        ];
+        let states: Vec<String> = states.into_iter().filter(|s| s.0).map(|s| s.1).collect();
+        if !states.is_empty() {
+            out.push(states.join(" ").to_uppercase());
+        }
+        // the next step toward where it heads
+        let from = (b.x, b.y);
+        let aim = mb.route.as_ref().map(|r| r.aim()).or(mb.target);
+        let dir = match (mb.heading, aim) {
+            (Some(d), _) => Some(d),
+            (None, Some((x, y))) => direction(x - from.0, y - from.1),
+            _ => None,
+        };
+        let half = collision::half_extents(b);
+        let inside: Vec<String> = (self.level.objects.iter().enumerate())
+            .filter(|(_, o)| o.beh.solid && !o.hidden && !o.gone)
+            .filter(|(_, o)| collision::overlap(from, half, (o.x, o.y), collision::half_extents(o)))
+            .map(|(i, o)| {
+                format!(
+                    "{} {i}{}",
+                    o.type_name,
+                    if o.carried { " CARRIED" } else { "" }
+                )
+            })
+            .collect();
+        if !inside.is_empty() {
+            out.push(format!("STANDS IN {}", inside.join(", ")).to_uppercase());
+        }
+        if let Some(d) = dir {
+            // the step it takes: halved while overloaded (`walk_tick`)
+            let div = r.party.overload_speed_div.max(1);
+            let step = if mb.overloaded {
+                (mb.step / div).max(1)
+            } else {
+                mb.step
+            };
+            let (sx, sy) = STEP[d as usize & 7];
+            let to = (from.0 + sx.signum() * step, from.1 + sy.signum() * step);
+            let mut why = Vec::new();
+            if !collision::wall_free(&self.level, to.0, to.1, half.0, half.1) {
+                why.push("WALL".to_string());
+            }
+            for (i, o) in self.level.objects.iter().enumerate() {
+                let oh = collision::half_extents(o);
+                if o.beh.solid
+                    && !o.hidden
+                    && !o.gone
+                    && collision::overlap(to, half, (o.x, o.y), oh)
+                    && !collision::overlap(from, half, (o.x, o.y), oh)
+                {
+                    let c = if o.carried { " CARRIED" } else { "" };
+                    why.push(format!("{} {i}{c}", o.type_name));
+                }
+            }
+            for (k, other) in self.party.iter().enumerate() {
+                let oh = collision::half_extents(&other.body);
+                if k != m
+                    && other.level == mb.level
+                    && !other.body.hidden
+                    && collision::overlap(to, half, (other.body.x, other.body.y), oh)
+                    && !collision::overlap(from, half, (other.body.x, other.body.y), oh)
+                {
+                    why.push(format!("MEMBER {k}"));
+                }
+            }
+            out.push(if why.is_empty() {
+                format!("NEXT STEP {d} FREE")
+            } else {
+                format!("NEXT STEP {d} BLOCKED BY {}", why.join(", ")).to_uppercase()
+            });
+        }
+        out
+    }
+
     /// The members on the current level.
     pub fn members_here(&self) -> impl Iterator<Item = &Member> {
         self.party.iter().filter(|m| m.level == self.level.index)
