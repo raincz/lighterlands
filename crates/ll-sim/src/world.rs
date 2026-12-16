@@ -292,7 +292,11 @@ impl Object {
     /// Made at run time (missiles, arrows, spell objects): its slot may be reused once it is
     /// gone (`World::alloc_object`).
     pub fn runtime(&self) -> bool {
-        self.beh.missile || self.beh.arrow || self.flight.is_some() || self.spell.is_some()
+        self.beh.missile
+            || self.beh.arrow
+            || self.beh.shot.is_some()
+            || self.flight.is_some()
+            || self.spell.is_some()
     }
 
     pub fn cell(&self) -> (i32, i32) {
@@ -453,6 +457,8 @@ pub struct World {
     pub(crate) sounds: Vec<crate::sound::Cue>,
     /// Ticks left of the settling mute after a level entry (`crate::sound`).
     pub(crate) sound_mute: u8,
+    /// A gun shot's sound waiting to play (`crate::guns`; not saved: at most 4 ticks).
+    pub(crate) gun_sound: Option<crate::guns::ShotSound>,
     /// The leader's footsteps sound (retail key F, on at start: party.md, Keys).
     pub footsteps: bool,
     /// The party's walks find their way (`crate::path`, the PATHFINDING Enhancement, D-C3);
@@ -496,6 +502,7 @@ impl World {
             day,
             sounds: Vec::new(),
             sound_mute: SETTLE_MUTE,
+            gun_sound: None,
             footsteps: true,
             pathfinding: true,
             read: None,
@@ -627,7 +634,7 @@ impl World {
                         o.invisible = false;
                     }
                 }
-                if o.beh.never_drawn {
+                if o.beh.never_drawn || f.undrawn {
                     o.invisible = true;
                 }
                 o
@@ -680,6 +687,8 @@ impl World {
         let left = std::mem::replace(&mut self.level, next);
         self.stored.insert(left.index, left);
         self.sound_mute = SETTLE_MUTE;
+        // a gun shot's sound still pending is dropped (D-W8)
+        self.gun_sound = None;
         self.sync_day_light();
         self.level.init();
     }
@@ -854,6 +863,7 @@ impl World {
     pub fn step(&mut self) {
         self.tick += 1;
         self.sound_mute = self.sound_mute.saturating_sub(1);
+        self.gun_sound_tick();
         // the day clock (`$B608`, at the start of every game tick, on any level); a phase
         // change sets retail's `light_dirty`, but the light is recomputed every tick anyway
         // (D-L5)
@@ -957,8 +967,16 @@ impl World {
                 let lit = self.level.light(cx, cy) != 0;
                 self.level.objects[i].on = lit;
             }
+            // a door's tick runs every 3rd game tick (sliding doors, portcullises), a swinging
+            // door's every 2nd (record +0x10 = 2 / 1: objects.md, Doors, Tick rate): it starts
+            // a requested move and steps its motion only then; levers and bricks every tick
+            let door_turn = match self.level.objects[i].beh.motion {
+                Some(Motion::Slide { .. } | Motion::Lift) => self.tick.is_multiple_of(3),
+                Some(Motion::Swing) => self.tick.is_multiple_of(2),
+                _ => true,
+            };
             // switches / levers / doors: apply requested state changes
-            if self.level.objects[i].change_requested {
+            if door_turn && self.level.objects[i].change_requested {
                 self.level.objects[i].change_requested = false;
                 let pulse = std::mem::take(&mut self.level.objects[i].pulse);
                 let o = &mut self.level.objects[i];
@@ -987,7 +1005,7 @@ impl World {
                     }
                 }
             }
-            if self.level.objects[i].door_step != 0 {
+            if door_turn && self.level.objects[i].door_step != 0 {
                 self.step_door(i);
             }
             if self.level.objects[i].request.is_some() {
@@ -1004,6 +1022,10 @@ impl World {
             }
             let o = &self.level.objects[i];
             if o.hidden || o.gone {
+                continue;
+            }
+            if o.beh.shot.is_some() {
+                self.shot_tick(i);
                 continue;
             }
             if o.beh.missile || o.flight.is_some() && !o.beh.arrow {
@@ -1073,6 +1095,7 @@ impl World {
                         target: oi,
                         action: 0,
                         gate: None,
+                        retry: false,
                     });
                 }
             }
@@ -1083,6 +1106,15 @@ impl World {
         while i < lvl.events.len() {
             if lvl.events[i].remaining > 0 {
                 lvl.events[i].remaining -= 1;
+                i += 1;
+                continue;
+            }
+            // a released gate's inverse waits for a door still moving or about to (`Event::retry`)
+            if lvl.events[i].retry
+                && lvl.objects.get(lvl.events[i].target).is_some_and(|o| {
+                    o.beh.door().is_some() && (o.door_step != 0 || o.change_requested)
+                })
+            {
                 i += 1;
                 continue;
             }

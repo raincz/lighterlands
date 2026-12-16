@@ -94,6 +94,9 @@ pub struct Party {
     pub death_layout_x: [i32; 2],
     pub death_layout_y: [i32; 2],
     pub death_layout_step: i32,
+    /// A dead member's bones show their member: frame = the member number (Shadoworlds' DNA
+    /// POD, four capsules in the member colours); else frame 0.
+    pub bones_frame_member: bool,
     pub creation: Creation,
     /// The new game's party: `template`, in order, as members 0–3.
     pub quick_start: QuickStart,
@@ -183,6 +186,8 @@ pub struct TemplateMember {
     #[serde(default)]
     pub given_name: Option<String>,
     pub combat_level: i32,
+    /// Ctrl `+0x3B`: Shadowlands' MAGIK LVL, Shadoworlds' TECH LVL (written `tech_level`).
+    #[serde(alias = "tech_level")]
     pub magic_level: i32,
     pub strength: i32,
     pub hp: i32,
@@ -321,6 +326,9 @@ pub struct Armour {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Force {
+    /// FORCE soaks damage (Shadowlands); else hits come straight off HP and FORCE is never
+    /// read for damage (Shadoworlds).
+    pub soaks: bool,
     pub soak_div: i32,
     pub soak_add: i32,
     /// The FORCE button's gain per drained point of an item, by magic level (interaction.md,
@@ -332,6 +340,9 @@ pub struct Force {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Survival {
+    /// Water falls every water period (Shadowlands); else it never changes (Shadoworlds:
+    /// always 70).
+    pub water_drains: bool,
     pub food_period: [u32; 2],
     pub water_period: [u32; 2],
     pub regen_period: [u32; 2],
@@ -345,8 +356,17 @@ pub struct Survival {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Potions {
-    /// What a flask's frame holds: `empty`, `water`, `force`, `strength`, `armour`, `heal`.
+    /// What a flask's frame holds: `empty`, `water`, `force`, `strength`, `armour`, `heal`,
+    /// `nutrient` (food + the power, capped at max food).
     pub frames: Vec<String>,
+    /// A flask's power by its frame, in place of its own `+0x1E` (Shadoworlds' fixed
+    /// amounts); empty: the flask's own power.
+    #[serde(default)]
+    pub power_by_frame: Vec<i32>,
+    /// A `nutrient` flask sets food to max food whatever its power (Shadoworlds' retail bug,
+    /// kept: shadoworlds-mechanics.md, Consumables).
+    #[serde(default)]
+    pub nutrient_fills: bool,
     pub water: i32,
     pub force_mul: i32,
     pub heal_mul: i32,
@@ -391,6 +411,22 @@ pub struct Items {
     /// Giving between members (`World::can_give`): the largest |dx| and |dy| between giver
     /// and receiver, inclusive.
     pub give_reach: [i32; 2],
+    /// Slot 16 exists and takes a shield (Shadowlands); else it takes nothing (Shadoworlds).
+    pub armour_slot: bool,
+    /// What a book's boxes take (Shadowlands' spell book: scrolls; Shadoworlds' medi kit,
+    /// the same type: food and flasks).
+    pub book_holds: Vec<crate::behaviour::ItemKind>,
+    /// An altar also restores items and recharges books (Shadowlands); else it only revives
+    /// (Shadoworlds' regenesis machine), ignoring anything but bones at no cost.
+    pub altar_restores: bool,
+    /// The types whose charges make a member's battery total (`World::battery`; Shadoworlds'
+    /// battery bar).
+    #[serde(default)]
+    pub battery_types: Vec<String>,
+    /// The types whose charge Shadoworlds' inventory screen shows after a held item's name,
+    /// "cc/mm" (module `+$37` bit 5: the pistol, the gun body, the battery; `$FF04`).
+    #[serde(default)]
+    pub charge_shown: Vec<String>,
 }
 
 /// balance.md "Magic".
@@ -557,20 +593,85 @@ impl Monsters {
     }
 }
 
-/// Shadoworlds guns (shadoworlds-mechanics.md "Combat and guns").
+/// Shadoworlds guns (shadoworlds-mechanics.md "Combat and guns"; `crate::guns`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Guns {
     /// By body frame (clamped past 3, D-T4), then barrel frame.
     pub body_damage: Table<[i32; 3]>,
     pub pistol_damage: i32,
+    /// Charge each shot takes off the hand item (`+0x1E`, before the allocation).
     pub charge_per_shot: i32,
+    /// Combat XP at each of the fire script's shot events (`$12186`), a burst's skipped ones
+    /// included.
     pub xp_per_shot: i32,
+    /// The pistol's fire script (`$11`) entry `+0x1D` by 8-way aim, then the same for a
+    /// pistol of frame ≠ 0 (`pistol_script_pos` `$1BCAE`). Firing clears the member's facing
+    /// to 0 (`$15D50`, `$13022`): the script has no `83 0`, and its poses lie past the
+    /// facing tables, right only at facing 0 (shadoworlds.md, Types).
+    pub pistol_entries: [u16; 16],
+    /// The gun body's fire script (`$0C`) entry by aim, then the burst entries (the shot frame
+    /// alone; `stock_script_pos` `$1BCBE`).
+    pub body_entries: [u16; 16],
+    /// The fire scripts: the pistol's and the gun body's (`cmd_attack` `$15CFE`, `$15D68`).
+    pub pistol_script: u8,
+    pub body_script: u8,
+    /// The gun body's type (`tstock`, 65), which fires from the hand with a barrel (`tbarrel`,
+    /// 66) in slot 1 (`$15CA8`–`$15CC2`).
+    pub body: String,
+    pub barrel: String,
+    /// The projectile type by body frame (clamped past the last, D-T4), then barrel frame
+    /// 0 / 1 / 2 (`gun_pick_projectile` `$1307A`).
+    pub body_shots: Vec<[String; 3]>,
+    /// The pistol's projectile.
+    pub pistol_shot: String,
+    /// (Body frame, barrel frame) pairs whose projectile starts a frame late (`+0x2A`, `$13140`).
+    #[serde(default)]
+    pub late_start: Vec<[i32; 2]>,
+    /// The barrel frame that sets burst mode (ctrl `+0x3A` bit 3, `$13144`).
+    pub burst_barrel: i32,
+    /// The reload count a burst shot sets, by body frame (`gun_burst_reload` `$13182`).
+    pub burst_reload: Table<u8>,
+    /// The projectile's speed toward the aim (`$12F48`); halved in burst mode (`$12DC4`).
+    pub shot_speed: i32,
+    /// The member's tick period through a run started by the command or a re-aim (`+0x10` =
+    /// `$200`: every 3rd game tick); a burst re-aim leaves it at 0 (every tick).
+    pub fire_period: u8,
+    /// What a recharge point refills (`twcharge+$15A`: battery, gun body, pistol).
+    pub recharges: Vec<String>,
+    /// Each projectile type's shot sound (`gun_sound_table` `$12F5A`): [effect, pitch slot,
+    /// delay]: played `delay + 1` ticks after the shot (`gun_sound_tick` `$131AE`).
+    #[serde(default)]
+    pub shot_sounds: BTreeMap<String, [u8; 3]>,
+    /// The sound of a projectile not in `shot_sounds` (the table's entry 8).
+    pub shot_sound: [u8; 3],
 }
 
 impl Guns {
     pub fn damage(&self, body_frame: i32, barrel_frame: i32) -> i32 {
         self.body_damage.at(body_frame)[barrel_frame.clamp(0, 2) as usize]
+    }
+
+    /// The pistol's fire script entry for aim `dir` (0–7, north clockwise) and pistol frame.
+    pub fn pistol_entry(&self, dir: u8, pistol_frame: u16) -> u16 {
+        let k = (dir & 7) as usize + if pistol_frame != 0 { 8 } else { 0 };
+        self.pistol_entries[k]
+    }
+
+    /// The gun body's fire script entry for aim `dir`, the burst one if `burst`.
+    pub fn body_entry(&self, dir: u8, burst: bool) -> u16 {
+        self.body_entries[(dir & 7) as usize + if burst { 8 } else { 0 }]
+    }
+
+    /// The projectile a gun body of `body_frame` fires with a barrel of `barrel_frame`.
+    pub fn body_shot(&self, body_frame: i32, barrel_frame: i32) -> &str {
+        let row = &self.body_shots[(body_frame.max(0) as usize).min(self.body_shots.len() - 1)];
+        &row[barrel_frame.clamp(0, 2) as usize]
+    }
+
+    /// The shot sound of projectile type `ty`: (effect, pitch slot, delay).
+    pub fn shot_sound(&self, ty: &str) -> [u8; 3] {
+        self.shot_sounds.get(ty).copied().unwrap_or(self.shot_sound)
     }
 }
 
@@ -654,8 +755,10 @@ impl Rules {
                 bail!("{name} is empty");
             }
         }
-        if self.guns.as_ref().is_some_and(|g| g.body_damage.is_empty()) {
-            bail!("guns.body_damage is empty");
+        if let Some(g) = &self.guns
+            && (g.body_damage.is_empty() || g.body_shots.is_empty() || g.burst_reload.is_empty())
+        {
+            bail!("guns.body_damage, body_shots and burst_reload must not be empty");
         }
         if self.party.template(&self.wizard.template).is_none() {
             bail!(

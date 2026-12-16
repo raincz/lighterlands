@@ -2,11 +2,17 @@
 # Format as shadowlands-amiga-skr.sym. Engine API block (a6) = $3C862.
 # Listing: tools/amiga_listing.py assets/extract/sw-amiga-prog-c560ce7c/main.bin assets/analysis/sw --symbols docs/symbols/shadoworlds-amiga.sym --api 0x3c862
 
+$1012   game_start_mode             [data] word: boot_menu result; 0 load, -1 default squad, 1 chosen squad; cleared after setup
 $1014   sw_visor_sync               per tick: each member's tvisor overlay copies hidden/highlight/position/facing/frame [C57]
 $1188   sw_visor_alloc              allocate a type-63 tvisor record for a member, ctrl+0xAC = its offset [C57]
 $11F2   sw_visor_free_all           free all tvisor records, ctrl+0xAC = -1 [C57]
 $1570   level_change_old_ticks      11 ticks of use_queue_run + game_tick_objects under the old level, unmuted (~1 frame per tick) [R4-sound 3]
+$1C58   item_type_names             [data] 'UNKNOWN', then (type, name) pairs from $1C60: FLARE, CRATE, KEY, DNA POD, MEDI KIT, ... BATTERY:
+$1CCE   item_frame_names            [data] per-type frame name blocks (pistol, barrel, gun body, cards, flask, food, keys, swords, spells, DNA POD by member)
+$1F86   message_box_modal           draw a message box ($1FC8), whole screen one closing button, modal_wait (mode 8) (SL $1C2C)
+$25A8   ui_font                     [data] the UI font, glyph c at $23A8 + 16*c (' '..'z'): 7 rows of a word, byte 14 the advance (0 = 4); DOS SW.EXE 0x112DE
 $2B72   text_box_print              typed text, sfx $0B per character while $2B68 is set
+$2D0E   text_glyph_draw             one glyph of ui_font into the 4 planes, one routine per colour (table $2D20)
 $318A   wall_remove_process         = SL $2A22, sfx $0C
 $32AE   gate_signal_one             = SL $2B46 [C59]
 $32F4   events_run_due              = SL $2B8C; queue $3E786 [C5]
@@ -20,7 +26,17 @@ $3526   gates_evaluate              = SL $2D9C; revert gates re-queue their inve
 $3588   gate_fire                   = SL $2DFE
 $361A   gate_revert                 = SL $2E90 (no fired test) [C59]
 $3FFA   cut_sprite_alt              [data] byte: level palette word ($3D124) != 0, set at $4252 [R3]
+$40C8   load_game_data              palettes; new game: sprites.pak, express.pak, day phase 1/1625, tick 0; default squad: faces.dat; text by language; names.dat
+$4164   text_file_table             [data] 5 pointers: text/french/german/italian/spanish.dat by $1B5BE
 $4908   sw_type_names               [data] 12-byte module names, type 1 at $4914, types 1-81 [C6]
+$4D36   party_place_start           = SL $42AC: start cell sprites.pak +$3A/$3B (5,2), +0x1B and ctrl+0x5C = 11
+$4D84   party_start_offsets         [data] 4 x (x,y) sub-cell bytes $40/$C0
+$4D8C   party_from_templates        leader from $3ED36; templates $3E988 -> objects 0-3, module and ctrl pointers
+$4E14   leader_swing_start          leader ctrl+0x2B bits 1/6 set, +0xAB = 0 (microphone swings down); game start, level entry, after every inventory close ($1AACA)
+$720C   blit16_xy                   d0,d1 -> screen address in *$1B5A8, then icon_blit16 (d7 rows)
+$7260   icon_blit16                 16-wide ST blit, colour 0 transparent (mask = OR of planes)
+$75B2   blit32_xy                   32-wide blit, rows of 4 planes x 4 bytes
+$9C60   icon_blit16_silhouette      the picked box's item as a flat white silhouette
 $AA0A   party_step_check            = SL $98F4
 $AA42   box_check_obj               api_fe, = SL $992C
 $AA64   box_check_solid             api_ba, = SL $994E (unused)
@@ -31,12 +47,40 @@ $B046   view_floor_occlusion        = SL $9EF0 (per view cell into $2C270) [R3]
 $B28C   draw_walls                  full wall pass: map bit5/4 set -> wall tile ($B3FE/$B448), clear -> cut sprite ($B496/$B4E0) [R3]
 $B334   redraw_walls                incremental wall pass via $B83A/$B85A (cut sprite $B532/$B5F0) [R3]
 $B8B0   select_cut_sprites          wireframe ($275F4/$27644) or base line ($27694/$276E4) by $3FFA
+$BA02   ui_prev_leader              [data] long: leader at the start of the panel click
+$BA06   ui_prev_mode                [data] word: cursor mode at the start of the panel click
+$BA08   panel_hit_panel             [data] word: panel hit (0-3 faces, 4 shared figure)
+$BA18   portrait_click              panel click: mode leave, leader change, button dispatch, right click -> inventory (SL $A5FA) [UI1]
+$BD0E   panel_button_dispatch       wake the leader ($100DC), run button d7 (SL $A7DA)
+$BD34   panel_button_jt             [data] 11 handlers: 0-6 figure (0/1 unreachable), 7/8 boxes, 9/10 ring arrows
+$BD60   panel_box_hand              box click, hand (slot 0): pick / swap / pass between members [UI2]
+$BD66   panel_box_slot1             box click, slot 1
+$BE96   ring_repeat_count           [data] word: 30-frame auto-repeat of the ring arrows
+$BE98   panel_btn_rotate_fwd        highlight 2, mode $C, ring forward ($16424)
+$BED8   panel_btn_rotate_back       highlight 4, mode $C, ring back ($16412)
+$BF18   panel_btn_walk              highlight $40, mode 9 -> 2
+$BF34   panel_btn_attack            highlight 8, mode 6; held > 30 with a torch: light / put out
+$C008   torch_hold_done             [data] byte
+$C00A   attack_hold_count           [data] word
+$C00C   panel_btn_take              highlight $10, mode 3 (put/throw branch at $C012 unreachable)
+$C05E   panel_btn_formation         highlight $20, mode 9 -> 4, formation-leader bit
+$C084   panel_btn_head              -> sw_lamp_hold_button (eat path at $C09A unreachable)
 $C0CC   sw_lamp_hold_button         hold > 30 interrupt calls: toggle the head lamp (ctrl+0x2A b7) if a charged battery [C54]
 $C108   lamp_on_beam_init           lamp switched on: ctrl+0xA2 = ctrl+0xA6 = own cell (to $C136) [W7]
-$C32E   cursor_mode_table           [data] panel cursor modes: $A examine (head), 6 attack/use (left arm), 2 walk (right arm), 4 legs [W7]
+$C13C   leader_cancel_action        clear walk/action bits, reset script unless asleep (SL $AA28)
+$C182   ui_mode_leave_jt            [data] api_52 per-mode leave routines (run on every panel click)
+$C1E2   portrait_hit_test           panels $15022, figure zones $1504C, face sub-zones $152BE via ui_hit_rect (SL $AABA)
+$C276   ui_over_panel               [data] byte: pointer over a panel
+$C278   ui_mouse_handler            frame-interrupt click handler (SL $AAEE)
+$C32E   cursor_mode_table           [data] cursor-mode handlers 0-$D: $A examine (head), 6 attack/use (left arm), 3 take (right arm), 2 walk (right leg), 4 formation walk (left leg), 5 put/throw (box), $D squad screen $528BE [W7, UI1]
 $C3A8   cursor_examine              mode $A handler: pointer -> map cell, calls beam_set_target [W7]
+$C4CA   ui_mode_rotate_repeat       cursor mode $C
+$C510   ui_mode_7                   cursor mode 7: left press -> mode 0; no writer of mode 7 found
+$C520   ui_saved_mode               [data] word: mode restored on release (SL $AD38)
+$C522   ui_mode_wait_release        cursor mode 9
 $C534   cursor_attack_use           mode 6 handler: pointer -> map cell, calls beam_set_target [W7]
 $CEB2   party_ptrs                  [data] api_102, the four member record pointers
+$CEC2   leader_swing_back           old leader's microphone swings back up
 $CEEA   time_of_day_tick            = SL $B608 with phases 30/1625/30/1625 ($CF28) [C17]
 $CF28   day_phase_lengths           [data] 4 words: 30, 1625, 30, 1625 [C17]
 $CF30   light_sources               SL $B646 [C55]
@@ -52,6 +96,7 @@ $DF52   beam_nonleader              non-leader: beam at ctrl+4 target object's c
 $DF9C   light_spread_dim            spread that only raises cells to dim [C55]
 $E0EE   cut_diamond                 23 longs
 $E14A   irq_frame_count             [data] word ++ per frame at $E2CA; cleared by level_entry_mute and by the irq during the view scroll
+$E1B8   panel_palette               [data] 16 ST words of the panel strip, loaded by the copper ($1A644)
 $E1F4   frame_interrupt             = SL $C612 + optional palette copy ($E1F2) [C12]
 $E2FE   cut_rule                    
 $E382   cut_mask_north              open corridor north (no N wall): clear E edges of columns x-1..x-6, up to 6 rows [R3]
@@ -68,8 +113,48 @@ $F92E   mouse_y                     [data] pointer y [W7]
 $FA3C   cursor_mode                 [data] current panel cursor mode [W7]
 $FB66   debug_print_max_frames      prints $1B386 at (0,0); no caller [C11]
 $FB98   drawlist_build              = SL $DE28/$DE76; skips type<0, +0x1B, +0x14 bits 0/3 ($FBE8) [R3-10]
+$FDB0   str_total_weight            [data] 'TOTAL WEIGHT:' (colour byte +1: 2, 11 overloaded) '000.00 KG.'
+$FDEA   inv_held_source_member      [data] word: member the held item was lifted from (its panel shows the name)
+$FDEC   formation_keys              F1-F5 -> preset, ignored in mode 2 (SL $E048)
+$FE2A   formation_select            d0 = preset: save grids to bank[cur], load bank[d0], mark labels [INV2]
+$FEA0   inv_draw_weight             per member: total weight, or the held item's name + charge in the source member's panel [INV1]
 $1000E  party_encumbrance           = SL $E178
-$10386  alt_game_loop               second game loop (entered when $3ED30 set): gun_sound_tick $1042C, game_tick_objects $1059C
+$100DC  leader_wake                 asleep leader: toggle sleep, wake script
+$102FE  inv_member_status           per member 0 dead, 1 away, 2 not visible, 3 out of range, 4 near/shown -> $101C6, relative to the shown member [INV2]
+$10386  inventory_screen            inventory screen loop (= SL $E5AA), entered when $3ED30 set: game ticks under it (gun_sound_tick $1042C, game_tick_objects $1059C), redraw, disk requester; exit -> leader = shown member [INV1]
+$10654  inv_close_handlers          [data] close handler per hold mode: 0 rts, 1 drop the held item ($106CA), 2 marker back ($10784)
+$10660  str_insert_save_disk        [data] 'Please Insert Disk For Game Save. [Ok][Cancel]'
+$10690  inv_container_flags         ctrl+0x2B b5 = hand item is a crate (2) or medi kit (15)
+$106CA  inv_close_drop_item         held item to the floor at the member whose slot it came from ($101C0) [INV2]
+$107A0  inv_input                   cursor mode $B handler: handler by hold mode $100CE (table $107DE), right press closes
+$107EA  inv_mode0                   nothing held: eye/disk, slot lift, formation cell, face select, presets
+$108EC  inv_show_member             d7 = member: $101AE/$3ED28, re-flood visibility from its cell
+$10936  inv_eye_disk                eye zones 0-3 toggle sleep ($100E6) once per press; zone 4 (disk) clears $100D1
+$10994  inv_mode1                   item held: injector zones -> party_consume, else drop ($10BBE)
+$10A9E  inv_held                    [data] long: held object pointer (hold mode 1) or marker word (2); <0 none
+$10AA2  inv_pick                    lift from a slot (z<$40) or content box (z>=$40, needs ctrl+0x2B b5); no status test [INV2]
+$10BB2  container_slot_offsets      [data] 6 words $12 $18 $1C $20 $22 $24
+$10BBE  inv_drop                    drop/swap into a slot (target status 4) or content box (no hand-type check: bug) [INV3]
+$10D82  inv_set_owner_contents      crate/medi kit: set +$16 owner in contents recursively
+$10DC6  inv_mode2                   formation marker held: drop/swap into a B1/B2 cell
+$10E8C  inv_unpack_bg               ByteKiller stream ending at $282C4 -> screen buffer $471F0
+$10EC6  inv_draw_eyes               eye (+$80 asleep), disk at (294,178), injector (+$80 animating)
+$10F7E  inv_draw_all                full redraw of the inventory screen
+$10FE6  str_load_save               [data] 'LOAD',1,'SAVE'
+$10FF0  str_save_or_load            [data] 'Save or Load ? [Save][Load][Cancel]'
+$11014  str_load_warning            [data] 'Warning! Current Game Will Be Lost ... [Cancel][Load]'
+$1105C  inv_draw_contents           content icons of each member's hand container
+$110D8  inv_draw_slot_icons         16 slot icons per member on the level
+$11132  inv_draw_markers            formation pawns $282C4+n*$80 at cell zone -(4,3)
+$1115E  inv_draw_slot_frames        frames for status-4 members; hand/slot-1 pair in member colour ($2B110)
+$11254  inv_item_detail_dead        WEIGHT/POWER item detail at (123,77); runs only in cursor_mode 1, which is never set
+$11338  inv_draw_levels             preset labels, item detail ($11254), level text ($11386), bars ($1144A)
+$11386  inv_levels_text             COMBAT LVL / TECH LVL per member, labels lit by ctrl+0x9E/+0x9C
+$1144A  inv_bars_all                inv_draw_bars for each member
+$11470  inv_draw_bars               HP, strength, food/70, battery bars of one member
+$114C4  inv_bar                     q = ((v*16/max)*22+8)/16 capped at 21; draws q+1 lit rows (none at v=0)
+$114FA  quarter_digits              [data] '00255075'
+$11502  two_digit_table             [data] '00'..'99'
 $115CA  tick_frame_start            [data] frame counter at tick start [C9]
 $115CC  tick_frames_spent           [data] frames spent in the last game tick; never read [C9]
 $115CE  game_tick_objects           = SL $FA52 (+ visor sync) [C9]
@@ -82,7 +167,8 @@ $12088  party_arrive_action         = SL $104BE
 $12174  party_gun_tick              replaces SL bow tick: XP+20, fire on ev1, re-aim on ev0 [C38]
 $121AC  party_melee_tick            SL $1077C; silent miss, hit sfx $10/$11 [C35]
 $12294  visor_copy_frame            visor frame/facing = member's [C35]
-$12350  party_consume               flask by frame (food/HP/strength), food [C52]
+$12350  party_consume               flask by frame (food/HP/strength), food [C52]; NUTRIENT flasks fill food to 70 (d0 high byte not cleared) [NUT1]
+$12AE2  party_make_bones            = SL party_make_bones: DNA POD (type 12), FORCE+1 in +0x1E/+0x1F, dead-mask bit
 $12B82  object_alloc                = SL $11120
 $12CDC  gun_fire_shot               one shot: charge -1, projectile, damage, velocity $80 [C38]
 $12F5A  gun_sound_table             [data] 9 x (id, countdown<<4 | slot) by spawned projectile type - $43 (index 8 for others): 0A00 0932 0930 0930 0930 0932 0930 0930 0932
@@ -92,7 +178,7 @@ $13166  gun_stock_frame             [data] word, -1 = no stock [C39]
 $13168  gun_barrel_frame            [data] word, -1 = no barrel [C39]
 $1316A  gun_damage_table            [data] 12 words by 3*stock+barrel: 6 12 15 6 6 12 8 8 15 6 5 10 [C39]
 $13182  gun_burst_reload            ctrl+0x6B = 1, or 4 for stock frames other than 0/3 [C38]
-$131AE  gun_sound_tick              per pass: count down $1322C, play the pending gun sound when it passes 0; called from $1AC32 (pc-relative, main loop) and $1042C (sub_10386 loop)
+$131AE  gun_sound_tick              per pass: count down $1322C, play the pending gun sound when it passes 0; called from $1AC32 (pc-relative, main loop) and $1042C (inventory_screen loop)
 $131D8  gun_shot_sound              sound from $12F5A, delayed repeat [C38]
 $1322C  gun_sound_countdown         [data] word, -1 = nothing pending; id $1322E, slot $13230
 $1322E  gun_snd_id                  [data] word: pending gun sound id (low byte $1322F written)
@@ -103,10 +189,64 @@ $13564  melee_reach_party           api_ea
 $1356C  melee_reach                 api_e6
 $13618  to_hit                      api_ce, = SL $115BE
 $137B4  party_to_hit                = SL $1175A
+$1397C  rand_range                  d3 = d0 + rng_state word mod (d1-d0+1); does not step the RNG
+$139EE  panel_unavail_last          [data] byte: last unavailable mask
+$139F0  panel_is_leader             [data] byte: member being drawn is the leader
+$139F2  party_hp_bars               22 px, 2 rows at (x+40, y+49) (SL $11994)
+$13C50  portrait_layout_toggle      Esc: layout counter wraps at 1 (one layout), refresh [UI1]
+$13C66  party_portrait_layout       panel origins -> ctrl +$54/$56/$58 and zone table $15022
+$13CB4  portrait_layout             [data] the one layout: (0,146) (64,146) (192,146) (256,146)
+$13CC4  portrait_layout_cur         [data] word, always 0
+$13CC6  object_icon                 module inventory icon of object a1 (SL $11C18)
+$13DFA  party_level_arrive          api_96 (SL $11D48)
+$13EAE  leader_by_away_mask         [data] first member not away per mask
+$13ED6  figure_redraw_check         $3ED3C != $3ED3D -> $1411A = 2 (always: $3ED3D stays $FF)
+$13EEE  panel_redraw                apply party damage, unavailable mask, dirty panels, HP bars, then the figure (SL $11FE8)
+$13FD2  panel_figure_draw           shared figure at (128,146): base, leader-dead head, leader patches, lit parts [UI1]
+$140BA  figure_lit_parts            [data] 5 x (bit, x, y, rows, image)
+$140F6  figure_leader_pieces        [data] 6 x (x, y, rows) of the leader-colour patches
+$1411A  figure_redraw_count         [data] word
+$1411C  panel_member_draw           one face panel when dirty (ctrl +$2B bits 1/2)
+$14310  panel_face_lamp             face remapped through $143C2 (head lamp)
+$143C2  face_remap_lamp             [data] 16 bytes
+$143D2  face_remap_normal           [data] 16 bytes
+$143E2  panel_face_draw             $50970 face, or the skull $285F4 when dead
+$14536  panel_member_overlay        name, boxes, items, arrows, damage (SL $12106)
+$14728  panel_picked_slot           [data] word: ctrl +$AE of the picked box, -1 none
+$1472A  panel_number_buf            [data] "999",0
+$1472E  panel_dmg_dealt             ctrl +$46/+$4A (melee only): block (0,39) colour 12, number (10,42) colour 8 (SL $121D8)
+$147B2  portrait_dmg_display        ctrl +$44/+$48: reticle (0,6) colour 11, number (23,10) (SL $12274)
+$14866  blit_mask48_c11             1-bit mask, 3 words a row, as colour 11
+$148D8  blit_mask32_c12             1-bit mask, 2 words a row, as colour 12
+$14A40  faces_build_normal          all four: $3EDB0 -> $50970 through $143D2
+$14A5E  face_build_normal           one member
+$14AEE  panel_mic_swing             microphone boom frame ctrl +$AB, steps while +$2B bit 6
+$14B4A  mic_frame_offsets           [data] 0, $98, $130, $98
+$14B52  mic_frame_x                 [data] 6, 2, 3, 2
+$14B5A  mic_swing_reset             all members: +$AB = 0, +$2B bit 6 clear
 $14B76  view_scroll_steps           [data] word: pending scroll steps; cleared at main_loop entry ($1ACF0) and $1AD5A
 $14B78  view_scroll_check           runs one scroll step if $14B76 > 0, else sets $14B76 = 6 when the leader nears the view edge
 $14C54  view_scroll_animate         synchronous view-scroll animation ($14E18 set $14CC6, cleared $14D26)
 $14E18  view_scroll_active          [data] byte set during view_scroll_animate; the frame irq then clears $E14A and steps the scroll ($E22A..$E242)
+$14FCA  ui_hit_rect                 first (x,y,w,h) zone holding d0,d1 -> d7 index, -1 none; list ended by x<0
+$14FF8  ui_hit_zone                 (d0,d1) in d5 x d6 boxes of an (x,y) list ended by x<0 -> d7 index or -1 (SL $12CB2)
+$15022  panel_zone_table            [data] 5 x (x,y,64,54): faces, then the figure (SL $12CDC)
+$1504C  figure_button_zones         [data] 7 zones rel. to (128,146); 0/1 at x 400 (dead)
+$15086  inv_slot_zones              [data] 64 slot zones (member*16+slot) + 24 content boxes ($15186)
+$151E8  inv_grid1_zones             [data] B1 cells (277+4c+4r, 32-8c+8r)
+$1522A  inv_grid2_zones             [data] B2 cells (+67 rows)
+$1526C  inv_preset_zones            [data] F1-F5 12x9
+$15282  inv_face_zones              [data] 54x47 at (0, 50k)
+$15296  inv_eye_zones               [data] 20x16 eyes (238,5+50k) + disk (294,178)
+$152AC  inv_injector_zones          [data] 16x16 (238,24+50k)
+$152BE  panel_box_zones             [data] face sub-zones: hand box, slot-1 box, back arrow, forward arrow
+$152CE  ring_arrow_pos              [data] (0,31), (8,31)
+$1578E  requester                   modal requester: text, \r lines, [buttons]; mode 8
+$158AA  modal_wait                  mode 8 until a closing button (SL $13360)
+$1592C  requester_show              requester without waiting (PAUSED, Please Wait)
+$1594A  ui_mode_modal               cursor mode 8: button zones $159B4; Return with < 2 buttons
+$159AE  requester_buttons           [data] byte per button k: bit 1 toggled by a click on button k, bit 0 closes
+$159B4  requester_zones             [data] button zones
 $159E6  cmd_process                 SL $13492 + firing members accept commands if ctrl+0x3A b2 [C37]
 $15A54  cmd_table                   [data] command handlers 0-8
 $15A78  cmd_walk                    command 0: +0x14 bit 1, ctrl +0/+2 only (= SL $13508); doesn't clear the attack order
@@ -115,9 +255,12 @@ $15DF2  cmd_cast                    = SL $137C2, unreachable [C47]
 $15E74  vec_toward                  = SL $13844
 $160DA  atan256                     api_106
 $1615C  dir4_toward                 api_fa
+$16412  inv_rotate_back             slot 15 -> hand, the rest up one
+$16424  inv_rotate_fwd              hand -> slot 15, slot 1 -> hand
 $1647A  spell_icon_tab              [data] api_c6
 $1648A  spell_script_tab            [data] api_be
 $1649A  spell_min_level             [data] api_c2
+$164AA  party_death_reset           clears ctrl+0x2A b0 (SL light; not the head lamp b7), level-up/light/boost timers 0, strength = max, armour 0
 $164F6  party_effects_all           SL $13E88 [C53]
 $1651A  battery_totals              sum of tbattery charge/capacity of a member [C42]
 $16594  battery_find_charged        Z if the member has a charged tbattery [C42]
@@ -130,6 +273,7 @@ $16BBA  area_effect                 api_b2, = SL $143C2
 $16CE8  area_damage_c               api_5e, used by tflame1/tgrenade/tlaser1 [C44]
 $17446  fade_out                    16-step palette fade (used before the ending)
 $17476  fade_in                     16-step palette fade in
+$17542  palette_set_panel           copper panel palette from $E1B8 (or the level palette if $FD59), scaled by the fade level $175D4, doubled
 $175DA  monster_ai                  api_6e, SL $14CCE + hurt reaction [C26]
 $1763C  monster_state_table         [data] 9 state handlers [C24]
 $17660  monster_st8_ranged          four attack bits, muzzle flash [C28]
@@ -158,6 +302,10 @@ $18150  monster_death_explosion     tlightin flash at the monster [C30]
 $181BC  pod_spawn_alien             api_2c: type-58 alien at the pod, HP 40 [C64]
 $18278  monster_hurt_retarget       target the nearest living member, state 5 [C26]
 $182D4  monster_los                 = SL $15746
+$18533  squad_new_flag              [data] byte: set by boot_menu, cleared after Choose Squad; bit 7 test at $1A9AC prompts the save
+$18536  new_squad_save_prompt       'You Should Save The Game ...' [Yes][No] -> save or warning
+$18576  save_game                   11 old-level ticks, objects 0-3 -> templates, write saved.dat + saved1.dat, reload level
+$18C0A  load_game                   wait for an 'MS' disk, read saved.dat + saved1.dat, Help ends the wait
 $18D2C  str_saved_dat               [data] 'saved.dat' / 'saved1.dat' ($18D3B); save writes $3E69E +$1B52 bytes and buffer+$28000 +$D048 bytes ($18616-$1865A), load at $18C42-$18C64
 $18D4A  anim_play                   XOR-delta player (end.dat format): a2 = container, d0 = ping-pong flag, d1 = repeats-1, d2 = frames to wait per frame
 $18FEC  anim_palette_black          zero 16 colour words (blank screen at the anim end)
@@ -171,9 +319,21 @@ $190CE  party_level_up              = SL $16464 with new thresholds [C45]
 $19208  add_combat_xp               (member, n): ctrl+0x36 += n, saturating [C35]
 $1922A  add_magic_xp                (member, n): ctrl+0x38 += n; only spell code calls it [C45]
 $1932E  frame_interrupt_2           level-1 handler, also counts $3C8A2 [C12]
+$1A608  copper_panel_split          [data] copper WAIT $D0, then panel bitplanes and colours ($1A644)
+$1A644  copper_panel_colours        [data] COLOR00-15 values of the panel strip
 $1A82A  entry                       relocation, clears, start [C2]
 $1A996  main_loop                   [C8]
+$1AB10  game_over_check             dead mask $0F -> 40 passes -> failed box -> reboot/load dialog
+$1AB54  reboot_or_load_dialog       'Do You Wish To : [Reboot][Load Saved Game]'; Reboot -> jmp $FC0000; also after Load in the inventory
+$1ABA2  game_over_countdown         [data] word: -1 idle, 40 at the first all-dead pass, -1 per pass
+$1ABA6  str_reboot_confirm          [data] "Are You Sure You Wish To Reboot ?" [Yes][No]
+$1ABD2  game_over_text              [data] "YOU HAVE FAILED IN YOUR QUEST." / " " / "CLICK MOUSE BUTTON"
+$1AC06  str_game_over_menu          [data] "Do You Wish To :" [Reboot][Load Saved Game]
+$1AC31  footsteps_flag              [data] byte toggled by F (default $FF); $11A68 requests footstep sfx $11 (masked on Amiga) while set [UI1]
 $1AC32  main_loop_top               gun_sound_tick, then pause handling; called by main_loop at $1A9F6
+$1ACA8  str_paused                  [data] "PAUSED"
+$1ADEC  str_ready_to_play           [data] 'Ready To Play [OK]' (default squad, after a load)
+$1AE00  str_please_wait             [data] "Please Wait....."
 $1B09E  level_entry_mute_ticks      [data] word: ticks run by level_entry_mute (41-44 arriving on level 11, 15-18 on level 0)
 $1B0A0  level_entry_mute            sets sfx_mute $2CCE6, runs game ticks (sub_1B0D0) back to back until frame count $E14A reaches 25, then clears the mute
 $1B0D0  level_entry_tick            one muted tick: game_tick_objects, sub_318a, sub_1b220, sub_1ae10, sub_1ae2c, use_queue_run, sub_fd2c
@@ -190,6 +350,29 @@ $1BCBE  stock_script_pos            [data] fire-script positions by aim (+8 vari
 $1BE50  tplayer_script_punch        [data] script $12: 47 ev1 48 48 47 49 face0 ev0 00 (6 frames, 12 ticks) [R3-2]
 $1BEA0  tplayer_script_swing        [data] script 2: N entry 4D 4E 4D ev1 4F 50 4F face ev0 00 (7 frames, 14 ticks) [R3-2]
 $275F4  cut_sprite_wire_n           [data] 16x40 1bpp cut wireframe (and $27644 west); $27694/$276E4 base-line versions [R3]
+$27A08  pointer_reticle_closed      [data] 16x16: examine/attack cursor over nothing targetable
+$27A88  pointer_arrow               [data] 16x16 default pointer
+$27B08  pointer_reticle_open        [data] over a visible cell
+$27B88  pointer_reticle_pressed     [data] left button down over a visible cell
+$27C0C  inv_bg_stream               [data] ByteKiller stream of the inventory background (= DOS G.BLK 12 from byte 4), ends at $282C4
+$282C4  inv_slot_frame              [data] 16x16 slot frame; formation pawns at +n*$80
+$28544  panel_badge_taken           [data] 48x15 1-bit reticle
+$285BC  panel_badge_dealt           [data] 32x14 1-bit block
+$285F4  panel_dead_face             [data] 48x54 ST skull
+$28B88  ring_arrow_back             [data] 16x7 ST; lit +$70
+$28BC0  ring_arrow_fwd              [data] 16x7 ST; lit +$70
+$28C68  inv_icon_eye                [data] eye open, +$80 closed; disk $28D68; injector $28E68 (+$80)
+$29068  panel_helmet_away           [data] 64x54 ST
+$29728  panel_helmet                [data] 64x54 ST, with the HP bar frame and member 0's shoulder
+$29DE8  panel_shoulders             [data] 3 x 32x9 (members 1-3)
+$29F98  panel_figure                [data] 64x54 ST shared figure (member 0's colour)
+$2A658  figure_lit_head             [data] then $2A6D8 right arm, $2A7C8 left arm, $2A8B8 right leg, $2A998 left leg
+$2AA78  figure_leader_patches       [data] 3 x $148 (members 1-3)
+$2AE50  inv_bar_art                 [data] lit bars 8x22: strength $2AE50, food $2AF00, battery $2AFB0, HP $2B060
+$2B110  panel_box_frames            [data] 4 members x $100: hand frame, +$80 slot-1 frame (main screen and inventory)
+$2B510  panel_lamp_lens             [data] 16x16
+$2B590  panel_mic_frames            [data] 3 x 16x19
+$2B958  figure_leader_dead          [data] 16x16 skull head
 $2C722  view_cell_offsets           [data] 242 word deltas: view index -> map offset (+$0A = x-1, +$0B = y+1) [R3]
 $2C9A8  view_wall_mask              [data] per view cell: bit7/6 N/W wall drawable+synced, bit5/4 cut sprite drawable [R3]
 $2CC7E  sfx_frames_since            [data] word ++ per frame ($E218), cleared per passing request
@@ -214,15 +397,60 @@ $3D620  anim_event_bits             [data] script event bits
 $3D826  ref_pos                     [data] collision reference position ($FC4(a6))
 $3E42C  map_flags_ptr               [data] long: runtime map flags plane (slow RAM $C00000); $3E430 its end [R3]
 $3E438  map_plane_stride            offset from the light plane to the map_slots plane (bit 7 = visible from the leader); tested by the cursor handlers at $C3E0/$C576
+$3E6A2  formation_presets           [data] 5 x 32 bytes
+$3E742  formation_preset_marks      [data] 5 x 5 bytes 'F1 '..: colour byte +1 (8 = current)
+$3E75C  formation_preset            [data] word, current preset
+$3E75E  formation_grids             [data] B1 16 bytes, B2 at $3E76E
 $3E77E  rng_state                   [data] long
 $3E782  flip_count                  [data] long, +1 per frame_flip call [R1]
 $3E786  event_queue                 [data] 48 x 10 bytes
 $3E966  use_queue                   [data] 5 x 6 bytes
+$3E984  party_away_mask             [data] byte: members on another level (SL $3557C)
+$3E985  level_change_pending        [data] byte (SL $3557D)
+$3E986  level_change_target         [data] word (SL $3557E)
+$3E988  party_templates             [data] 4 x $30 record templates (saved)
 $3EA48  party_ctrl_blocks           [data] 4 x $B6 [C3]
 $3ED20  day_phase                   [data] word
 $3ED22  tick_counter                [data] long
 $3ED26  day_phase_countdown         [data] word
+$3ED30  inventory_open              [data] byte: inventory screen loop
+$3ED31  main_screen_ui              [data] byte: main-screen panel clicks enabled
 $3ED32  cur_level                   [data] word, 0-based
+$3ED34  party_unavailable_mask      [data] byte (SL $358DC)
 $3ED35  dead_mask                   [data] byte
+$3ED36  party_leader_num            [data] word: leader's member number (SL $358DE)
 $3ED38  leader_ptr                  [data] long
+$3ED3C  panel_highlight             [data] byte (SL $358E4)
+$3ED3D  panel_highlight_shown       [data] byte: $FF at level entry, never updated
+$3EDAE  panel_redraw_enable         [data] byte (SL $35956)
+$3EDB0  party_faces                 [data] 4 x $510: faces.dat 48x54 portraits (saved)
 $40FF0  object_table                [data] api_116
+$50970  party_faces_normal          [data] 4 x $510, remapped for display
+
+# Relocated block: runtime addresses (image address = runtime - $15364), copied by entry at $1A836-$1A862.
+$51DB0  squad_strip_cur             [data] word: roster index at the strip's centre (0-17)
+$51DB2  squad_strip_ofs             [data] word: scroll offset 0..$2D rows
+$51DB8  ice_unpack                  Pack-Ice 'Ice!' unpacker (a0 packed, a1 dest)
+$5200E  boot_menu                   language box, 'Choose Squad / Default Squad / Load' box, squad screen; d0 = 1/-1/0
+$522DE  str_squad_menu              [data]
+$52342  str_language_menu           [data]
+$523A0  squad_apply_stats           roster_stats -> strength/max, HP/max, combat level, tech level of the 4 templates
+$523FC  squad_scroll_tick           strip scroll step; wraps 0..17
+$5254A  squad_draw_strip            3 portraits, dithered top and bottom
+$5265A  squad_chosen                [data] 4 words: roster index per slot
+$52662  faces_palette               [data] 16 ST colour words
+$5268A  squad_draw_slots            portrait, stats, name, history, age per filled slot
+$52824  squad_slot                  [data] word: slot being filled
+$52826  squad_print_stats           4 two-digit stats at x 124
+$528BE  squad_click                 cursor mode $D click handler (cursor_mode_table entry 13, $C362); mode set at $520E4
+$52A68  squad_zones                 [data] 8 zones (x,y,w,h): 4 CONFIRM, up, down, CANCEL, START MISSION
+$52B76  squad_store_name            edit buffer -> ctrl+0x7C, centred
+$52BCE  squad_name_init             edit buffer = roster name
+$52C44  name_edit_key               key repeat, Return $44, Backspace $41, map $2BB68
+$52D42  name_edit_buf               [data] 8 chars + 0
+$52EF6  squad_screen_ice            [data] Pack-Ice 320x200 background
+$53A68  roster_names                [data] 18 x 8
+$53AF8  roster_stats                [data] 18 x (strength, HP, combat, tech)
+$53B40  roster_faces                [data] 18 x $438: 48x45 portraits
+$58730  roster_bios                 [data] 18 x 4 lines x 22 bytes
+$58D60  roster_ages                 [data] 18 bytes, 0 = '??'

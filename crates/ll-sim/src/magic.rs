@@ -599,6 +599,7 @@ impl World {
                     power: damage,
                     shooter: None,
                     wait: 0,
+                    ..Flight::default()
                 };
                 let Some(first) = self.spawn_effect(
                     sp.effect,

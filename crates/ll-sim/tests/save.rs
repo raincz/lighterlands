@@ -1,6 +1,7 @@
 //! Saved games (engine.md, Saved games; `ll_sim::save`): a save holds the whole state, so a
 //! loaded game plays on exactly as the saved one does, and its metadata reads without the
-//! state; saves of another format or game are refused.
+//! state; saves of a newer format or another game are refused, older ones and other bakes
+//! load.
 
 use ll_sim::items::HAND;
 use ll_sim::items::Place::{Content, Slot};
@@ -233,7 +234,8 @@ fn metadata_reads_alone() {
     assert_eq!(meta.party.len(), 1);
 }
 
-/// A save of another format, another game or another bake format is refused, saying why.
+/// A save of a newer format or of another game is refused, saying why; an older format and
+/// another bake load, and a field the save lacks (added since) takes its default.
 #[test]
 fn other_formats_and_games_refused() {
     let Some(d) = common::shadowlands() else {
@@ -251,9 +253,23 @@ fn other_formats_and_games_refused() {
     };
     assert!(World::load_game(d.clone(), &with_meta(&|_| {})).is_ok());
     let err = |b: Vec<u8>| World::load_game(d.clone(), &b).err().unwrap().to_string();
-    assert!(err(with_meta(&|m| m.format = SAVE_FORMAT + 1)).contains("format"));
+    assert!(err(with_meta(&|m| m.format = SAVE_FORMAT + 1)).contains("newer"));
     assert!(err(with_meta(&|m| m.game = "shadoworlds".into())).contains("shadoworlds"));
-    assert!(err(with_meta(&|m| m.bake_format += 1)).contains("bake"));
+    assert!(World::load_game(d.clone(), &with_meta(&|m| m.bake_format += 1)).is_ok());
+    assert!(World::load_game(d.clone(), &with_meta(&|m| m.format = 0)).is_ok());
+    // a defaulted field missing (as in a save from before it existed): the same world (the
+    // sliding doors' outline bit, on level 2)
+    let mut w2 = World::new_game(d.clone()).unwrap();
+    w2.enter_level(1);
+    let full = state(&w2);
+    let text = String::from_utf8(full.clone()).unwrap();
+    assert!(
+        text.contains(",\"outline\":4"),
+        "the doors' outline bit is saved"
+    );
+    let old = text.replace(",\"outline\":4", "");
+    let loaded = World::load_game(d.clone(), old.as_bytes()).unwrap();
+    assert_eq!(state(&loaded), full, "loads as the full save");
 
     // a Shadoworlds save on Shadowlands' bake, and the other way round
     let Some(sw) = common::data(Game::Shadoworlds) else {
@@ -268,4 +284,26 @@ fn other_formats_and_games_refused() {
     assert!(World::load_game(sw.clone(), &swb).is_ok());
     assert!(World::load_game(d.clone(), &swb).is_err());
     assert!(World::load_game(sw, &bytes).is_err());
+}
+
+/// Objects take their behaviour from the bake in use, not the save: a save from before a
+/// behaviour was added (Shadoworlds' recharge point, given its use in bake format 51) loads
+/// with it, on a level the save holds.
+#[test]
+fn behaviours_come_from_the_bake() {
+    let Some(sw) = common::data(Game::Shadoworlds) else {
+        return;
+    };
+    let mut w = World::new(sw.clone(), 1);
+    let (x, y) = w.free_spot_near(at(10.5), at(10.5)).unwrap();
+    w.spawn_wizard(1, x, y);
+    let i = (w.level.objects.iter())
+        .position(|o| o.type_name == "twcharge")
+        .expect("a recharge point on level 2");
+    let text = String::from_utf8(w.save_game("OLD", 0).unwrap()).unwrap();
+    assert!(text.contains("\"uses\":\"recharge\""));
+    let old = text.replace("\"uses\":\"recharge\"", "\"uses\":null");
+    let loaded = World::load_game(sw, old.as_bytes()).unwrap();
+    assert_eq!(loaded.level.objects[i].beh, w.level.objects[i].beh);
+    assert!(loaded.level.objects[i].beh.uses.is_some());
 }

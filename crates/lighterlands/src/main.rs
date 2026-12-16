@@ -1,10 +1,10 @@
 //! Lighterlands, the game. Runs the world as it is meant to be played: a fixed tick, lit,
 //! the player's controls. It starts in the main menu (design.md, Front ends: the main menu)
 //! unless a flag sets up a game: retail's title picture and tune, QUICK START: READY PARTY
-//! (a new game with the quick-start party, design.md, Front ends: the party game), NEW GAME:
-//! CREATE PARTY (greyed: character creation, not yet), LOAD GAME, OPTIONS, QUIT; a game
-//! without a modelled party (Shadoworlds) has a plain NEW GAME there, a camera over the
-//! running world. Development controls live in the editor, `ll-editor`.
+//! (a new game with the quick-start party, design.md, Front ends: the party game; Shadoworlds'
+//! Default Squad), NEW GAME: CREATE PARTY (greyed: character creation, not yet), LOAD GAME,
+//! OPTIONS, QUIT; a game without a modelled party would have a plain NEW GAME there, a
+//! camera over the running world. Development controls live in the editor, `ll-editor`.
 //!
 //!   Q / E   rotate        wheel / Z / X   zoom        R   reset the view
 //!   click   read a sign   Esc             close (message, cursor item, the open sheets,
@@ -23,7 +23,7 @@
 //!   the wheel or PageUp / PageDown scroll, Delete deletes the selected save (asks first)
 //!   saves (`saves.rs`): named, any number, in the platform's data directory; the
 //!   AUTOSAVE is written whenever the view enters another level (not in wizard mode)
-//!   with no party (Shadoworlds without --wizard):  WASD / arrows move the view
+//!   with no party (a game without a quick-start party):  WASD / arrows move the view
 //!   the party game (no --wizard; design.md, Front ends): the quick-start party, HELVER,
 //!   NANOCK, KORVASH and RATHOR, mortal, on the start cell; the view follows the leader to
 //!   any level; as wizard mode below, except:
@@ -103,6 +103,29 @@
 //!                              only within reach of where it stands, as retail)
 //!     F eat or drink the leader's hand item   T light or put out its hand torch
 //!     [ / ] rotate its ring of slots
+//!   Shadoworlds (both modes; design.md, Shadoworlds: the classic party screens): in place
+//!   of the corner panels and sheets, retail's strip at the window's bottom (`strip.rs`) and
+//!   its classic inventory screen (`party_screen.rs`), whatever CHEST STORAGE says:
+//!     a face          a left click makes that member the leader, the cursor mode kept (the
+//!                     formation walk becoming the walk); its two boxes (the hand, slot 1):
+//!                     pick the item onto the cursor (a world click then puts or uses it, as
+//!                     any item on the cursor), another box of the same member swaps, of
+//!                     another member in reach passes it; on the leader's face the ring
+//!                     arrows (held: again every 0.6 s); a right click opens the screen
+//!     the figure      the leader's buttons, as the corner panels' parts: head examine,
+//!                     screen-left arm attack/use (held with a torch: light it or put it
+//!                     out), screen-right arm take/operate (never put/throw), screen-right
+//!                     leg walk, screen-left leg walk in formation; the pointer resting on
+//!                     a part: what it does
+//!     the screen      all four members: click a slot (or a crate's or medi kit's box) to
+//!                     lift its item (its owner becomes the shown member), another to put it
+//!                     there (a member out of the shown member's reach takes nothing), an
+//!                     occupied one swaps, the item lifted from then on the cursor; a
+//!                     member's injector with an item on the cursor: eat or drink it; the
+//!                     eye: sleep or wake; a face: show that member; the disk: the game
+//!                     menu (save, load); a right click anywhere, Esc or I: close (the item
+//!                     on the cursor goes back; the shown member becomes the leader)
+//!     I               open the screen on the leader
 //!     the WIZARD panel (top right): the wizard's step size in percent of a cell per tick
 //!     (retail 12.5; click < or >, or press , and ., in steps of 6.25 = 16 units, the
 //!     monsters' lattice, up to 50), its magic level (< or >; a game with magic), the
@@ -125,7 +148,7 @@
 //!
 //! usage: lighterlands [--game shadowlands|shadoworlds] [--data <BAKE_DIR>] [--level N]
 //!                     [--wizard [--at X,Y] [--tool N] [--inventory] [--press B]
-//!                     [--magic N] [--cast SPELL:X,Y] [--shoot X,Y] [--companions]
+//!                     [--magic N] [--cast SPELL:X,Y] [--shoot X,Y [--gun B:R]] [--companions]
 //!                     [--place M:X,Y]... [--chest]] [--open M]... [--hold M:S]
 //!                     [--walk X,Y] [--route X,Y] [--hint X,Y] [--picker LIST] [--kill M]... [--time PHASE] [--torch]
 //!                     [--size WxH]
@@ -138,11 +161,13 @@
 //!             starts on the start level)
 //!   --wizard: play the wizard; --at X,Y puts it there (in cells; default: the free spot
 //!             nearest the level's centre); --tool N starts with tool N selected;
-//!             --inventory starts with the leader's sheet open; --press B presses player
+//!             --inventory starts with the leader's sheet open (Shadoworlds: its inventory
+//!             screen, on the leader); --press B presses player
 //!             panel button B (0-6, retail's order) at start (repeatable, in order);
 //!             --companions: the other quick-start members (MAGICIAN, ORC, PRIEST) join as
 //!             idle members beside the wizard (a dev aid for the sheets and giving);
-//!             --open M opens member M's sheet (repeatable); --place M:X,Y puts member M
+//!             --open M opens member M's sheet (repeatable; Shadoworlds: the screen on the
+//!             first one); --place M:X,Y puts member M
 //!             at X,Y (cells); --chest puts a new chest into the wizard's hand holding its
 //!             spare torch and ration; --hold M:S puts member M's slot S on the cursor
 //!             (shots: the sheets dim by its owner's reach); --magic N sets the
@@ -150,7 +175,9 @@
 //!             takes the scroll or book page of SPELL into the hand and casts it at X,Y
 //!             (cells) at start, as a click of the cast cursor (e.g. --cast FIREBALL:22.5,54.5);
 //!             --shoot X,Y puts a new bow in the hand (the hand item into the pack) and
-//!             shoots it once at the floor point X,Y (cells), as a Ctrl+click
+//!             shoots it once at the floor point X,Y (cells), as a Ctrl+click (Shadoworlds:
+//!             a pistol; with --gun B:R a gun body of frame B with a barrel of frame R in
+//!             slot 1, which plays one run of its fire script)
 //!   --picker LIST[:PAGE]: the shot shows the WIZARD panel's SPAWN picker (with --wizard):
 //!             LIST is monsters, items or an item type (its variants); PAGE from 1
 //!   --hint X,Y: the shot puts the pointer at window pixel X,Y: its hint (a right click's
@@ -181,10 +208,13 @@
 mod cursor;
 mod hud;
 mod menu;
+mod party_screen;
 mod player_panel;
 mod saves;
 mod settings;
 mod sheets;
+mod strip;
+mod sw_art;
 
 /// The simulation tests' helpers (a wizard on a synthetic level, items to give), for the
 /// front end's own tests.
@@ -247,6 +277,9 @@ struct Args {
     /// A cast ordered at start: the spell (by name) and the point in cells.
     cast: Option<(String, f32, f32)>,
     shoot: Option<(f32, f32)>,
+    /// With `shoot`, in a game with guns: a gun body of this frame with a barrel of this
+    /// frame instead of the bow (pistol).
+    gun: Option<(u16, u16)>,
     /// A formation walk ordered at start: the leader walks here (cells), the party
     /// following.
     walk: Option<(f32, f32)>,
@@ -397,6 +430,11 @@ fn parse_args() -> Result<Args> {
                 let (x, y) = s.split_once(',').context("--shoot X,Y")?;
                 a.shoot = Some((x.parse()?, y.parse()?));
             }
+            "--gun" => {
+                let s = v()?;
+                let (b, r) = s.split_once(':').context("--gun BODY:BARREL")?;
+                a.gun = Some((b.parse()?, r.parse()?));
+            }
             "--walk" => {
                 let s = v()?;
                 let (x, y) = s.split_once(',').context("--walk X,Y")?;
@@ -461,6 +499,10 @@ fn parse_args() -> Result<Args> {
                 && a.chests == 0
                 && a.place.is_empty()),
         "--magic, --cast, --shoot, --companions, --chest and --place need --wizard"
+    );
+    anyhow::ensure!(
+        a.gun.is_none() || a.shoot.is_some(),
+        "--gun goes with --shoot"
     );
     anyhow::ensure!(
         !a.title || !a.sets_up_game(),
@@ -549,7 +591,7 @@ fn main() -> Result<()> {
             cast_at_start(&mut world, spell, (*x, *y))?;
         }
         if let Some(at) = args.shoot {
-            shoot_at_start(&mut world, at)?;
+            shoot_at_start(&mut world, at, args.gun)?;
         }
     }
     anyhow::ensure!(
@@ -604,8 +646,14 @@ fn main() -> Result<()> {
             c.glow = 1.0;
         }
         if !world.party.is_empty() {
+            // (Shadoworlds' figure has no attack/use alternatives: `Control::press_plain`)
+            let plain = args.data.join("ui/strip.json").exists();
             for &b in &args.press {
-                controls[ME].press(&mut world, ME, Button::ALL[b], 0.0);
+                if plain {
+                    controls[ME].press_plain(&mut world, ME, Button::ALL[b], 0.0);
+                } else {
+                    controls[ME].press(&mut world, ME, Button::ALL[b], 0.0);
+                }
                 controls[ME].release();
             }
         }
@@ -624,7 +672,7 @@ fn main() -> Result<()> {
         if !session.smooth_motion() {
             cam.tick_alpha = 1.0;
         }
-        cam.residual = session.residual_light();
+        cam.residual = session.residual_light(world.data.game);
         cam.cut_from = cut_cell(&world);
         let reach = session.give_reach();
         world.rules.rules_mut().items.give_reach = [reach, reach];
@@ -643,7 +691,15 @@ fn main() -> Result<()> {
             let span = panels.as_ref().map_or((0, 0), |p| p.art.span());
             let mut sheets = Sheets::new(&args.data, fmt);
             let fit = sheets::fit(size, sheets.size(), panels.is_some());
-            let sc = Scales::of(&session, size, span, fit);
+            // Shadoworlds: the strip's span, no sheets to fit (as `App::scales`)
+            let mut strip = strip::Strip::new(&gpu, &args.data, fmt)?;
+            let sc = match &strip {
+                Some(q) => {
+                    let (sw, sh) = q.size();
+                    Scales::of(&session, size, (sw as u32, sh as u32), u32::MAX)
+                }
+                None => Scales::of(&session, size, span, fit),
+            };
             if title {
                 // the main menu: the title picture and the menu, no world
                 let mut layer = MenuLayer::new(&gpu, &args.data, fmt)?;
@@ -694,7 +750,13 @@ fn main() -> Result<()> {
                 }
                 sheets.show_xp = args.wizard;
                 sheets.compact = session.compact_sheets();
-                for &m in &open {
+                // Shadoworlds: the strip, and its inventory screen in the sheets' place
+                let mut screen = party_screen::Screen::new(&gpu, &args.data, fmt)?;
+                let party_open = screen
+                    .as_ref()
+                    .and(open.first())
+                    .map(|&m| party_screen::Open::new(m));
+                for &m in open.iter().filter(|_| screen.is_none()) {
                     sheets.set_tab(m, args.spells_tab);
                     sheets.set(m, true, true);
                 }
@@ -718,6 +780,23 @@ fn main() -> Result<()> {
                     p.update(&gpu, &world, &controls, size, &flipped);
                     p.draw(&gpu, view, w, h);
                 }
+                if let Some(q) = &mut strip
+                    && party_open.is_none()
+                {
+                    let lead = controls.get(world.leader);
+                    let si = strip::Input {
+                        mode: lead.and_then(|c| c.mode),
+                        ring: None,
+                        implied: None,
+                        held,
+                    };
+                    q.update(&gpu, &world, &si, size, sc.panel, 0.0);
+                    q.draw(&gpu, view, w, h);
+                }
+                if let Some(q) = &mut screen {
+                    q.update(&gpu, &world, party_open.as_ref(), held, size, sc.panel);
+                    q.draw(&gpu, view, w, h);
+                }
                 let hint = args.hint.and_then(|c| {
                     let at = HintAt {
                         world: &world,
@@ -732,7 +811,7 @@ fn main() -> Result<()> {
                 });
                 let v = View {
                     held,
-                    menu: (args.wizard).then(|| match &picked {
+                    menu: (args.wizard && party_open.is_none()).then(|| match &picked {
                         Some((l, st)) => (&l[..], *st),
                         None => (&lines[..], menu_style(args.tool, has_magic(&world), None)),
                     }),
@@ -814,6 +893,7 @@ fn main() -> Result<()> {
         held_item: None,
         drag: None,
         sheet_hold: None,
+        party_screen: None,
         panel_input: vec![Control::default(); members],
         pointers: HashMap::new(),
         pointer: None,
@@ -990,15 +1070,17 @@ struct App {
     drag: Option<Spot>,
     /// A sheet's button held: the FORCE scales, a ring arrow.
     sheet_hold: Option<SheetHold>,
+    /// Shadoworlds' inventory screen, while open (`party_screen.rs`).
+    party_screen: Option<party_screen::Open>,
     /// Each member's player panel input: its cursor mode and the button held. Only the
     /// leader's mode is ever set: retail has one cursor mode, reset when the leader changes
     /// (`$A67E`). The leader (retail's `party_leader`, set by a click on a member's panel,
     /// `$A68A`) is `World::leader`: the member the cursor modes, world clicks and keys act
     /// for (a world click with an item on the cursor acts for the item's owner).
     panel_input: Vec<Control>,
-    /// The retail pointers made into window cursors: by gauntlet (else sword), palette and
-    /// size.
-    pointers: HashMap<(bool, u16, u32), winit::window::CustomCursor>,
+    /// The retail pointers made into window cursors, by pointer (its look, palette and
+    /// size).
+    pointers: HashMap<Pointer, winit::window::CustomCursor>,
     /// The pointer shown.
     pointer: Option<Pointer>,
     /// Shift is held (the DAMAGE tool kills).
@@ -1132,6 +1214,10 @@ struct WindowState {
     panels: Option<Panels>,
     /// The members' inventory sheets.
     sheets: Sheets,
+    /// Shadoworlds' main-screen strip and classic inventory screen (None: Shadowlands, whose
+    /// bake has neither).
+    strip: Option<strip::Strip>,
+    screen: Option<party_screen::Screen>,
     /// The game menu's overlay.
     menu: MenuLayer,
     /// The route preview's line.
@@ -1139,7 +1225,7 @@ struct WindowState {
 }
 
 /// The window's pointer.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Pointer {
     /// The system's arrow (no player panel art, or no wizard).
     Arrow,
@@ -1148,6 +1234,11 @@ enum Pointer {
     /// Retail's pointer: the sword, or the gauntlet (`true`) while a click would act
     /// (ui.md, The pointer), in the level's palette, at the player panel scale.
     Retail(bool, u16, u32),
+    /// Shadoworlds' pointer on the main screen (`strip::Pointer`: the arrow, or a reticle in
+    /// the examine and attack/use modes), in the level's palette, at the player panel scale.
+    Sw(strip::Pointer, u16, u32),
+    /// Shadoworlds' arrow on its inventory screen (the inventory palette), at that scale.
+    SwScreen(u32),
 }
 
 /// Where the pointer is, for a drag: a sheet's target, a panel zone, a member's panel.
@@ -1156,6 +1247,9 @@ enum Spot {
     Sheet(usize, Option<Target>),
     Hud(Zone),
     Portrait(usize),
+    /// Shadoworlds' strip and its inventory screen.
+    Strip(strip::Hit),
+    Screen(party_screen::Target),
     Elsewhere,
 }
 
@@ -1382,12 +1476,26 @@ impl App {
         let panels = Panels::new(&win.gpu, &self.args.data, win.format(), &seats)?;
         let mut sheets = Sheets::new(&self.args.data, win.format());
         sheets.show_xp = self.wizard;
-        for &m in &self.open_at_start {
-            sheets.set(m, true, true);
+        // Shadoworlds: the strip and the classic inventory screen, which stands for the
+        // sheets (`--inventory`, `--open` open it on that member)
+        let strip = strip::Strip::new(&win.gpu, &self.args.data, win.format())?;
+        let screen = party_screen::Screen::new(&win.gpu, &self.args.data, win.format())?;
+        if screen.is_some() {
+            if let Some(&m) = self.open_at_start.first().filter(|_| self.playing()) {
+                self.party_screen = Some(party_screen::Open::new(m));
+            }
+        } else {
+            for &m in &self.open_at_start {
+                sheets.set(m, true, true);
+            }
         }
         if let Some(c) = self.panel_input.get_mut(ME) {
             for &b in &self.args.press {
-                c.press(&mut self.world, ME, Button::ALL[b], 0.0);
+                if strip.is_some() {
+                    c.press_plain(&mut self.world, ME, Button::ALL[b], 0.0);
+                } else {
+                    c.press(&mut self.world, ME, Button::ALL[b], 0.0);
+                }
                 c.release();
             }
         }
@@ -1398,6 +1506,8 @@ impl App {
             hud,
             panels,
             sheets,
+            strip,
+            screen,
             menu,
             lines,
         });
@@ -1415,6 +1525,11 @@ impl App {
     /// The scales in effect for the window now (`settings::Scales`).
     fn scales(&self) -> Scales {
         let size = self.state.as_ref().map_or((1280, 800), |s| s.win.size());
+        // Shadoworlds: the strip's span, no sheets to fit
+        if let Some(strip) = self.state.as_ref().and_then(|s| s.strip.as_ref()) {
+            let (w, h) = strip.size();
+            return Scales::of(&self.settings, size, (w as u32, h as u32), u32::MAX);
+        }
         let panels = self.state.as_ref().and_then(|s| s.panels.as_ref());
         let span = panels.map_or((0, 0), |p| p.art.span());
         let fit = self
@@ -1615,8 +1730,9 @@ impl App {
         // not while the world waits
         if self.playing() && !paused {
             // a dead leader moves nobody (C8), the held keys included
+            // nor while the inventory screen is up (modal: the release still stops a walk)
             let held = ll_input::walk_direction(&self.cam, &self.controls.held)
-                .filter(|_| !self.leader_down());
+                .filter(|_| !self.leader_down() && self.party_screen.is_none());
             let me = self.world.leader;
             let party = self.party_game();
             if let Some(dir) = held {
@@ -1648,6 +1764,22 @@ impl App {
         }
         if !paused {
             self.sheet_hold_tick(dt);
+        }
+        // Shadoworlds' inventory screen: the injectors' animations run; it closes when its
+        // shown member dies or falls (`$105A0`–`$105FE`)
+        if let Some(open) = &mut self.party_screen {
+            if !paused {
+                open.tick(dt);
+            }
+            let shown = open.shown;
+            if self
+                .world
+                .party
+                .get(shown)
+                .is_none_or(|mb| !mb.alive() || mb.fall.is_some())
+            {
+                self.close_screen();
+            }
         }
         // the world runs at a fixed tick
         if !paused {
@@ -1725,7 +1857,7 @@ impl App {
         // drawn position, smoothly every frame (`CameraFollow`); on another level it is
         // there at once
         // (the improvement can be turned off: retail draws them at their tick positions)
-        self.cam.residual = self.settings.residual_light();
+        self.cam.residual = self.settings.residual_light(self.world.data.game);
         self.cam.cut_from = cut_cell(&self.world);
         self.cam.tick_alpha = if self.settings.smooth_motion() {
             (self.acc * TICK_HZ).clamp(0.0, 1.0)
@@ -1875,7 +2007,7 @@ impl App {
     }
 
     /// Is there a party to play (the new game's, or the wizard)? Without one the game is a
-    /// camera over the running world (Shadoworlds without `--wizard`); in the main menu
+    /// camera over the running world (a game without a quick-start party); in the main menu
     /// there is no game.
     fn playing(&self) -> bool {
         !self.title && !self.world.party.is_empty()
@@ -1912,7 +2044,7 @@ impl App {
     }
 
     /// A new game (the main menu's or the game over's NEW GAME, D-C10): the quick-start
-    /// party's, or with no party (Shadoworlds) the camera over the start level.
+    /// party's, or for a game without one the camera over the start level.
     fn new_game(&mut self) {
         let data = self.world.data.clone();
         let world = if self.world.quick_start() {
@@ -1946,6 +2078,7 @@ impl App {
         self.held_item = None;
         self.drag = None;
         self.sheet_hold = None;
+        self.party_screen = None;
         self.key_walking = false;
         self.acc = 0.0;
         self.tool = None;
@@ -2076,6 +2209,122 @@ impl App {
         }
     }
 
+    /// Shadoworlds' inventory screen opens on member `m` (a right press on its face, I for
+    /// the leader): a living member on this level (`$BC20`–`$BCA8`). The cursor mode goes
+    /// and held buttons let go (retail's mode `$B`); the leader stays.
+    fn open_screen(&mut self, m: usize) {
+        // alive (`Member::alive`: a mortal above 0 HP; the invulnerable wizard at any HP,
+        // which goes below 0) and on the level shown
+        let ok = (self.world.party.get(m))
+            .is_some_and(|mb| mb.alive() && mb.level == self.world.level.index);
+        if !ok || self.state.as_ref().is_none_or(|s| s.screen.is_none()) {
+            return;
+        }
+        self.set_mode(None);
+        for c in &mut self.panel_input {
+            c.release();
+        }
+        self.held = None;
+        self.drag = None;
+        self.party_screen = Some(party_screen::Open::new(m));
+    }
+
+    /// Shadoworlds' inventory screen closes (a right press, Esc, its shown member dying):
+    /// the item on the cursor stays where it is (D-W12), and the shown member becomes the
+    /// leader (`$1060A`).
+    fn close_screen(&mut self) {
+        let Some(open) = self.party_screen.take() else {
+            return;
+        };
+        self.held = None;
+        self.drag = None;
+        self.make_leader(open.shown);
+    }
+
+    /// What window pixel `p` is on of Shadoworlds' strip (none while the inventory screen
+    /// shows).
+    fn strip_hit(&self, p: (f32, f32)) -> Option<strip::Hit> {
+        if self.party_screen.is_some() || !self.playing() {
+            return None;
+        }
+        let st = self.state.as_ref()?;
+        st.strip.as_ref()?.hit(&self.world, p, st.win.size())
+    }
+
+    /// A left press on Shadoworlds' strip (docs/shadoworlds-ui.md, Clicks). A face panel:
+    /// the member becomes the leader with the cursor mode kept (formation walk turning into
+    /// walk; none for a dead or sleeping leader, `$BAE6`–`$BBAA`), then its box acts
+    /// (`strip_box`) or, on the leader's panel, its ring arrow is pressed. The figure: the
+    /// leader presses its part's button (`panel_button_dispatch` `$BD0E`), which ends a pick.
+    fn strip_click(&mut self, hit: strip::Hit) {
+        use strip::{FaceZone, Hit};
+        let now = self.clock;
+        match hit {
+            Hit::Empty => {}
+            Hit::Figure(b) => {
+                let m = self.world.leader;
+                if let (Some(b), Some(c)) = (b, self.panel_input.get_mut(m)) {
+                    self.held = None;
+                    c.press_plain(&mut self.world, m, b, now);
+                    self.tool = None;
+                }
+            }
+            Hit::Face(m, zone) => {
+                // a pick (the item on the cursor) of another member ends with the leader
+                // change, unless the click passes it (a box)
+                if !matches!(zone, Some(FaceZone::Box(_))) && self.held.is_some_and(|h| h.0 != m) {
+                    self.held = None;
+                }
+                let mode = self.mode().map(|md| match md {
+                    Mode::Formation => Mode::Walk,
+                    md => md,
+                });
+                self.make_leader(m);
+                let able = (self.world.party.get(m)).is_some_and(|mb| mb.alive() && !mb.asleep);
+                self.set_mode(mode.filter(|_| able));
+                match zone {
+                    Some(FaceZone::Ring(b)) => {
+                        if let Some(c) = self.panel_input.get_mut(m) {
+                            c.press_plain(&mut self.world, m, b, now);
+                        }
+                    }
+                    Some(FaceZone::Box(s)) => self.strip_box(m, s),
+                    None => {}
+                }
+            }
+        }
+    }
+
+    /// A click on member `m`'s box for slot `s` on the strip (`$BD60`, `$BD66`): with the
+    /// item of a box of the same member on the cursor, the two swap (the same box: back);
+    /// with another member's, it is passed over if the two are in giving reach (D-W11), else
+    /// the click picks this box instead, as a fresh one; with nothing on the cursor, a box
+    /// with an item picks it (retail's mode 5: a world click then puts or throws it, ours as
+    /// any item on the cursor, D-C11), the cursor mode ending. A sleeping leader wakes first
+    /// (`leader_wake` `$100DC`, before buttons 7 and 8).
+    fn strip_box(&mut self, m: usize, s: usize) {
+        let leader = self.world.leader;
+        if self.world.party.get(leader).is_some_and(|mb| mb.asleep) {
+            self.world.set_asleep(leader, false);
+        }
+        let to = (m, Place::Slot(s));
+        let pick = |app: &mut Self| {
+            if app.world.slot(m, s).is_some() {
+                app.held = Some(to);
+                app.set_mode(None);
+            }
+        };
+        match self.held.take() {
+            Some(h) if h == to => {}
+            Some(h) => {
+                if !self.world.move_item(h, to) {
+                    pick(self);
+                }
+            }
+            None => pick(self),
+        }
+    }
+
     /// The member whose player panel window pixel `p` is on, and the button there: not a
     /// panel whose corner shows the member's sheet.
     fn panel_hit(&self, p: (f32, f32)) -> Option<(usize, Option<Button>)> {
@@ -2096,6 +2345,8 @@ impl App {
         st.hud.covers(p, size, self.cam.zoom)
             || st.panels.as_ref().is_some_and(|q| q.covers(p, size))
             || st.sheets.covers(p, size)
+            || self.party_screen.is_some()
+            || st.strip.as_ref().is_some_and(|q| q.covers(p, size))
     }
 
     /// What is under the pointer, for a drag.
@@ -2104,8 +2355,16 @@ impl App {
             return Spot::Elsewhere;
         };
         let size = st.win.size();
+        if self.party_screen.is_some() {
+            return (st.screen.as_ref())
+                .and_then(|q| q.hit(&self.world, c, size))
+                .map_or(Spot::Elsewhere, Spot::Screen);
+        }
         if let Some(z) = st.hud.zone_at(c, size, self.cam.zoom) {
             return Spot::Hud(z);
+        }
+        if let Some(h) = self.strip_hit(c) {
+            return Spot::Strip(h);
         }
         if let Some((m, _, t)) = st.sheets.hit(c, size) {
             return Spot::Sheet(m, t);
@@ -2211,8 +2470,26 @@ impl App {
             return;
         };
         let size = st.win.size();
+        // Shadoworlds' inventory screen takes every click while it shows
+        if self.party_screen.is_some() {
+            let t = st.screen.as_ref().and_then(|q| q.hit(&self.world, c, size));
+            if let (Some(t), Some(open)) = (t, self.party_screen.as_mut()) {
+                let o = party_screen::click(&mut self.world, open, &mut self.held, t);
+                // a swap leaves the swapped-out item on the cursor, in the same place
+                // (`click` then learns which item that is)
+                self.held_item = None;
+                if o == party_screen::Outcome::Menu {
+                    self.open_menu();
+                }
+            }
+            return;
+        }
         if let Some(z) = st.hud.zone_at(c, size, self.cam.zoom) {
             self.panel_click(z);
+            return;
+        }
+        if let Some(h) = self.strip_hit(c) {
+            self.strip_click(h);
             return;
         }
         if let Some((m, _, t)) = st.sheets.hit(c, size) {
@@ -2406,6 +2683,16 @@ impl App {
             return None;
         }
         let (st, c) = (self.state.as_ref()?, self.cursor?);
+        // Shadoworlds' strip: the figure's parts and the leader's ring arrows
+        match self.strip_hit(c) {
+            Some(
+                strip::Hit::Figure(Some(b)) | strip::Hit::Face(_, Some(strip::FaceZone::Ring(b))),
+            ) => {
+                return Some((strip::button_hint(b).to_string(), c));
+            }
+            Some(_) => return None,
+            None => {}
+        }
         let at = HintAt {
             world: &self.world,
             cam: &self.cam,
@@ -2421,10 +2708,17 @@ impl App {
     /// The hint for what is under the pointer (`HintAt::hint`): None with the menu open, a
     /// message up or the game over, or where there is nothing to name.
     fn hint_here(&self) -> Option<String> {
-        if self.menu.is_open() || self.paused() {
+        if self.menu.is_open() || self.paused() || self.party_screen.is_some() {
             return None;
         }
         let (st, c) = (self.state.as_ref()?, self.cursor?);
+        if st
+            .strip
+            .as_ref()
+            .is_some_and(|q| q.covers(c, st.win.size()))
+        {
+            return None;
+        }
         let at = HintAt {
             world: &self.world,
             cam: &self.cam,
@@ -2725,15 +3019,28 @@ impl App {
     /// Set the window's pointer for this frame: the tools' crosshair; with player panel art
     /// and the wizard, retail's sword or gauntlet in the level's palette, each of its
     /// pixels the player panel scale square (a retail pixel), its hotspot the bake's (made
-    /// into window cursors once); else the system's arrow. Over the game menu the sword.
+    /// into window cursors once); in Shadoworlds its arrow, its reticle in the examine and
+    /// attack/use modes (open where a click would act), its inventory screen's arrow; else
+    /// the system's arrow. Over the game menu the sword (Shadoworlds: the arrow).
     fn update_pointer(&mut self, el: &ActiveEventLoop) {
         let target = !self.menu.is_open() && self.pointer_target();
         let pal = self.world.data.levels[self.world.level.index].palette;
         let (playing, tool) = (self.playing(), self.tool.is_some() && !self.menu.is_open());
         let scale = self.scales().panel;
+        let aiming =
+            !self.menu.is_open() && matches!(self.mode(), Some(Mode::AttackUse | Mode::Examine));
+        let screen = self.party_screen.is_some() && !self.menu.is_open();
         let Some(st) = &mut self.state else { return };
         let mut want = if tool {
             Pointer::Crosshair
+        } else if (playing || self.title) && st.strip.is_some() {
+            if screen {
+                Pointer::SwScreen(scale)
+            } else if aiming {
+                Pointer::Sw(strip::Pointer::Reticle(target), pal, scale)
+            } else {
+                Pointer::Sw(strip::Pointer::Arrow, pal, scale)
+            }
         } else if (playing || self.title) && st.panels.is_some() {
             Pointer::Retail(target, pal, scale)
         } else {
@@ -2742,37 +3049,44 @@ impl App {
         if self.pointer == Some(want) {
             return;
         }
-        if let Pointer::Retail(t, p, s) = want
-            && !self.pointers.contains_key(&(t, p, s))
+        if !matches!(want, Pointer::Arrow | Pointer::Crosshair)
+            && !self.pointers.contains_key(&want)
         {
-            let made = st
-                .panels
-                .as_mut()
-                .and_then(|q| q.art.pointer(t, p))
-                .and_then(|(img, (hx, hy))| {
-                    let f = s;
-                    let (w, h) = (img.w * f, img.h * f);
-                    let mut rgba = vec![0u8; (w * h * 4) as usize];
-                    for y in 0..h {
-                        for x in 0..w {
-                            let i = (((y / f) * img.w + x / f) * 4) as usize;
-                            let o = ((y * w + x) * 4) as usize;
-                            rgba[o..o + 4].copy_from_slice(&img.rgba[i..i + 4]);
-                        }
+            let image = match want {
+                Pointer::Retail(t, p, s) => (st.panels.as_mut())
+                    .and_then(|q| q.art.pointer(t, p))
+                    .map(|i| (i, s)),
+                Pointer::Sw(k, p, s) => (st.strip.as_mut())
+                    .and_then(|q| q.pointer(k, p))
+                    .map(|i| (i, s)),
+                Pointer::SwScreen(s) => (st.screen.as_mut())
+                    .and_then(|q| q.pointer())
+                    .map(|i| (i, s)),
+                Pointer::Arrow | Pointer::Crosshair => None,
+            };
+            let made = image.and_then(|((img, (hx, hy)), f)| {
+                let (w, h) = (img.w * f, img.h * f);
+                let mut rgba = vec![0u8; (w * h * 4) as usize];
+                for y in 0..h {
+                    for x in 0..w {
+                        let i = (((y / f) * img.w + x / f) * 4) as usize;
+                        let o = ((y * w + x) * 4) as usize;
+                        rgba[o..o + 4].copy_from_slice(&img.rgba[i..i + 4]);
                     }
-                    let hot = (hx as u32 * f, hy as u32 * f);
-                    let src = winit::window::CustomCursor::from_rgba(
-                        rgba,
-                        w as u16,
-                        h as u16,
-                        hot.0 as u16,
-                        hot.1 as u16,
-                    );
-                    src.ok().map(|src| el.create_custom_cursor(src))
-                });
+                }
+                let hot = (hx as u32 * f, hy as u32 * f);
+                let src = winit::window::CustomCursor::from_rgba(
+                    rgba,
+                    w as u16,
+                    h as u16,
+                    hot.0 as u16,
+                    hot.1 as u16,
+                );
+                src.ok().map(|src| el.create_custom_cursor(src))
+            });
             match made {
                 Some(c) => {
-                    self.pointers.insert((t, p, s), c);
+                    self.pointers.insert(want, c);
                 }
                 None => want = Pointer::Arrow,
             }
@@ -2783,8 +3097,8 @@ impl App {
                 .win
                 .window
                 .set_cursor(winit::window::CursorIcon::Crosshair),
-            Pointer::Retail(t, p, s) => {
-                if let Some(c) = self.pointers.get(&(t, p, s)) {
+            p => {
+                if let Some(c) = self.pointers.get(&p) {
                     st.win.window.set_cursor(c.clone());
                 }
             }
@@ -2987,6 +3301,10 @@ impl App {
         if self.hint.take().is_some() || self.shown.take().is_some() || self.held.take().is_some() {
             return true;
         }
+        if self.party_screen.is_some() {
+            self.close_screen();
+            return true;
+        }
         if self.picker.is_some() {
             self.picker_back();
             return true;
@@ -3070,6 +3388,16 @@ impl App {
         if self.game_over() && !matches!(code, KeyCode::Escape | KeyCode::KeyP) {
             return;
         }
+        // the inventory screen is modal, as retail's loop (`inv_input` reads none of the
+        // play keys): only closing it, the game menu and the view's reset
+        if self.party_screen.is_some()
+            && !matches!(
+                code,
+                KeyCode::Escape | KeyCode::KeyP | KeyCode::KeyI | KeyCode::KeyR
+            )
+        {
+            return;
+        }
         match code {
             KeyCode::Enter | KeyCode::NumpadEnter if self.shown.is_some() => self.shown = None,
             // Esc closes what is open, one thing per press; with nothing left it asks whether
@@ -3084,7 +3412,15 @@ impl App {
             KeyCode::KeyR => ll_input::reset_view(&mut self.cam),
             KeyCode::Comma if wizard => self.change_step(-1),
             KeyCode::Period if wizard => self.change_step(1),
-            KeyCode::KeyI if playing && !repeat => self.toggle_sheet(self.world.leader),
+            KeyCode::KeyI if playing && !repeat => {
+                if self.party_screen.is_some() {
+                    self.close_screen();
+                } else if self.state.as_ref().is_some_and(|s| s.screen.is_some()) {
+                    self.open_screen(self.world.leader);
+                } else {
+                    self.toggle_sheet(self.world.leader);
+                }
+            }
             KeyCode::KeyF if playing && !repeat => {
                 let me = self.world.leader;
                 cursor::mouth(&mut self.world, &mut None, me);
@@ -3223,7 +3559,15 @@ impl ApplicationHandler for App {
                     let to = self.spot();
                     let drop = match to {
                         Spot::Sheet(_, Some(_)) | Spot::Portrait(_) => true,
-                        Spot::Sheet(_, None) | Spot::Hud(_) | Spot::Elsewhere => false,
+                        Spot::Strip(strip::Hit::Face(_, Some(strip::FaceZone::Box(_)))) => true,
+                        Spot::Screen(
+                            party_screen::Target::Place(..) | party_screen::Target::Injector(_),
+                        ) => true,
+                        Spot::Sheet(_, None)
+                        | Spot::Hud(_)
+                        | Spot::Strip(_)
+                        | Spot::Screen(_)
+                        | Spot::Elsewhere => false,
                     };
                     if drop && to != from && self.held.is_some() {
                         self.click();
@@ -3243,6 +3587,18 @@ impl ApplicationHandler for App {
                 // flip it back to the panel; at the game over, any button opens its menu
                 if self.game_over() {
                     self.game_over_menu();
+                    return;
+                }
+                // Shadoworlds: a right press closes the inventory screen anywhere
+                // (`$107BC`); on a face of the strip it opens the screen on that member
+                // (`$BC20`), with or without an item on the cursor
+                if self.party_screen.is_some() {
+                    self.close_screen();
+                    return;
+                }
+                if let Some(strip::Hit::Face(m, _)) = self.cursor.and_then(|c| self.strip_hit(c)) {
+                    self.hint = None;
+                    self.open_screen(m);
                     return;
                 }
                 if self.held.is_none() {
@@ -3321,8 +3677,9 @@ impl ApplicationHandler for App {
                 let time = self.start.elapsed().as_secs_f32();
                 let magic = has_magic(&self.world);
                 let phase = self.world.day.phase;
+                // (Shadoworlds' inventory screen hides the WIZARD panel while it shows)
                 let wizard = (self.world.party.first())
-                    .filter(|_| self.wizard_mode())
+                    .filter(|_| self.wizard_mode() && self.party_screen.is_none())
                     .map(|m| match self.picker_lines() {
                         Some(p) => p,
                         None => {
@@ -3428,6 +3785,27 @@ impl ApplicationHandler for App {
                     let flipped = |m| sheets.is_open(m);
                     p.update(&s.win.gpu, &self.world, &self.panel_input, (w, h), &flipped);
                     p.draw(&s.win.gpu, &view, w, h);
+                }
+                // Shadoworlds: the strip, or the inventory screen over the dimmed view
+                let lead = self.panel_input.get(self.world.leader);
+                let si = strip::Input {
+                    mode: lead.and_then(|c| c.mode),
+                    ring: lead.and_then(|c| c.ring_held()),
+                    implied: lead.and_then(|c| c.implied),
+                    held: self.held,
+                };
+                if let Some(q) = &mut s.strip {
+                    if self.party_screen.is_none() && !self.world.party.is_empty() {
+                        q.update(&s.win.gpu, &self.world, &si, (w, h), sc.panel, dt);
+                        q.draw(&s.win.gpu, &view, w, h);
+                    } else {
+                        q.hide(&s.win.gpu);
+                    }
+                }
+                if let Some(q) = &mut s.screen {
+                    let open = self.party_screen.as_ref();
+                    q.update(&s.win.gpu, &self.world, open, self.held, (w, h), sc.panel);
+                    q.draw(&s.win.gpu, &view, w, h);
                 }
                 s.hud
                     .update(&s.win.gpu, &self.world, &v, (w, h), self.cam.zoom);
@@ -3563,19 +3941,45 @@ fn torch_at_start(world: &mut World) -> Result<()> {
 
 /// `--shoot`: the hand item goes into the pack, a new bow (50 charges) into the hand, and it
 /// shoots once at the floor point `at` (cells), as a Ctrl+click.
-fn shoot_at_start(world: &mut World, (x, y): (f32, f32)) -> Result<()> {
+fn shoot_at_start(world: &mut World, (x, y): (f32, f32), gun: Option<(u16, u16)>) -> Result<()> {
+    // a gun body's barrel goes into slot 1, so the hand item doesn't
+    let first_free = if gun.is_some() { 2 } else { 1 };
     if world.slot(ME, HAND).is_some() {
-        let moved = (1..SLOTS).any(|k| world.slot(ME, k).is_none() && world.move_slot(ME, HAND, k));
+        let moved = (first_free..SLOTS)
+            .any(|k| world.slot(ME, k).is_none() && world.move_slot(ME, HAND, k));
         anyhow::ensure!(moved, "--shoot: no free pack slot for the hand item");
     }
-    world
-        .give_new_item(
-            ME,
-            "tbow",
-            HAND,
-            serde_json::json!({"charges": 50, "max": 50}),
-        )
-        .context("--shoot: no bow type")?;
+    match gun {
+        Some((body, barrel)) => {
+            let g = world
+                .rules
+                .rules()
+                .guns
+                .clone()
+                .context("--gun: the game has no guns")?;
+            anyhow::ensure!(
+                world.slot(ME, 1).is_none(),
+                "--gun: slot 1 (the barrel's) isn't free"
+            );
+            let json = |frame: u16| serde_json::json!({"frame": frame, "charges": 50, "max": 50});
+            world
+                .give_new_item(ME, &g.body, HAND, json(body))
+                .context("--gun: no gun body type")?;
+            world
+                .give_new_item(ME, &g.barrel, 1, json(barrel))
+                .context("--gun: no barrel type")?;
+        }
+        None => {
+            world
+                .give_new_item(
+                    ME,
+                    "tbow",
+                    HAND,
+                    serde_json::json!({"charges": 50, "max": 50}),
+                )
+                .context("--shoot: no bow type")?;
+        }
+    }
     let (px, py) = ((x * CELL as f32) as i32, (y * CELL as f32) as i32);
     anyhow::ensure!(
         world.order_shoot(ME, px, py),

@@ -310,3 +310,22 @@ fn bench_ticks() {
     }
     eprintln!("per tick: with {:?}, without {:?}", on / 6000, off / 6000);
 }
+
+/// A goal where the member's box would touch a wall (a click in the outer quarter of a cell
+/// beside it, behind another wall) moves to the nearest point clear of walls: the walk finds
+/// its way there and arrives, instead of failing to plan and stopping at the first wall.
+#[test]
+fn a_goal_against_a_wall_is_reached() {
+    let Some(mut w) = common::wizard_in(TWO_ROOMS, 2.5, 1.5) else {
+        return;
+    };
+    // cell (10, 1) in its north-east corner: x 0xE0 and y 0x10 touch its walls
+    w.order_walk(0, at(10.875), at(1.0625));
+    let goal = w.party[0].target.expect("walks");
+    assert!(ll_sim::collision::wall_free(
+        &w.level, goal.0, goal.1, 0x40, 0x40
+    ));
+    assert_eq!((goal.0 >> 8, goal.1 >> 8), (10, 1), "in the cell clicked");
+    common::run_until(&mut w, 400, |w| w.party[0].target.is_none()).expect("ends");
+    assert_eq!(pos(&w, 0), goal, "arrives");
+}

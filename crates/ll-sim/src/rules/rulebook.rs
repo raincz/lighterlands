@@ -65,12 +65,14 @@ fn stats(s: &mut String, r: &Rules) {
          Carrying more halves your walking speed.",
         p.carry_base_kg
     );
-    let _ = writeln!(
-        s,
-        "- **FORCE** (at most {}) shields your health: it takes up to half + {} of every hit until \
-         it runs out.",
-        p.max_force, r.force.soak_add
-    );
+    if r.force.soaks {
+        let _ = writeln!(
+            s,
+            "- **FORCE** (at most {}) shields your health: it takes up to half + {} of every hit \
+             until it runs out.",
+            p.max_force, r.force.soak_add
+        );
+    }
     let _ = writeln!(
         s,
         "- **New characters** start with combat level {}–{}, magic level {}–{}, strength {}–{} \

@@ -99,6 +99,9 @@ pub struct Pieces {
     /// game without spells; the module bits only spells read (undead, freeze-proof, the fire
     /// and water ward) are baked only for a game with spells.
     pub spell_effects: &'static [(u16, &'static str)],
+    /// A gun projectile's `shot` component (`ll_sim::behaviour::Shot`) by retail type id:
+    /// how its module flies, hits and fades. None for every type of a game without guns.
+    pub shots: fn(u16) -> Option<serde_json::Value>,
     /// The palette the inventory screen fades in (`PALETTES.DAT` entry 4: Shadowlands `$E7A4`,
     /// Shadoworlds `$1056A`): the inventory icons' colours (docs/objects.md, Inventory icons).
     pub inventory_palette: usize,
@@ -118,6 +121,9 @@ pub struct Pieces {
     /// sprite), if the game's is traced: the bake writes a copy of every frame per member
     /// look (`sprites/<type>/F_NN.mM.pP.png`).
     pub member_looks: Option<MemberLooks>,
+    /// Screens' art each in one 16-colour palette (`UiSheet`): Shadoworlds' main-screen strip
+    /// and inventory screen. Empty for a game whose UI art takes the other forms above.
+    pub sheets: Vec<UiSheet>,
     /// The title picture, if the source has it: 32,128 bytes, a 128-byte header (the ST
     /// palette at +4) and a 320×200 ST word-interleaved screen (docs/sources.md). The bake
     /// writes it as `ui/title.png`.
@@ -148,6 +154,35 @@ pub struct InventoryPieces {
     /// The game's description (pieces' meaning, positions on the retail screen, zones, text
     /// and colours); the bake adds file names and RGB colours.
     pub layout: serde_json::Value,
+}
+
+/// One screen's art in one 16-colour palette, as palette indices, and the game's description
+/// of the retail screen. The bake colours and writes it as `ui/<name>.json` with its pieces
+/// under `ui/<name>/` (docs/importer.md).
+pub struct UiSheet {
+    /// The manifest's name (`ui/<name>.json`).
+    pub name: &'static str,
+    pub palette: UiPalette,
+    /// Pieces in `palette`: name, width, pixels (`None`: transparent; an opaque piece has
+    /// none).
+    pub images: Vec<(String, usize, Vec<Option<u8>>)>,
+    /// Pieces drawn in the palette of the screen under them (the mouse pointer: the sprite
+    /// colours 16–31 the game loads with the screen's palette), baked once per level palette
+    /// the levels use.
+    pub level_images: Vec<(String, usize, Vec<Option<u8>>)>,
+    /// Named palette indices the description refers to (e.g. "member": one per member).
+    pub colours: Vec<(&'static str, Vec<u8>)>,
+    /// The game's description (positions, zones, which piece is drawn where and when); the
+    /// bake adds the files, the palette as RGB and the colours.
+    pub layout: serde_json::Value,
+}
+
+/// Where a `UiSheet`'s palette comes from.
+pub enum UiPalette {
+    /// The program's own: 16 big-endian ST words.
+    Own(Vec<u8>),
+    /// A `PALETTES.DAT` entry.
+    Entry(usize),
 }
 
 /// A message box's colours as palette indices of the level's palette (Shadowlands
@@ -370,6 +405,8 @@ pub fn behaviour(archetype: &str) -> serde_json::Value {
         "altar" => json!({
             "cycle": {"len": 3, "period": 2, "stop_phase": 3}, "uses": "altar", "approach": 0xC0,
         }),
+        // Shadoworlds' WEAPON RECHARGE POINT (`twcharge`): takes a gun or battery used on it
+        "recharger" => json!({"uses": "recharge"}),
         // destroy module: removes its wall when triggered; never drawn
         "destroyable" => {
             json!({"removes_wall": true, "never_drawn": true, "sound": "wall_removed"})

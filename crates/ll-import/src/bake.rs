@@ -29,6 +29,12 @@
 //!   ui/inventory.json       the retail inventory screen's art: pieces, their meaning, the
 //!                           retail layout, colours (docs/ui.md, docs/importer.md)
 //!   ui/inventory/NAME.png   its pieces in the inventory palette (background.png opaque)
+//!   ui/strip.json           Shadoworlds' main-screen strip (four face panels, the shared
+//!                           figure): pieces, where retail draws them, zones, colours
+//!   ui/strip/NAME[.pP].png  its pieces in the strip's own palette (`.pP`: the pointers, per
+//!                           level palette)
+//!   ui/party_inventory.json Shadoworlds' inventory screen (the whole party on one screen)
+//!   ui/party_inventory/NAME.png  its pieces in the inventory palette (background.png opaque)
 //!   ui/title.png            the title picture, 320×200, opaque, in its own palette
 //!   audio/                  music and effects as FLAC, with audio.json (see audio.rs)
 //!   bake.json               what was baked, from which source
@@ -722,6 +728,8 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
                 if info_t.on_wall()
                     && let Some(slant) =
                         forced.or_else(|| iso::detect_slant(&fr.pixels, fr.width, fr.height))
+                    && (forced.is_some()
+                        || iso::straighten_keeps(&wall_px, fr.width, fr.height, slant))
                 {
                     let (flat, rows) = iso::straighten(&wall_px, fr.width, fr.height, slant);
                     for &p in &level_palettes {
@@ -902,6 +910,10 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
             // spells read: `+0x36` bit 5 undead (`tnonmat`, `tpcloud`), `+0x37` bit 7 freeze
             // passes it by (`$1451E`), `+0x25` bits 1 and 7 the fire and water ward (`$14440`,
             // `$14490`; the class word's low byte)
+            // a gun projectile's flight (Shadoworlds `tflame` … `tgrenade`, `tmissile`)
+            if let Some(shot) = (pc.shots)(k as u16) {
+                b["shot"] = shot;
+            }
             if let Some(&(_, e)) = pc.spell_effects.iter().find(|&&(id, _)| id as usize == k) {
                 b["spell_effect"] = serde_json::json!(e);
             }
@@ -1040,6 +1052,15 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
                     "lit": o.state[1] & 0x40 != 0,
                     // state +0x14 bit 3: not drawn (see docs/objects.md, never-drawn objects)
                     "no_draw": o.state[0] & 0x08 != 0,
+                    // an input type (module +0x27 bit 0) with record +0x07 bit 2: never drawn
+                    // (the draw-list builder skips it: SL `$DE80`, SW `$FBF4`), whatever its
+                    // wall or state; nothing writes the bit (objects.md, Not drawn)
+                    "undrawn": r.get(7).is_some_and(|b| b & 0x04 != 0)
+                        && pc
+                            .type_entry(o.kind)
+                            .and_then(|t| t.module.as_ref())
+                            .and_then(|m| m.get(0x27))
+                            .is_some_and(|b| b & 1 != 0),
                     // state +0x14 bit 0: carried by a creature or in a container (objects.md)
                     "carried": o.state[0] & 0x01 != 0,
                     "facing": r[8] & 7,
@@ -1115,9 +1136,10 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
                 levels.iter().map(|l| l.extra[0] as usize).collect();
             bake_panel(panel, &palettes, &used, out)?;
         }
-        None => eprintln!(
+        None if pc.sheets.is_empty() => eprintln!(
             "note: no main-screen panel art for this source (ui/panel.json); the game keeps its stand-in panel"
         ),
+        None => {}
     }
     match &pc.inventory {
         Some(inv) => {
@@ -1126,9 +1148,17 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
                 .context("inventory palette out of range")?;
             bake_inventory(inv, pc.inventory_palette, pal, out)?;
         }
-        None => eprintln!(
+        None if pc.sheets.is_empty() => eprintln!(
             "note: no inventory screen art for this source (ui/inventory.json); the game keeps its own look"
         ),
+        None => {}
+    }
+    if !pc.sheets.is_empty() {
+        let used: std::collections::BTreeSet<usize> =
+            levels.iter().map(|l| l.extra[0] as usize).collect();
+        for sheet in &pc.sheets {
+            bake_sheet(sheet, &palettes, &used, out)?;
+        }
     }
     match &pc.title {
         Some(t) => bake_title(t, out)?,
@@ -1645,6 +1675,105 @@ fn bake_inventory(
     o.insert("colours".into(), colours.into());
     fs::write(
         out.join("ui/inventory.json"),
+        serde_json::to_string_pretty(&j)?,
+    )?;
+    Ok(())
+}
+
+/// One screen's art in one palette (`games::UiSheet`): its pieces under `ui/<name>/`, those in
+/// the screen's palette as `NAME.png`, those in the palette of the screen under them
+/// (`level_images`) as `NAME.pP.png` per level palette the levels use, and `ui/<name>.json`:
+/// the game's description plus `palette` (the `PALETTES.DAT` entry, or "own"),
+/// `palette_rgb`, `images` (name → file, w, h), `level_images` (name → file template with
+/// `{p}`, w, h), `level_palettes` and the named colours as RGB.
+fn bake_sheet(
+    sheet: &games::UiSheet,
+    palettes: &[Vec<st::Rgb>],
+    used: &std::collections::BTreeSet<usize>,
+    out: &Path,
+) -> Result<()> {
+    let name = sheet.name;
+    let dir = out.join("ui").join(name);
+    fs::create_dir_all(&dir)?;
+    let (pal, which) = match &sheet.palette {
+        games::UiPalette::Own(words) => (st::palette(words, 16), serde_json::json!("own")),
+        games::UiPalette::Entry(e) => (
+            palettes
+                .get(*e)
+                .with_context(|| format!("{name}: palette {e} out of range"))?
+                .clone(),
+            serde_json::json!(e),
+        ),
+    };
+    let rgba = |px: &[Option<u8>], pal: &[st::Rgb]| -> Vec<u8> {
+        px.iter()
+            .flat_map(|i| match i {
+                Some(i) => {
+                    let c = pal[*i as usize & 15];
+                    [c[0], c[1], c[2], 255]
+                }
+                None => [0, 0, 0, 0],
+            })
+            .collect()
+    };
+    let mut images = serde_json::Map::new();
+    for (img, w, px) in &sheet.images {
+        let h = px.len() / w;
+        write_png(
+            &dir.join(format!("{img}.png")),
+            *w as u32,
+            h as u32,
+            &rgba(px, &pal),
+        )?;
+        images.insert(
+            img.clone(),
+            serde_json::json!({"file": format!("ui/{name}/{img}.png"), "w": w, "h": h}),
+        );
+    }
+    let mut level_images = serde_json::Map::new();
+    for (img, w, px) in &sheet.level_images {
+        let h = px.len() / w;
+        for &p in used {
+            let lp = palettes
+                .get(p)
+                .with_context(|| format!("level palette {p} out of range"))?;
+            write_png(
+                &dir.join(format!("{img}.p{p}.png")),
+                *w as u32,
+                h as u32,
+                &rgba(px, lp),
+            )?;
+        }
+        level_images.insert(
+            img.clone(),
+            serde_json::json!({"file": format!("ui/{name}/{img}.p{{p}}.png"), "w": w, "h": h}),
+        );
+    }
+    let colours: serde_json::Map<String, serde_json::Value> = sheet
+        .colours
+        .iter()
+        .map(|(n, idx)| {
+            let rgb: Vec<serde_json::Value> = idx
+                .iter()
+                .map(|&i| serde_json::json!(pal[i as usize & 15]))
+                .collect();
+            ((*n).to_string(), serde_json::Value::Array(rgb))
+        })
+        .collect();
+    let mut j = sheet.layout.clone();
+    let o = j
+        .as_object_mut()
+        .with_context(|| format!("{name} layout is not an object"))?;
+    o.insert("palette".into(), which);
+    o.insert("palette_rgb".into(), serde_json::json!(pal));
+    o.insert("images".into(), images.into());
+    if !level_images.is_empty() {
+        o.insert("level_images".into(), level_images.into());
+        o.insert("level_palettes".into(), serde_json::json!(used));
+    }
+    o.insert("colours".into(), colours.into());
+    fs::write(
+        out.join(format!("ui/{name}.json")),
         serde_json::to_string_pretty(&j)?,
     )?;
     Ok(())

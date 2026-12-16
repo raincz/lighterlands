@@ -66,6 +66,9 @@ pub struct Behaviour {
     /// creature or member with HP it hits loses its power less the arrow armour table (the
     /// party bow's arrow, `tmissile`: combat.md "The arrow"). No roll, no alert.
     pub arrow: bool,
+    /// A gun's projectile (Shadoworlds `tflame` … `tgrenade`, the pistol's `tmissile`): how it
+    /// flies, hits and fades (`crate::guns`; shadoworlds-mechanics.md "Combat and guns").
+    pub shot: Option<Shot>,
     /// A carryable item (module class bit 8) and what it is to the party (party.md,
     /// Inventory; interaction.md).
     pub item: Option<Item>,
@@ -179,6 +182,48 @@ pub enum UseOn {
     /// An altar: one charge per use restores an item, recharges a book's pages or revives
     /// the member whose bones are used.
     Altar,
+    /// A recharge point (Shadoworlds `twcharge`): one charge per use refills an item the
+    /// rules name (`Guns::recharges`) to its maximum; spent, it goes dark (`crate::guns`).
+    Recharge,
+}
+
+/// A gun projectile's module tick (`tflame+$B4`, `tmiss1+$194`, `tlaser+$214`,
+/// `tfraz+$314`, `tfraz1+$AC`, `tflame1+$214`, `tlaser1+$254`, `tgrenade+$394`; the
+/// pistol's `tmissile+$194` is `tmiss1`'s code). Every game tick: a wait at frame 0, then
+/// flight through the object scan by its velocity, its frame cycling; blocked, a direct hit
+/// (its power less the arrow table at the blocker's defence / 10) or an area burst, then its
+/// fade frames until it is removed. Frames are the record's `+0x0A`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Shot {
+    /// Game ticks at frame 0 before it flies: the gun's launch countdown `+0x29` (3), or 1
+    /// (frame 0 → 1 on its first tick); 0 flies at frame 0 from the first tick.
+    pub wait: u8,
+    /// It takes its first step in the tick its wait runs out (`tmiss1`), not the next.
+    pub step_at_launch: bool,
+    /// The frames it cycles through in flight, advancing before each step; one frame
+    /// (first = last) stays.
+    pub fly: [u16; 2],
+    /// Its frame after the impact tick; the fade then advances a frame a tick.
+    pub hit: u16,
+    /// Removed when its frame reaches this.
+    pub end: u16,
+    /// An area burst (sfx and `area_effect` with the mine callback at its cell) instead of a
+    /// direct hit.
+    pub area: bool,
+    /// A direct hit does at least 1 (`tflame`, `tfraz1`); otherwise nothing when ≤ 0.
+    pub min_one: bool,
+    /// A stream (`tflame`, `tfraz1`): fired in burst mode its frame climbs every tick in
+    /// flight too and it is removed at `end` (its range); otherwise it flies at frame 0,
+    /// and a hit moves it to frame 1, from which it may fly and hit once more (D-W6: never
+    /// the same blocker), then fades from frame 2.
+    pub stream: bool,
+    /// The light of an area burst by fade frame (`hit` …), set each tick before the frame
+    /// advances (`+0x23`, module tables `tflame1+$2C8`, `tlaser1+$312`, `tgrenade+$44D`).
+    pub light: [u8; 4],
+    /// Its spawn offset from the shooter by 8-way aim (N, NE … NW), in position units (gun
+    /// muzzle tables `$12E30`–`$12F20`, one per projectile type).
+    pub muzzle: [[i8; 2]; 8],
 }
 
 /// What a spell does (magic.md, The spells, Effect objects). The object effects are also
@@ -275,12 +320,15 @@ pub enum Motion {
     /// image). Its sub-cell position follows `path[direction & 1][phase]` (x, y low bytes).
     /// `pair`: one wing of a double door, standing 1/16 inside its cell. `fade`: drawn
     /// fading out in place instead of sliding (Shadoworlds' force fields, deviations.md D-W9).
+    /// `outline`: the frame bit of the cutaway outline version (`Motion::outline_bit`).
     Slide {
         path: [[[u8; 2]; 4]; 2],
         #[serde(default)]
         pair: bool,
         #[serde(default)]
         fade: bool,
+        #[serde(default = "outline_bit_4")]
+        outline: u16,
     },
     /// A portcullis: up 0 → 3 (open) and back down, one phase per tick.
     Lift,
@@ -289,15 +337,30 @@ pub enum Motion {
     Swing,
 }
 
+fn outline_bit_4() -> u16 {
+    4
+}
+
 impl Motion {
     /// Doors stand in a cell edge and block it while closed.
     pub fn is_door(self) -> bool {
         !matches!(self, Motion::Toggle)
     }
 
-    /// The frame that shows a door's state (bit 2, the cutaway outline, cleared).
+    /// The frame bit that picks a door's cutaway outline version: bit 2 in Shadowlands'
+    /// sets of 4; Shadoworlds' sliding doors have sets of 8 (0–3 sliding open, 4 open, 5–7
+    /// closing), so bit 3, and their second orientation set at bit 4.
+    pub fn outline_bit(self) -> u16 {
+        match self {
+            Motion::Slide { outline, .. } => outline,
+            _ => 4,
+        }
+    }
+
+    /// The frame that shows a door's state (the cutaway outline bit cleared: a level may
+    /// hold a door saved while cut).
     pub fn rest_frame(self, frame: u16, open: bool) -> u16 {
-        let base = frame & !4;
+        let base = frame & !self.outline_bit();
         match self {
             // closed at 0 (west edge) or 2 (north edge); open is the other one
             Motion::Swing => {

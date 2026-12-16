@@ -233,8 +233,7 @@ pub struct Menu {
     /// Whether the game in play can be saved (Save game greyed otherwise).
     pub can_save: bool,
     /// The game has a ready-made party (`World::quick_start`): the main menu offers QUICK
-    /// START with it beside the NEW GAME of a party of one's own; without (Shadoworlds) a
-    /// plain NEW GAME.
+    /// START with it beside the NEW GAME of a party of one's own; without, a plain NEW GAME.
     pub quick_start: bool,
     saves: Vec<Listed>,
     scroll: usize,
@@ -1206,7 +1205,7 @@ mod tests {
                         wizard: false,
                         saved_at: 1_000_000 - i as u64,
                     }),
-                    problem: unloadable.then(|| "MADE BY ANOTHER VERSION (SAVE FORMAT 99)".into()),
+                    problem: unloadable.then(|| "MADE BY A NEWER VERSION (SAVE FORMAT 99)".into()),
                     when: "2026-12-16 14:05".into(),
                 }
             })
@@ -1225,7 +1224,11 @@ mod tests {
         for _ in 0..3 {
             m.key(Key::Down, &mut s);
         }
-        assert_eq!(m.page(), Some((Page::Main, 5)), "Options, the last: no Quit in a game");
+        assert_eq!(
+            m.page(),
+            Some((Page::Main, 5)),
+            "Options, the last: no Quit in a game"
+        );
         m.key(Key::Down, &mut s);
         assert_eq!(m.page(), Some((Page::Main, 1)), "wraps to Resume");
         m.key(Key::Up, &mut s);
@@ -1307,7 +1310,7 @@ mod tests {
         assert!(lines[3].starts_with("SAVE 2"), "{lines:?}");
         assert!(lines[3].contains("LEVEL  3  2026-12-16 14:05"), "{lines:?}");
         assert!(matches!(style, ui::Style::Menu { dim, .. } if dim & 1 << 3 != 0));
-        assert!(lines.last().unwrap().starts_with("MADE BY ANOTHER VERSION"));
+        assert!(lines.last().unwrap().starts_with("MADE BY A NEWER VERSION"));
         assert_eq!(m.key(Key::Enter, &mut s), Outcome::None, "can't be loaded");
         // from the game menu: No back to the list, Yes loads
         let (mut m, _) = open();

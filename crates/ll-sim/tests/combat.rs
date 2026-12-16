@@ -423,6 +423,7 @@ fn events_on_a_freed_record_are_skipped() {
             target: i,
             action,
             gate: None,
+            retry: false,
         });
     }
     for _ in 0..20 {

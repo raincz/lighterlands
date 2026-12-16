@@ -29,7 +29,8 @@ pub struct Sheet {
     /// COMBAT LVL (record `+0x24`) and its XP (ctrl `+0x36`).
     pub combat_level: i32,
     pub combat_xp: i32,
-    /// MAGIK LVL (ctrl `+0x3B`) and its XP (ctrl `+0x38`).
+    /// MAGIK LVL (ctrl `+0x3B`) and its XP (ctrl `+0x38`); Shadoworlds' TECH LVL, which
+    /// nothing reads in play (shadoworlds-mechanics.md, Starting a game).
     pub magic_level: i32,
     pub magic_xp: i32,
     /// Food and water, 0–70 (ctrl `+0x41` / `+0x40`).
@@ -143,7 +144,8 @@ impl World {
     }
 
     /// `party_apply_damage` (`$1143A`), once per tick for each member not dead: FORCE soaks
-    /// up to half + 1 of the pending damage, the rest comes off HP (down to 0, or below for
+    /// up to half + 1 of the pending damage (none without `Rules::force.soaks`: Shadoworlds'
+    /// `$134AA`), the rest comes off HP (down to 0, or below for
     /// an invulnerable member), and damage that got through wakes a sleeper. Infinite FORCE
     /// refills the pool afterwards.
     pub(crate) fn apply_damage(&mut self) {
@@ -248,7 +250,8 @@ impl World {
         if fired[0] {
             sh.food = (sh.food - 1).max(0);
         }
-        if fired[1] {
+        // Shadoworlds' water never changes (`Rules::survival.water_drains`)
+        if fired[1] && s.water_drains {
             sh.water = (sh.water - 1).max(0);
         }
         if !fired[2] {
@@ -384,7 +387,9 @@ impl World {
 
     /// The death event (`party_member_died` `$10024`): bones at the member's position holding
     /// its FORCE + 1, the inventory laid out in its cell, effects reset (armour 0, strength =
-    /// max, boosts cleared). The member is out of play until revived.
+    /// max, boosts cleared). The member is out of play until revived. With
+    /// `Rules::party.bones_frame_member` the bones' frame is the member number (Shadoworlds'
+    /// DNA POD, a capsule in the member's colour).
     fn member_died(&mut self, m: usize) {
         let (x, y) = (self.party[m].body.x, self.party[m].body.y);
         let force = self.party[m].sheet.force;
@@ -394,6 +399,9 @@ impl World {
             b.charges = force + 1;
             b.max_charges = force + 1;
             b.bones_of = Some(m);
+            if self.rules.rules().party.bones_frame_member {
+                self.level.objects[i].frame = m as u16;
+            }
         }
         self.spill_inventory(m);
         self.last_death = Some(self.tick);

@@ -61,6 +61,15 @@ game game-sheet-retail --game sl --wizard --level 3 --at 22.5,49.5 --inventory -
 game game-sheet-chest-retail --game sl --wizard --level 3 --at 22.5,49.5 --chest --inventory --set chest_storage=off --size 1280x720 --ticks 5
 game game-sheet-storage --game sl --wizard --level 3 --at 22.5,49.5 --chests 4 --inventory --size 1280x720 --ticks 5
 game game-sw-wizard --game sw --wizard --level 1 --ticks 5
+# Shadoworlds' strip and classic inventory screen (design.md, Shadoworlds: the classic party
+# screens): the Default Squad's screen; the wizard with companions, its attack/use arm lit,
+# its hand item picked (a white silhouette), member 2 dead; the screen with a crate in the
+# hand (its boxes over the face) and its battery on the cursor (its name and charge in the
+# weight's place); the strip at 1920x1080
+game game-sw-inventory --game sw --inventory --size 1280x720 --ticks 5
+game game-sw-strip --game sw --wizard --level 1 --companions --press 3 --hold 0:0 --kill 2 --size 1280x720 --ticks 20
+game game-sw-inventory-held --game sw --wizard --level 1 --companions --chest --hold 0:5 --inventory --size 1280x720 --ticks 5
+game game-sw-hd --game sw --size 1920x1080 --ticks 5
 game game-menu --game sl --wizard --level 3 --at 22.5,49.5 --menu main --ticks 5
 game game-menu-quit --game sl --wizard --level 3 --at 22.5,49.5 --menu quit --size 1280x720 --ticks 5
 game game-options-hd --game sl --wizard --level 3 --at 22.5,49.5 --menu interface --size 1920x1080 --ticks 5

@@ -156,6 +156,8 @@ fn parse_args() -> Result<Args> {
 
 fn initial_camera(a: &Args, world: &World) -> Camera {
     let mut cam = Camera::new();
+    // the game's own dark cells (`ll_render::residual_light`)
+    cam.residual = ll_render::residual_light(world.data.game);
     cam.focus = a.focus.map(|(x, y)| Vec2::new(x, y)).unwrap_or(Vec2::new(
         world.level.width as f32 / 2.0,
         world.level.height as f32 / 2.0,

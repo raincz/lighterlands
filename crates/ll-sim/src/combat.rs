@@ -14,15 +14,26 @@ use crate::sound::Sound;
 use crate::world::{Level, Object, World};
 
 /// A missile in flight (`+0x16/+0x18` velocity, `+0x1E` power, `+0x20` the shooter).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Flight {
     pub vx: i32,
     pub vy: i32,
     pub power: i32,
     /// The shooter's object index (no rule reads it).
     pub shooter: Option<usize>,
-    /// Bursting: game ticks until the next burst frame (`+0x10 = $0101`: every 2nd tick).
+    /// Bursting: game ticks until the next burst frame (`+0x10 = $0101`: every 2nd tick). A
+    /// gun's projectile: ticks left of its launch wait (`Shot::wait`).
     pub wait: u8,
+    /// A gun's projectile fired in burst mode (`+0x28`).
+    #[serde(default)]
+    pub burst: bool,
+    /// A gun's projectile that starts a frame late (`+0x2A`, `Guns::late_start`).
+    #[serde(default)]
+    pub late: bool,
+    /// A gun's stream (`Shot::stream`) has hit something; and what it last hit, a member
+    /// (true) or an object, so it never hits that again (D-W6).
+    #[serde(default)]
+    pub struck: Option<(bool, usize)>,
 }
 
 /// The burst's frames: 2..=11, removed at 12 (`tfireb+$A4`).
@@ -229,6 +240,7 @@ impl World {
                 power,
                 shooter: Some(i),
                 wait: 0,
+                ..Flight::default()
             }),
             ..Object::blank()
         };

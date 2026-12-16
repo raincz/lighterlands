@@ -1213,8 +1213,10 @@ impl Draw<'_> {
             let half = bh / 2;
             self.zones
                 .push(((bx - 1, by - 1, bw + 2, half + 1), Target::Scroll(-1)));
-            self.zones
-                .push(((bx - 1, by + half, bw + 2, bh - half + 1), Target::Scroll(1)));
+            self.zones.push((
+                (bx - 1, by + half, bw + 2, bh - half + 1),
+                Target::Scroll(1),
+            ));
         }
     }
 

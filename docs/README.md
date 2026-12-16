@@ -27,6 +27,7 @@ Reverse-engineering notes for Shadowlands (Teque London / Domark, 1992) and its 
 - [sound.md](sound.md): music and effects in every version: the Amiga module, DOS `TUNE`/`FX`, Shadoworlds `M.BLK`
 - [retail-checks.md](retail-checks.md): the numbered retail questions the code reading couldn't settle, each answered (mostly by emulator test cases) and folded into its doc
 - [shadoworlds-mechanics.md](shadoworlds-mechanics.md): the sequel's game logic against Shadowlands: guns, head lamp, monsters, stasis pods, the hub teleporter, timing
+- [shadoworlds-ui.md](shadoworlds-ui.md): the sequel's party UI against Shadowlands: the face panels and shared body figure, boxes, cursor modes, pointers, keys, requesters; the whole-party inventory screen and its art
 - [shadoworlds.md](shadoworlds.md): the sequel: media, `.BLK` archives, which entry is which Shadowlands file, type table, open questions
 
 ## Format status

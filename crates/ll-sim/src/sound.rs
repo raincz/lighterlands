@@ -65,6 +65,11 @@ pub enum Sound {
     MonsterAlert,
     MonsterHurt,
     MonsterDeath,
+    /// A gun shot (Shadoworlds: its effect, pitch slot and delay come from the gun table,
+    /// `Guns::shot_sound`).
+    GunShot,
+    /// An area projectile bursts (Shadoworlds `tflame1`, `tlaser1`, `tgrenade`).
+    ShotBurst,
 }
 
 /// A game's effect for an event: `[]` is silent, `[id]` plays at the sample's own rate,
@@ -146,7 +151,7 @@ impl World {
         });
     }
 
-    fn cue(&mut self, c: Cue) {
+    pub(crate) fn cue(&mut self, c: Cue) {
         // the settling mute after a level entry (`sfx_mute`, sound.md)
         if self.sound_mute > 0 {
             return;

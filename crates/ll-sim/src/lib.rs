@@ -12,6 +12,7 @@ pub mod collision;
 pub mod combat;
 pub mod data;
 pub mod formation;
+pub mod guns;
 pub mod icon;
 pub mod items;
 pub mod light;
@@ -114,6 +115,8 @@ pub enum Archetype {
     Pit,
     Fountain,
     Altar,
+    /// A recharge point (Shadoworlds' WEAPON RECHARGE POINT): refills guns and batteries.
+    Recharger,
     /// Destroyable wall: removes its wall edge when triggered, never drawn.
     Destroyable,
     Monster,

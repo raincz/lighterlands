@@ -41,6 +41,8 @@ game_over_text = ["YOU HAVE FAILED IN YOUR QUEST", " ", "CLICK MOUSE BUTTON"]
 death_layout_x = [0x60, 0xC0]
 death_layout_y = [0x40, 0xA0]
 death_layout_step = 0x20
+# the bones keep frame 0 (one icon, objects.md "Inventory icons")
+bones_frame_member = false
 
 [party.creation]
 # balance.md "Character creation": four sliders summing to 125-175
@@ -264,6 +266,7 @@ max = 99                    # potion and spell boosts cap at 99 (combat.md "Armo
 [force]
 # balance.md "Damage taken by a member": FORCE soaks up to half + 1 of every hit
 # (combat.md $1143A: a = min(d/2 + 1, FORCE))
+soaks = true
 soak_div = 2
 soak_add = 1
 # interaction.md "Containers, giving, FORCE": the FORCE button drains 1 point of the hand
@@ -274,6 +277,7 @@ button_gain = [[0, 1], [2, 2], [5, 3], [10, 4]]
 # ---------------------------------------------------------------------------------------------
 [survival]
 # balance.md "Survival", party.md "Food, water, rest" ($FB62). [awake, asleep] periods.
+water_drains = true
 food_period = [600, 60]
 water_period = [500, 50]
 regen_period = [700, 100]
@@ -322,6 +326,11 @@ container_slots = 6         # interaction.md "Containers": a chest's or book's s
 # retail's reach nobody could pass anything; 3 cells also covers a member pushed a cell off
 # its corner by a wall
 give_reach = [0x300, 0x300]
+armour_slot = true          # party.md "Inventory": slot 16 wears a shield (type 40 only)
+book_holds = ["scroll"]     # interaction.md "Containers, giving, FORCE": a book takes scrolls
+# interaction.md "Altars and fountains": bones revive; any other item is restored, a book's
+# pages recharged, a charge each
+altar_restores = true
 
 # ---------------------------------------------------------------------------------------------
 [magic]

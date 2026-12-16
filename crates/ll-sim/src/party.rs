@@ -130,6 +130,12 @@ pub struct Member {
     /// direction: the held direction is ignored until it is released, so it stands where it
     /// landed instead of walking on from there.
     pub heading_hold: bool,
+    /// Shadoworlds: burst mode as its last gun shot left it (ctrl `+0x3A` bit 3) and the
+    /// burst reload count (ctrl `+0x6B`); kept between volleys, as retail (`crate::guns`).
+    #[serde(default)]
+    pub gun_burst: bool,
+    #[serde(default)]
+    pub gun_reload: u8,
 }
 
 /// A fall in progress (movement.md, Landing).
@@ -252,6 +258,8 @@ impl Member {
             stalled: false,
             heading_hold: false,
             face_leader: false,
+            gun_burst: false,
+            gun_reload: 0,
         }
     }
 
@@ -391,10 +399,23 @@ impl World {
     /// Order member `m` to walk to (x, y): with PATHFINDING it finds its way (`crate::path`,
     /// D-C3), else it goes in a straight line and stops at the first obstacle, as in retail.
     /// It ends an attack (D-C6), after the swing under way.
+    ///
+    /// With PATHFINDING a goal the member's box can't stand on for walls (a click near a
+    /// wall, in a corridor cell's outer quarter, an item on a cell edge) moves to the nearest
+    /// point within a cell where it can (`wall_clear_near`): a route needs an end the walk
+    /// can reach. Objects at the goal stay (stairs, a pit, an item walked onto on purpose).
     pub fn order_walk(&mut self, m: usize, x: i32, y: i32) {
         self.end_attack_for_walk(m);
+        let mut goal = (snap(x), snap(y));
+        if self.pathfinding
+            && let Some(mb) = self.party.get(m)
+            && mb.level == self.level.index
+        {
+            let half = collision::half_extents(&mb.body);
+            goal = wall_clear_near(&self.level, goal, half).unwrap_or(goal);
+        }
         if let Some(mb) = self.party.get_mut(m) {
-            mb.target = Some((snap(x), snap(y)));
+            mb.target = Some(goal);
             mb.route = None;
             mb.heading = None;
             mb.order = None;
@@ -648,14 +669,8 @@ impl World {
         let (mut at, mut blocked) = ((x, y), None);
         for k in 1..=parts {
             let p = (x + (to.0 - x) * k / parts, y + (to.1 - y) * k / parts);
-            blocked = collision::step_check(
-                &mut self.level,
-                &self.party,
-                Mover::Member(m),
-                p,
-                at,
-                half,
-            );
+            blocked =
+                collision::step_check(&mut self.level, &self.party, Mover::Member(m), p, at, half);
             if blocked.is_some() {
                 break;
             }
@@ -996,26 +1011,24 @@ impl World {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::direction;
-
-    /// movement.md, Direction: sectors run 45° clockwise from their direction.
-    #[test]
-    fn direction_binning() {
-        assert_eq!(direction(1, 0), Some(2), "dead east");
-        assert_eq!(direction(100, -1), Some(1), "slightly north of east");
-        assert_eq!(direction(0, 1), Some(4), "dead south");
-        assert_eq!(direction(1, 100), Some(3), "slightly east of south");
-        assert_eq!(direction(0, -5), Some(0));
-        assert_eq!(direction(5, -5), Some(1));
-        assert_eq!(direction(5, 5), Some(3));
-        assert_eq!(direction(-5, 5), Some(5));
-        assert_eq!(direction(-5, 0), Some(6));
-        assert_eq!(direction(-5, -5), Some(7));
-        assert_eq!(direction(-1, -100), Some(7), "slightly west of north");
-        assert_eq!(direction(0, 0), None);
+/// The nearest lattice point to `p` within a cell (8 lattice steps) where a box `half` is
+/// clear of walls (`p` itself if it is), nearest first, then lowest y, x; None if none is.
+fn wall_clear_near(
+    lvl: &crate::world::Level,
+    p: (i32, i32),
+    half: (i32, i32),
+) -> Option<(i32, i32)> {
+    let clear = |q: (i32, i32)| collision::wall_free(lvl, q.0, q.1, half.0, half.1);
+    if clear(p) {
+        return Some(p);
     }
+    let r = 8;
+    (-r..=r)
+        .flat_map(|dy| (-r..=r).map(move |dx| (dx, dy)))
+        .map(|(dx, dy)| (dx * dx + dy * dy, (p.0 + dx * 0x20, p.1 + dy * 0x20)))
+        .filter(|&(_, q)| clear(q))
+        .min_by_key(|&(d, q)| (d, q.1, q.0))
+        .map(|(_, q)| q)
 }
 
 /// The nearest lattice point to (x, y) on `lvl`, at most `reach` lattice steps (1/8 cell) out,
@@ -1061,4 +1074,26 @@ fn free_spot_on(
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::direction;
+
+    /// movement.md, Direction: sectors run 45° clockwise from their direction.
+    #[test]
+    fn direction_binning() {
+        assert_eq!(direction(1, 0), Some(2), "dead east");
+        assert_eq!(direction(100, -1), Some(1), "slightly north of east");
+        assert_eq!(direction(0, 1), Some(4), "dead south");
+        assert_eq!(direction(1, 100), Some(3), "slightly east of south");
+        assert_eq!(direction(0, -5), Some(0));
+        assert_eq!(direction(5, -5), Some(1));
+        assert_eq!(direction(5, 5), Some(3));
+        assert_eq!(direction(-5, 5), Some(5));
+        assert_eq!(direction(-5, 0), Some(6));
+        assert_eq!(direction(-5, -5), Some(7));
+        assert_eq!(direction(-1, -100), Some(7), "slightly west of north");
+        assert_eq!(direction(0, 0), None);
+    }
 }

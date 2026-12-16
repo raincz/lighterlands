@@ -159,6 +159,8 @@ pub fn load(s: &Sources) -> Result<Pieces> {
             (47, "unlock"),       // tunlock
             (48, "undead_bolt"),  // tnonmat
         ],
+        // no guns
+        shots: |_| None,
         // the inventory screen's palette (`$E7A4`: `$4AEA0` = palettes + 4 × 32)
         inventory_palette: 4,
         spell_icons: &super::SPELL_ICONS,
@@ -185,6 +187,7 @@ pub fn load(s: &Sources) -> Result<Pieces> {
             dark: 7,
         }),
         inventory: inventory(s, &mut provenance),
+        sheets: Vec::new(),
         // the loader's first read (blocks 44-106); DOS `TITLE.CRU`
         title: super::title(s, "TITLE.CRU", &mut provenance),
         provenance,
@@ -297,15 +300,10 @@ fn panel(
     }
     // 1-bit masks drawn in one colour: rows of `stride` words, `w` pixels used
     let mask = |addr: usize, w: usize, rows: usize, stride: usize, colour: u8| {
-        let d = at(addr, rows * stride * 2)?;
+        let bits = ll_formats::amiga::bit_mask(at(addr, rows * stride * 2)?, w, rows, stride)?;
         Some(
-            (0..rows * w)
-                .map(|i| {
-                    let (r, x) = (i / w, i % w);
-                    let o = (r * stride + x / 16) * 2;
-                    let word = u16::from_be_bytes([d[o], d[o + 1]]);
-                    (word >> (15 - x % 16) & 1 != 0).then_some(colour)
-                })
+            bits.into_iter()
+                .map(|b| b.then_some(colour))
                 .collect::<Vec<_>>(),
         )
     };
@@ -320,8 +318,8 @@ fn panel(
         // the mouse pointer (ui_block +$10E, copied into two attached sprites by `$DCDA`):
         // the sword `$22A04`, and the gauntlet `$22A84` the cursor-mode handlers show while a
         // click would act (e.g. `$B058`); sprite colours 16-31 are the level palette (`$18498`)
-        ("pointer_sword", 16, pointer(at(0x22A04, 128)?)),
-        ("pointer_hand", 16, pointer(at(0x22A84, 128)?)),
+        ("pointer_sword", 16, pointer(at(0x22A04, 128)?)?),
+        ("pointer_hand", 16, pointer(at(0x22A84, 128)?)?),
     ];
     // the names' and numbers' font (`$2520`): 16 bytes per character from `$1F08`, 6 rows of
     // one word, then an advance byte (0: 6); ' '..'^', with '\' drawn as a pound sign
@@ -415,20 +413,8 @@ fn inventory_pieces(main: &[u8]) -> Option<InventoryPieces> {
         at(addr, rows * 8).map(|d| masked(ll_formats::st::interleaved(d, 16, rows, 4)))
     };
     // 32-wide pieces (`$6906`): per row the four planes one after another, 4 bytes each
-    let planar32 = |addr: usize| {
-        let d = at(addr, 16 * 16)?;
-        Some(masked(
-            (0..16 * 32)
-                .map(|i| {
-                    let (r, x) = (i / 32, i % 32);
-                    (0..4).fold(0u8, |c, p| {
-                        let b = d[r * 16 + p * 4 + x / 8];
-                        c | ((b >> (7 - x % 8)) & 1) << p
-                    })
-                })
-                .collect(),
-        ))
-    };
+    let planar32 =
+        |addr: usize| ll_formats::amiga::row_planar(at(addr, 16 * 16)?, 32, 16, 4).map(masked);
     let mut sprites = vec![
         // `$F60E`: the frame of every slot box left of x `$108` (the ring, the chest/book
         // boxes), and of the hand and shield boxes beside the portraits
@@ -582,19 +568,10 @@ fn inventory_layout() -> serde_json::Value {
     })
 }
 
-/// An attached-sprite pointer image: 16 lines of 8 bytes (sprite A's two words, then sprite
-/// B's), colour = A0 | A1 << 1 | B0 << 2 | B1 << 3, 0 transparent.
-fn pointer(d: &[u8]) -> Vec<Option<u8>> {
-    (0..256)
-        .map(|i| {
-            let (y, x) = (i / 16, i % 16);
-            let c = (0..4).fold(0u8, |c, k| {
-                let w = u16::from_be_bytes([d[y * 8 + 2 * k], d[y * 8 + 2 * k + 1]]);
-                c | ((w >> (15 - x) & 1) as u8) << k
-            });
-            (c != 0).then_some(c)
-        })
-        .collect()
+/// An attached-sprite pointer image (`ll_formats::amiga::attached_sprite`), 0 transparent.
+pub(super) fn pointer(d: &[u8]) -> Option<Vec<Option<u8>>> {
+    let px = ll_formats::amiga::attached_sprite(d)?;
+    Some(px.into_iter().map(|c| (c != 0).then_some(c)).collect())
 }
 
 /// The Shadowlands panel as data (docs/ui.md has the behaviour). Positions are pixels in the

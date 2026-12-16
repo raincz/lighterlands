@@ -112,11 +112,58 @@ impl AnimState {
                         self.pos = (self.pos as i32 + jump as i32 + 2).max(0) as u16;
                     }
                 }
+                // Shadoworlds' additions (`$132A2`, shadoworlds-mechanics.md, Monsters):
+                12 => {
+                    // `$8C` (`$13404`): a jump by an unsigned byte
+                    let by = at(p + 1).unwrap_or(0) as i32;
+                    self.pos = (self.pos as i32 + by + 2) as u16;
+                }
+                13 | 16 => {
+                    // `$8D` (`$13374`) event 1; `$90` (`$132E6`) the same, also ctrl `+0x3A`
+                    // bit 2 (a command may be taken), which no caller needs
+                    self.events |= 2;
+                    self.pos += 1;
+                }
+                14 => {
+                    // `$8E` (`$13384`): event 0
+                    self.events |= 1;
+                    self.pos += 1;
+                }
                 _ => {
+                    // `$8F` (`$13300`, ctrl `+0x3A` bit 2 only); `$8B` (a branch on a UI bit,
+                    // `$133E2`) is used by no script we run
                     self.pos += 1;
                 }
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Shadoworlds' one-byte event ops (shadoworlds-mechanics.md, Monsters: the animation
+    /// bytecode) in the pistol's east entry: `$90` raises event 1, `$8E` event 0, and the
+    /// entry ends turned to the aim (`83 2 0`).
+    #[test]
+    fn shadoworlds_event_ops() {
+        let s = Scripts {
+            offsets: vec![1],
+            code: vec![0, 14, 0x90, 20, 0x8E, 0x83, 2, 0, 0x8D, 5, 0x8C, 0x80, 7],
+        };
+        let mut a = AnimState::default();
+        let mut rng = Rng(1);
+        let mut step = || {
+            let o = a.step(&s, &mut rng);
+            (o.frame, o.facing, a.events)
+        };
+        assert_eq!(step(), (Some(14), None, 0));
+        assert_eq!(step(), (Some(20), None, 2));
+        assert_eq!(step(), (Some(0), Some(2), 1));
+        assert_eq!(step(), (Some(5), None, 2));
+        // `$8C`: an unsigned jump (here 128 bytes: past the end, so back to the start)
+        assert_eq!(step(), (Some(14), None, 0));
     }
 }

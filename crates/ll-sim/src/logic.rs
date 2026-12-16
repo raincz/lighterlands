@@ -7,7 +7,7 @@
 //!
 //! Departures (deviations.md): no queue limit (D-G3); events survive a level change, frozen
 //! with their level (D-G2); a released revert-on-release gate applies its inverse once, not on
-//! every pass (D-G4).
+//! every pass, after its own pending events, waiting for a moving door (D-G4, D-W4).
 
 use crate::data::GateFile;
 
@@ -34,6 +34,11 @@ pub struct Event {
     pub action: u16,
     /// The gate that queued it, for the re-arm flag.
     pub gate: Option<usize>,
+    /// A released gate's inverse (D-G4, once): meeting a door still moving, it waits a pass
+    /// and tries again instead of being dropped, as retail's flood re-applies it every pass
+    /// until it takes (an elevator's door reopening after its close, D-W4).
+    #[serde(default)]
+    pub retry: bool,
 }
 
 impl Gate {
@@ -93,6 +98,7 @@ impl Gate {
                 target,
                 action,
                 gate: Some(index),
+                retry: false,
             });
             if self.def.revert_after_ticks != 0 {
                 out.push(Event {
@@ -100,17 +106,27 @@ impl Gate {
                     target,
                     action: inverse,
                     gate: Some(index),
+                    retry: false,
                 });
             }
         } else if self.def.revert_on_release && (self.fired || self.release_due) {
-            // retail ($2E90) re-queues this on every pass while released (D-G4: once)
+            // retail ($2E90) re-queues this on every pass while released (D-G4: once), so it
+            // lands after the gate's own delayed action even when the input lets go first (a
+            // brick resets after a tick: an elevator's door closes after 16 ticks and must
+            // open again, D-W4). Ours, once, runs after this gate's pending events.
             self.fired = false;
             self.release_due = false;
+            let after = (out.iter())
+                .filter(|e| e.gate == Some(index))
+                .map(|e| e.remaining + 1)
+                .max()
+                .unwrap_or(0);
             out.push(Event {
-                remaining: 0,
+                remaining: after,
                 target,
                 action: self.def.action_code ^ 1,
                 gate: Some(index),
+                retry: true,
             });
         }
     }

@@ -77,7 +77,24 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// 41 = monsters' sound ids (`behaviour.sounds`, module `+0x38..3B`).
 /// 42 = the party sprite's `turn_sets` (direction sets of its fixed poses).
 /// 43 = the title picture (`ui/title.png`).
-pub const BAKE_FORMAT: u32 = 43;
+/// 44 = Shadoworlds' party sprite read through its per-facing frame tables (its standing
+///      frame was missing, every frame two places late).
+/// 45 = door motions name their cutaway outline bit (Shadoworlds' sliding doors: 8).
+/// 46 = Shadoworlds' party UI art: the main-screen strip (`ui/strip.json`) and the inventory
+///      screen (`ui/party_inventory.json`).
+/// 47 = Shadoworlds' UI font (`text_box_print` `$2B72`) in both of them (`font`).
+/// 48 = objects' `undrawn` (input types with record +0x07 bit 2: hidden switches, light
+///      sensors, plates; drawn before, never in retail).
+/// 49 = Shadoworlds' keycards (type 4) carry their key code (Shadowlands' key layout); they
+///      had none, so no card reader took them.
+/// 50 = Shadoworlds' party sprite: its shared poses (past the per-facing tables) in facing 0's
+///      bank in every set (they read each facing's bank: garbage away from facing 0).
+/// 51 = Shadoworlds' guns: the projectiles' `shot` component, the recharge point (`recharger`
+///      archetype, `uses: recharge`, its uses as an altar's), and its pistol no longer an
+///      `arrow` bow (no `fires`).
+/// 52 = a wall image is straightened only if the flat copy keeps its picture
+///      (`iso::straighten_keeps`; Shadoworlds' light sensor had become a 2-row strip).
+pub const BAKE_FORMAT: u32 = 52;
 
 pub(crate) fn be32(d: &[u8], off: usize) -> Result<u32> {
     d.get(off..off + 4)

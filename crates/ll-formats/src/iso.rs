@@ -63,6 +63,19 @@ pub fn detect_slant(px: &[u8], w: usize, h: usize) -> Option<Slant> {
     }
 }
 
+/// Does straightening keep the picture? A short image whose outline happens to fit the
+/// slope test but isn't slanted (a round dome or box on the wall) comes out a sliver:
+/// Shadoworlds' light sensor (9 px high, 16 wide) and card reader became 2-row strips
+/// keeping a third of their pixels. False when the flat copy is under 4 rows and keeps
+/// less than half the opaque pixels; decals with parts standing off the wall (levers,
+/// locks, torches) and thin ones (the light strip) keep theirs.
+pub fn straighten_keeps(px: &[u8], w: usize, h: usize, slant: Slant) -> bool {
+    let before = px.iter().filter(|&&v| v != 0).count();
+    let (flat, rows) = straighten(px, w, h, slant);
+    let after = flat.iter().filter(|&&v| v != 0).count();
+    rows >= 4 || after * 2 >= before
+}
+
 /// Remove the slant. Returns the flat image (same width) and its height.
 pub fn straighten(px: &[u8], w: usize, h: usize, slant: Slant) -> (Vec<u8>, usize) {
     let max_shift = (w - 1) / 2;

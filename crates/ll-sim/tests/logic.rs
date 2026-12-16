@@ -23,13 +23,15 @@ fn steps_until_moves(w: &mut World, i: usize, max: u32) -> Option<u32> {
 
 /// A lever pulled in tick 0 is on at tick 2, its gate fires in that tick's gate pass, and an
 /// event with delay D runs on the (D+1)-th event pass after (logic.md: `subq.w #1; bcc`).
-/// The event sets the door's request, which its next tick acts on. So a delay-0 door moves
-/// at tick 4, and a gate delay byte of 1 (8 ticks) runs 8·1 + 1 passes after firing: tick 12.
+/// The event sets the door's request, which its next tick acts on: a door ticks every 3rd
+/// game tick (objects.md, Tick rate; ours on ticks divisible by 3, retail's phase is the
+/// record's countdown). So a delay-0 door, requested in tick 3, moves at tick 6, and a gate
+/// delay byte of 1 (8 ticks), run 8·1 + 1 passes after firing (tick 11), at tick 12.
 #[test]
 fn event_runs_on_the_d_plus_first_pass() {
     let Some(d) = data() else { return };
     // level 2: lever 11083 → on door 10075, delay 0; lever 10037 → on door 11074, delay 8
-    for (lever, door, moves_at) in [(11083, 10075, 4), (10037, 11074, 12)] {
+    for (lever, door, moves_at) in [(11083, 10075, 6), (10037, 11074, 12)] {
         let mut w = World::new(d.clone(), 1);
         let (l, dr) = (by_id(&w, lever), by_id(&w, door));
         assert!(w.debug_use(l));

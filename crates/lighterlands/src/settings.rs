@@ -476,13 +476,14 @@ impl Settings {
         self.get(Id::SmoothMotion) == 0
     }
 
-    /// The least light floors and walls get in the lit view (`Camera::residual`): retail's
-    /// faint dark cells, or nothing (pitch black).
-    pub fn residual_light(&self) -> f32 {
+    /// The least light floors and walls of game `game` get in the lit view
+    /// (`Camera::residual`): its retail dark cells (`ll_render::residual_light`: faint in
+    /// Shadowlands, dim colours in Shadoworlds), or nothing (pitch black).
+    pub fn residual_light(&self, game: ll_sim::Game) -> f32 {
         if self.get(Id::Darkness) == 1 {
             0.0
         } else {
-            ll_render::RESIDUAL_LIGHT
+            ll_render::residual_light(game)
         }
     }
 
@@ -789,7 +790,7 @@ mod tests {
         assert_eq!(s.plaque_scale(), None);
         assert!(s.smooth_motion());
         assert_eq!(
-            s.residual_light(),
+            s.residual_light(ll_sim::Game::Shadowlands),
             ll_render::RESIDUAL_LIGHT,
             "retail darkness"
         );
@@ -816,7 +817,7 @@ mod tests {
         assert!(text.contains("music_volume = 30\n"), "{text}");
         assert!(text.contains("window_mode = \"fullscreen\"\n"), "{text}");
         assert!(text.contains("darkness = \"pitch\"\n"), "{text}");
-        assert_eq!(s.residual_light(), 0.0);
+        assert_eq!(s.residual_light(ll_sim::Game::Shadoworlds), 0.0);
         let (back, warnings) = Settings::parse(&text);
         assert_eq!(back, s);
         assert!(warnings.is_empty(), "{warnings:?}");

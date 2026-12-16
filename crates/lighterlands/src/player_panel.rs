@@ -980,9 +980,22 @@ impl Control {
     /// deselects it, when the button comes up without its hold having acted (the left arm's
     /// held torch): back to no mode, nothing cancelled (ours: retail presses again, D-C23).
     pub fn press(&mut self, world: &mut World, m: usize, b: Button, now: f32) {
+        self.press_as(world, m, b, now, false);
+    }
+
+    /// `press` for Shadoworlds' figure (`strip.rs`), which has no alternatives in the
+    /// attack/use mode: its take button never turns put/throw on and its head never eats or
+    /// drinks (both branches dead behind a `bra`, `$C010`, `$C098`), so the sim's press acts
+    /// as with no mode on.
+    pub fn press_plain(&mut self, world: &mut World, m: usize, b: Button, now: f32) {
+        self.press_as(world, m, b, now, true);
+    }
+
+    fn press_as(&mut self, world: &mut World, m: usize, b: Button, now: f32, plain: bool) {
         let again = self.mode.is_some_and(|md| lights(md, b));
         if !again {
-            self.mode = world.panel_press(m, b, self.mode);
+            let mode = if plain { None } else { self.mode };
+            self.mode = world.panel_press(m, b, mode);
         }
         self.hold = Some(Hold {
             button: b,

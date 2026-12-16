@@ -76,6 +76,9 @@ pub struct Attack {
     pub last: bool,
     /// A walk was ordered during the swing: the attack ends with it (D-C6).
     pub stop: bool,
+    /// Shadoworlds: a gun volley (`crate::guns`).
+    #[serde(default)]
+    pub gun: Option<crate::guns::Volley>,
 }
 
 /// A swing (script 2) or punch (script `$12`) under way.
@@ -100,6 +103,7 @@ impl Attack {
             pose: None,
             last: false,
             stop: false,
+            gun: None,
         }
     }
 }
@@ -110,6 +114,8 @@ pub(crate) enum Wield {
     Fists,
     Melee,
     Bow,
+    /// Shadoworlds: a pistol, or a gun body with a barrel in slot 1 (`crate::guns`).
+    Gun,
     /// Anything else: no attack.
     Other,
 }
@@ -167,10 +173,11 @@ impl World {
     // Orders
 
     /// Attack creature `i` (command 6): with a melee weapon (a torch too) or an empty hand,
-    /// walk to it and swing; with a bow, shoot at it from here. Refused for anything that
-    /// can't be attacked (a rat, an item, a dead monster), with any other item in the hand,
-    /// or with a bow down to its last charge. While the member swings, the order waits for
-    /// the swing's end (D-C5).
+    /// walk to it and swing; with a bow, shoot at it from here; with a Shadoworlds gun, fire
+    /// at it from here (`crate::guns`). Refused for anything that can't be attacked (a rat,
+    /// an item, a dead monster), with any other item in the hand, with a bow down to its
+    /// last charge or a gun at charge 0. While the member swings, the order waits for the
+    /// swing's end (D-C5).
     pub fn order_attack(&mut self, m: usize, i: usize) -> bool {
         if !self.level.objects.get(i).is_some_and(Object::attackable) {
             return false;
@@ -178,21 +185,27 @@ impl World {
         match self.wield(m) {
             Wield::Fists | Wield::Melee => {}
             Wield::Bow if self.bow_ready(m) => {}
+            Wield::Gun if self.gun_ready(m) => {}
             _ => return false,
         }
         self.order(m, Act::Attack(i))
     }
 
-    /// Shoot the bow in member `m`'s hand once at the floor point (x, y) (command 6 without
-    /// a target). Refused without a bow that can fire.
+    /// Shoot the bow or gun in member `m`'s hand once at the floor point (x, y) (command 6
+    /// without a target; a gun plays one run of its fire script). Refused without a bow or
+    /// gun that can fire.
     pub fn order_shoot(&mut self, m: usize, x: i32, y: i32) -> bool {
         self.can_shoot(m) && self.order(m, Act::Shoot(x, y))
     }
 
-    /// Member `m` holds a bow that can fire now, so a click at a floor point shoots there
-    /// (`order_shoot`'s own test, without the order).
+    /// Member `m` holds a bow or gun that can fire now, so a click at a floor point shoots
+    /// there (`order_shoot`'s own test, without the order).
     pub fn can_shoot(&self, m: usize) -> bool {
-        self.wield(m) == Wield::Bow && self.bow_ready(m)
+        match self.wield(m) {
+            Wield::Bow => self.bow_ready(m),
+            Wield::Gun => self.gun_ready(m),
+            _ => false,
+        }
     }
 
     /// Member `m` is in the middle of a swing or punch (retail script ≥ 2): orders wait.
@@ -203,18 +216,35 @@ impl World {
             .is_some_and(|a| a.swing.is_some())
     }
 
-    /// Start an attack order (`Order::act` `Attack` or `Shoot`).
+    /// Start an attack order (`Order::act` `Attack` or `Shoot`). A gun volley already at the
+    /// ordered creature goes on as it is.
     pub(crate) fn start_attack(&mut self, m: usize, act: Act) {
         let level = self.party[m].level;
-        let a = match act {
+        let gun = self.wield(m) == Wield::Gun;
+        // a gun volley at the same creature goes on: a second click mustn't restart its
+        // run and hold back the next shot
+        if let (Act::Attack(i), Some(a)) = (act, self.party[m].attack)
+            && gun
+            && a.gun.is_some()
+            && a.target == Some(i)
+        {
+            return;
+        }
+        let mut a = match act {
             Act::Attack(i) => {
                 let p = self.level.objects.get(i).map_or((0, 0), |o| (o.x, o.y));
                 let bow = self.wield(m) == Wield::Bow;
                 Attack::new(Some(i), level, p, bow)
             }
-            Act::Shoot(x, y) => Attack::new(None, level, (x, y), true),
+            Act::Shoot(x, y) => Attack::new(None, level, (x, y), !gun),
             _ => return,
         };
+        if gun {
+            a.gun = self.start_volley(m, a.point);
+            if a.gun.is_none() {
+                return;
+            }
+        }
         let first = self.rules.rules().bow.first_shot_ticks;
         let mb = &mut self.party[m];
         mb.order = None;
@@ -280,6 +310,14 @@ impl World {
         let Some(a) = self.party[m].attack else {
             return false;
         };
+        if a.gun.is_some() {
+            // a volley goes on to its re-aim, which tests the target (`gun_reaim` `$12F6C`)
+            if a.level != self.party[m].level || a.level != self.level.index {
+                self.party[m].attack = None;
+                return false;
+            }
+            return self.gun_tick(m);
+        }
         // a level change, a death of the target, its record gone or hidden, or carried
         let target = match a.target {
             Some(i) => {
@@ -530,10 +568,12 @@ impl World {
     // ------------------------------------------------------------------------------------
     // The bow (`party_bow_tick` `$105AA`)
 
-    /// What member `m`'s hand holds, to command 6.
+    /// What member `m`'s hand holds, to command 6 (in a game with guns, a pistol or a
+    /// gun body with its barrel is a gun: `World::gun`).
     pub(crate) fn wield(&self, m: usize) -> Wield {
         match self.slot_object(m, HAND) {
             None => Wield::Fists,
+            Some(_) if self.gun(m).is_some() => Wield::Gun,
             Some(o) => match o.beh.item {
                 Some(it) if it.kind == ItemKind::Bow => Wield::Bow,
                 Some(it) if it.melee.is_some() => Wield::Melee,
@@ -566,7 +606,8 @@ impl World {
     /// banks) at facing 0; the quarter is in the frame numbers. Its end turns the member to
     /// the quarter (`[face 2q+1] 0 [face 2q] 0`). Retail never writes the member's facing
     /// during a volley, so neither do we: any other facing draws those frames from another
-    /// bank's pixels or past the end of the module.
+    /// bank's pixels or past the end of the module. Shadoworlds' pistol fires through
+    /// `crate::guns` instead.
     fn bow_tick(&mut self, m: usize) -> bool {
         if self.wield(m) != Wield::Bow {
             self.party[m].attack = None;
@@ -592,8 +633,8 @@ impl World {
                 return false;
             }
             let mb = &self.party[m];
-            let quarter = dir4(at.0 - mb.body.x, at.1 - mb.body.y);
-            self.start_member_script_at(m, BOW_SCRIPT, quarter as u16 * 2);
+            let (dx, dy) = (at.0 - mb.body.x, at.1 - mb.body.y);
+            self.start_member_script_at(m, BOW_SCRIPT, dir4(dx, dy) as u16 * 2);
             a.pose = Some(0);
         }
         if a.next_shot == 0 && !a.last {
@@ -663,6 +704,7 @@ impl World {
                 power,
                 shooter: None,
                 wait: 0,
+                ..Flight::default()
             }),
             ..Object::blank()
         };

@@ -268,3 +268,57 @@ pub fn beyond_tile(main: &[u8]) -> Option<Vec<u8>> {
     let tile = main.get(addr.checked_sub(0x1000)?..)?.get(..256)?;
     Some(crate::st::interleaved(tile, 32, 16, 4))
 }
+
+/// Decode Amiga row-planar art (the Shadowlands engine's 32-wide blits, e.g. Shadowlands
+/// `$6906`, Shadoworlds `blit32_xy` `$75B2`): per row, `planes` planes of `w / 8` bytes one
+/// after another. Returns one palette index per pixel; `None` if `buf` is too short.
+pub fn row_planar(buf: &[u8], w: usize, h: usize, planes: usize) -> Option<Vec<u8>> {
+    let row = w / 8 * planes;
+    let d = buf.get(..row * h)?;
+    Some(
+        (0..w * h)
+            .map(|i| {
+                let (y, x) = (i / w, i % w);
+                (0..planes).fold(0u8, |c, p| {
+                    let b = d[y * row + p * (w / 8) + x / 8];
+                    c | ((b >> (7 - x % 8)) & 1) << p
+                })
+            })
+            .collect(),
+    )
+}
+
+/// Decode a 1-bit mask (drawn in one colour by the engine's mask blitters, e.g. the damage
+/// badges): rows of `stride` big-endian words, the leftmost `w` pixels used, bit 15 first.
+/// `None` if `buf` is too short.
+pub fn bit_mask(buf: &[u8], w: usize, h: usize, stride: usize) -> Option<Vec<bool>> {
+    let d = buf.get(..h * stride * 2)?;
+    Some(
+        (0..w * h)
+            .map(|i| {
+                let (r, x) = (i / w, i % w);
+                let o = (r * stride + x / 16) * 2;
+                u16::from_be_bytes([d[o], d[o + 1]]) >> (15 - x % 16) & 1 != 0
+            })
+            .collect(),
+    )
+}
+
+/// Decode a 16×16 mouse pointer image as the engine keeps it for its two attached sprites:
+/// 16 lines of 8 bytes (sprite A's two words, then sprite B's); colour = A0 | A1 << 1 |
+/// B0 << 2 | B1 << 3, the index into colours 16–31 (0 transparent). `None` if `buf` is
+/// too short.
+pub fn attached_sprite(buf: &[u8]) -> Option<Vec<u8>> {
+    let d = buf.get(..128)?;
+    Some(
+        (0..256)
+            .map(|i| {
+                let (y, x) = (i / 16, i % 16);
+                (0..4).fold(0u8, |c, k| {
+                    let w = u16::from_be_bytes([d[y * 8 + 2 * k], d[y * 8 + 2 * k + 1]]);
+                    c | ((w >> (15 - x) & 1) as u8) << k
+                })
+            })
+            .collect(),
+    )
+}

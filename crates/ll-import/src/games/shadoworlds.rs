@@ -15,11 +15,14 @@ use anyhow::{Context, Result};
 use ll_formats::level::{self, ParamKind, RecordLayout};
 use ll_formats::module::{self, SW_TYPE_NAMES};
 
+mod ui;
+
 /// `G.BLK` entries, by what they hold (the Shadowlands file of the same format).
 mod g {
     pub const PALETTES: usize = 1; // palettes.dat
     pub const OBJECTS: usize = 2; // sprites.pak
     pub const LOGIC: usize = 3; // express.pak
+    pub const FACES: usize = 4; // faces.dat
     pub const TEXT_EN: usize = 6; // text.dat, English
     pub const LEVELS: usize = 13; // llist.obj
     pub const MAP_FIRST: usize = 14; // mmap001.. (one per level table entry)
@@ -73,6 +76,15 @@ pub fn type_info(kind: u16, class: u16) -> TypeInfo {
         },
         // the shared interactive types: same class flags and record use as in Shadowlands
         1 | 3 | 5 | 6 | 8 | 9 | 13 | 14 | 18..=21 | 23..=26 | 39 | 41 => sl,
+        // the WEAPON RECHARGE POINT: its uses left in +0x12, as the altar's (`twcharge+$182`)
+        76 => TypeInfo {
+            archetype: "recharger",
+            record: RecordLayout {
+                params: ParamKind::Altar,
+                ..Default::default()
+            },
+            ..prop("wall")
+        },
         _ if class & CLASS_KIND == CLASS_MONSTER => TypeInfo {
             archetype: "monster",
             record: RecordLayout {
@@ -82,8 +94,9 @@ pub fn type_info(kind: u16, class: u16) -> TypeInfo {
             ..prop("upright")
         },
         _ if class & CLASS_WALL != 0 => prop("wall"),
-        // chests and books hold other objects, and a scroll holds its spell, as in Shadowlands
-        2 | 15 | 16 => TypeInfo {
+        // chests and books hold other objects, a scroll holds its spell, and a key (the
+        // keycard) its code (+0x20, the code of the reader it opens), as in Shadowlands
+        2 | 4 | 15 | 16 => TypeInfo {
             record: level::shadowlands_layout(kind),
             ..prop("upright")
         },
@@ -151,6 +164,12 @@ pub fn load(s: &Sources) -> Result<Pieces> {
         provenance.push(("font".into(), f));
     }
     let audio = audio(s, &mut provenance)?;
+    // the party UI (docs/shadoworlds-ui.md): the main screen's strip and the inventory screen
+    let sheets = ui::sheets(
+        s,
+        get("faces.dat", g::FACES).ok().as_deref(),
+        &mut provenance,
+    );
     Ok(Pieces {
         game: "shadoworlds",
         palettes: get("palettes.dat", g::PALETTES)?,
@@ -189,29 +208,135 @@ pub fn load(s: &Sources) -> Result<Pieces> {
         daylight: |index, palette| palette != 0 && index != 4,
         // its own AI generator's attacks aren't decoded yet (deviations.md D-W3)
         fireball: None,
-        // the first 62 type slots follow Shadowlands' table, so type 28 is its `tmissile`
-        // too (unchecked: whether a Shadoworlds bow shoots it isn't traced)
-        arrow: Some(28),
+        // the pistol (`tbow`) is a gun: it fires `tmissile` through the gun code
+        // (`gun_pick_projectile` `$1307A`), which flies as a `shot`, not Shadowlands' arrow
+        arrow: None,
         // no spells as released (shadoworlds-mechanics.md, Magic: present but unreachable)
         spell_effects: &[],
+        shots,
         // the inventory screen's palette (`$1056A`: palettes `$46FF0` + 4 × 32)
         inventory_palette: 4,
         spell_icons: &super::SPELL_ICONS,
-        // its panel (a figure with head, arms and legs; cursor modes `$C32E`) is drawn by
-        // different code and isn't traced yet (docs/ui.md, Shadoworlds)
+        // its main screen has no per-member figure panels but a strip of faces and one shared
+        // figure, and its inventory screen shows the whole party: both are `sheets`
         panel: None,
         // its examine box (black inside, a blue bevelled frame, green text: party.md,
         // Light) isn't traced to palette indices
         message: None,
-        // its inventory screen (Amiga `$1056A` fades in entry 4 too) is not traced
+        // its inventory screen is a `sheets` entry (`party_inventory`)
         inventory: None,
         // whether its members' sprites are drawn in their colours isn't traced
         member_looks: None,
+        sheets,
         // the program disk's 32,128-byte read (the title screen, shown before the language
         // menu); DOS `I.BLK` 6, the last picture of the intro script (docs/shadoworlds.md)
         title: super::title(s, "I/06.bin", &mut provenance),
         provenance,
     })
+}
+
+/// The gun projectiles' `shot` components (`ll_sim::behaviour::Shot`), read from their
+/// modules' ticks: `tmissile+$194` (the pistol's, `tmiss1`'s code), `tflame+$B4`,
+/// `tmiss1+$194`, `tlaser+$214`, `tlaser1+$254`, `tflame1+$214`, `tfraz+$314`,
+/// `tfraz1+$AC`, `tgrenade+$394`; the muzzle offsets by aim (N, NE … NW) are the gun's
+/// tables `$12E30`–`$12F20` (`gun_fire_shot` `$12E10`), one per projectile type; the burst
+/// lights are the modules' `+0x23` tables by frame (shadoworlds-mechanics.md, Combat and
+/// guns).
+fn shots(kind: u16) -> Option<serde_json::Value> {
+    use serde_json::json;
+    const N: i8 = -16;
+    const P: i8 = 16;
+    // muzzle tables, (x, y) by aim
+    let e30 = [
+        [P, N],
+        [P, N],
+        [P, 0],
+        [P, P],
+        [0, P],
+        [0, P],
+        [N, 0],
+        [N, N],
+    ];
+    let e58 = [
+        [0, N],
+        [0, N],
+        [P, 0],
+        [P, 0],
+        [0, P],
+        [0, P],
+        [N, 0],
+        [N, 0],
+    ];
+    let e80 = [
+        [0, N],
+        [0, N],
+        [N, P],
+        [N, P],
+        [0, P],
+        [0, P],
+        [P, P],
+        [P, P],
+    ];
+    let ea8 = [
+        [0, N],
+        [P, N],
+        [P, 0],
+        [P, P],
+        [0, P],
+        [N, P],
+        [N, 0],
+        [N, N],
+    ];
+    let ed0 = ea8;
+    let ef8 = [
+        [0, N],
+        [0, N],
+        [P, 0],
+        [P, P],
+        [0, P],
+        [N, P],
+        [N, 0],
+        [N, N],
+    ];
+    let f20 = [
+        [0, N],
+        [0, N],
+        [P, 0],
+        [P, 0],
+        [0, P],
+        [0, P],
+        [N, 0],
+        [N, 0],
+    ];
+    let v = match kind {
+        // tmissile, tmiss1: frame 0 for the launch countdown (+0x29 = 3), flying at frame 1
+        // from the tick it runs out; a hit fades 2-4, removed at 5
+        28 => json!({"wait": 3, "step_at_launch": true, "fly": [1, 1], "hit": 2, "end": 5,
+                     "muzzle": e30}),
+        68 => json!({"wait": 3, "step_at_launch": true, "fly": [1, 1], "hit": 2, "end": 5,
+                     "muzzle": e80}),
+        // tflame: a stream, at least 1 a hit; burst range 13 frames, removed at 14
+        67 => json!({"fly": [0, 0], "hit": 1, "end": 14, "stream": true, "min_one": true,
+                     "muzzle": e58}),
+        // tlaser: launched at frame 1, flying 2, 3, 1 …; a hit fades 5, 6, removed at 7
+        69 => json!({"wait": 3, "fly": [1, 3], "hit": 5, "end": 7, "muzzle": ea8}),
+        // tlaser1 (area): flying 1-4; bursts at frame 4, fades 5-7, removed at 8
+        70 => json!({"wait": 1, "fly": [1, 4], "hit": 5, "end": 8, "area": true,
+                     "light": [0x64, 0x32, 0x18, 0], "muzzle": ed0}),
+        // tflame1 (area): flying 1, 2; bursts at frame 2, fades 3-6, removed at 7
+        71 => json!({"wait": 1, "fly": [1, 2], "hit": 3, "end": 7, "area": true,
+                     "light": [0x64, 0x58, 0x4C, 0x32], "muzzle": ef8}),
+        // tfraz: flying at frame 1 (2 when started late); a hit fades 3-10, removed at 11
+        72 => json!({"wait": 3, "fly": [1, 1], "hit": 3, "end": 11, "muzzle": ef8}),
+        // tfraz1: tflame's stream, removed at 13
+        73 => json!({"fly": [0, 0], "hit": 1, "end": 13, "stream": true, "min_one": true,
+                     "muzzle": f20}),
+        // tgrenade (area): flying 1-8; bursts at frame 9, fades 10-12, removed at 13
+        74 => json!({"wait": 1, "fly": [1, 8], "hit": 10, "end": 13, "area": true,
+                     "light": [0x64, 0x58, 0x4C, 0x32], "muzzle": f20}),
+        _ => return None,
+    };
+    Some(v)
 }
 
 /// The UI font: glyphs '!'..'z', 8×8, 1 bit per pixel: in the Amiga program at 0x27D4, or in
@@ -254,11 +379,13 @@ fn audio(s: &Sources, provenance: &mut Vec<(String, String)>) -> Result<AudioPie
 
 /// Shadoworlds' world behaviours: the shared ones, except that its sliding doors (types 24
 /// and 25) are force fields that fade out instead of sliding into the wall (deviations.md
-/// D-W9). Blocking keeps the retail states.
+/// D-W9). Blocking keeps the retail states. Their frames come in sets of 8, so the cutaway
+/// outline version is bit 3 (Shadowlands' sets of 4: bit 2; `Motion::outline_bit`).
 fn behaviour(archetype: &str) -> serde_json::Value {
     let mut b = super::behaviour(archetype);
     if matches!(archetype, "door_slide" | "door_slide_pair") {
         b["motion"]["fade"] = serde_json::json!(true);
+        b["motion"]["outline"] = serde_json::json!(8);
     }
     b
 }

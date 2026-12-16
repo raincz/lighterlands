@@ -33,17 +33,18 @@ use crate::sound::Sound;
 use crate::world::{Level, Object, World};
 use crate::{CELL, Mount};
 
-/// Inventory slots: 0 the hand, 1–15 the pack (with the hand, a ring), 16 the armour slot.
 /// Ticks from arriving to read a sign or drink at a fountain to the action: the second tick
 /// (`party_examine_tick`'s two-step toggle, `+0x2A` bit 3).
 const EXAMINE_TICKS: u32 = 2;
 
+/// Inventory slots: 0 the hand, 1–15 the pack (with the hand, a ring), 16 the armour slot
+/// (absent without `Rules::items.armour_slot`: Shadoworlds).
 pub const SLOTS: usize = 17;
 pub const HAND: usize = 0;
 pub const ARMOUR_SLOT: usize = 16;
 /// The potions a flask's frame can name (`Rules::potions.frames`) that `consume` drinks;
 /// any other name is an empty flask.
-const POTIONS: [&str; 5] = ["water", "force", "heal", "strength", "armour"];
+const POTIONS: [&str; 6] = ["water", "force", "heal", "strength", "armour", "nutrient"];
 /// The ring of slots 0–15.
 pub const RING: usize = 16;
 
@@ -56,6 +57,33 @@ pub enum Place {
     Slot(usize),
     Content(usize),
     In(usize, usize),
+}
+
+/// How member `k` stands to the member whose inventory is shown (Shadoworlds' inventory
+/// screen, `inv_member_status` `$102FE`: statuses 0–4; `World::reach`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Reach {
+    /// 0: dead (bones), or dying.
+    Dead,
+    /// 1: on another level than the shown member (or out of play: falling, in transit).
+    Away,
+    /// 2: its cell isn't in the shown member's sight.
+    Unseen,
+    /// 3: in sight but out of giving reach (`Rules::items.give_reach`).
+    OutOfRange,
+    /// 4: the shown member itself, or in sight and reach: items can be given to it.
+    InRange,
+}
+
+/// What an injection did (`World::inject`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Inject {
+    /// Nothing happened: not edible, an empty flask, or the member can't take it.
+    Refused,
+    /// Eaten: the item is gone (retail clears the cursor).
+    Consumed,
+    /// Drunk: an empty flask stays where the item was (retail keeps it on the cursor).
+    Emptied,
 }
 
 /// A thrown item's flight (retail's thrown slot, `$358E6`: timer, velocity, thrower).
@@ -342,8 +370,9 @@ impl World {
 
     /// Object `i` takes `item` (an object of the current level, or None for an empty hand)
     /// in a use (`order_use` with that item in the hand): an altar takes anything or nothing;
-    /// a lock, slot or fountain only an item that is neither a weapon nor a spell item
-    /// (interaction.md, Mode 6).
+    /// a recharge point an item it refills (a pistol or a gun body with its barrel too, which
+    /// retail's attack/use cursor would fire instead: D-C29); a lock, slot or fountain only
+    /// an item that is neither a weapon nor a spell item (interaction.md, Mode 6).
     pub fn use_accepts(&self, i: usize, item: Option<usize>) -> bool {
         let Some(uses) = self
             .level
@@ -354,6 +383,11 @@ impl World {
         else {
             return false;
         };
+        if uses == UseOn::Recharge {
+            return item
+                .and_then(|k| self.level.objects.get(k))
+                .is_some_and(|o| self.rechargeable(o));
+        }
         uses == UseOn::Altar
             || item
                 .and_then(|k| self.level.objects.get(k))
@@ -367,7 +401,8 @@ impl World {
     /// Would using `item` on object `i` do anything? `use_tick`'s own tests, made before
     /// the walk: a lock with a key of its code, a slot with a coin its counters still want,
     /// a fountain with an empty flask, an altar with charges left and bones, a book with a
-    /// worn page or a worn item it can restore. The game's context cursor offers a use only
+    /// worn page or a worn item it can restore, a recharge point with a use left and a
+    /// battery or gun below full. The game's context cursor offers a use only
     /// then (deviations.md D-C11); `use_accepts` is retail's wider filter.
     pub fn use_would_act(&self, i: usize, item: Option<usize>) -> bool {
         let objs = &self.level.objects;
@@ -389,10 +424,13 @@ impl World {
                 kind == Some(ItemKind::Coin) && f < 3 && t.coins[f] > 0
             }
             UseOn::Water => kind == Some(ItemKind::Flask) && it.frame == 0,
+            UseOn::Recharge => t.charges > 0 && self.rechargeable(it) && worn(it),
             UseOn::Altar => {
+                let restores = self.rules.rules().items.altar_restores;
                 t.charges > 0
                     && match kind {
                         Some(ItemKind::Bones) => true,
+                        _ if !restores => false,
                         Some(ItemKind::Book) => {
                             (it.contents.iter().flatten()).any(|&c| objs.get(c).is_some_and(worn))
                         }
@@ -531,13 +569,17 @@ impl World {
 
     /// Where member `m` would walk to carry out `act` given now: its approach point; None
     /// for what is done from where it stands (a throw, a shot, a cast, an attack with a bow
-    /// or on a creature already in reach) or can't be given. For the front end's route
+    /// or gun or on a creature already in reach) or can't be given. For the front end's route
     /// preview; it doesn't check whether the order would be accepted.
     pub fn walk_goal(&self, m: usize, act: Act) -> Option<(i32, i32)> {
         match act {
             Act::Throw(..) | Act::Shoot(..) | Act::Cast(_) => None,
             Act::Attack(i) => {
-                if self.wield(m) == crate::attack::Wield::Bow || self.in_melee_reach(m, i) {
+                let ranged = matches!(
+                    self.wield(m),
+                    crate::attack::Wield::Bow | crate::attack::Wield::Gun
+                );
+                if ranged || self.in_melee_reach(m, i) {
                     return None;
                 }
                 let o = self.level.objects.get(i).filter(|o| o.attackable())?;
@@ -879,9 +921,12 @@ impl World {
     }
 
     /// Swap the items in slots `a` and `b` of member `m` (the inventory screen). The armour
-    /// slot takes only a shield.
+    /// slot takes only a shield, and nothing in a game without it (`has_armour_slot`).
     pub fn move_slot(&mut self, m: usize, a: usize, b: usize) -> bool {
         if !self.can_act(m) || a >= SLOTS || b >= SLOTS || a == b {
+            return false;
+        }
+        if !self.has_armour_slot() && (a == ARMOUR_SLOT || b == ARMOUR_SLOT) {
             return false;
         }
         let (ia, ib) = (self.party[m].slots[a], self.party[m].slots[b]);
@@ -910,6 +955,106 @@ impl World {
         (b.x - a.x).abs() <= rx
             && (b.y - a.y).abs() <= ry
             && crate::light::visible_cells(&self.level, a.cell()).contains(&b.cell())
+    }
+
+    /// Does the game have the armour slot, slot 16 (`Rules::items.armour_slot`)? Shadoworlds
+    /// has none: slot 16 takes nothing.
+    pub fn has_armour_slot(&self) -> bool {
+        self.rules.rules().items.armour_slot
+    }
+
+    /// Does a book's box take items of `kind` (`Rules::items.book_holds`)?
+    pub fn book_holds(&self, kind: ItemKind) -> bool {
+        self.rules.rules().items.book_holds.contains(&kind)
+    }
+
+    /// How member `k` stands to member `shown`, whose inventory is shown (Shadoworlds'
+    /// inventory screen, `inv_member_status` `$102FE`, from the shown member, not the
+    /// leader): dead; away (not on the current level, or out of play); the shown member
+    /// itself is in range; else unseen (its cell not in `shown`'s sight: the visibility flood
+    /// from `shown`'s cell, `$DD34`), out of range, or in range, by `can_give(shown, k)`'s
+    /// tests (ours: `Rules::items.give_reach`, D-C16). Only a member in range takes items
+    /// (`move_item`) or an injection (`inject`).
+    pub fn reach(&self, shown: usize, k: usize) -> Reach {
+        let Some(mb) = self.party.get(k) else {
+            return Reach::Away;
+        };
+        if matches!(mb.life, Life::Dead | Life::Dying(_)) {
+            return Reach::Dead;
+        }
+        if mb.level != self.level.index || !self.can_act(k) {
+            return Reach::Away;
+        }
+        if k == shown {
+            return Reach::InRange;
+        }
+        let Some(s) = self.party.get(shown).filter(|_| self.can_act(shown)) else {
+            return Reach::Unseen;
+        };
+        let (a, b) = (&s.body, &mb.body);
+        if !crate::light::visible_cells(&self.level, a.cell()).contains(&b.cell()) {
+            return Reach::Unseen;
+        }
+        let [rx, ry] = self.rules.rules().items.give_reach;
+        if (b.x - a.x).abs() <= rx && (b.y - a.y).abs() <= ry {
+            Reach::InRange
+        } else {
+            Reach::OutOfRange
+        }
+    }
+
+    /// Can an item be lifted from member `m`'s slots or boxes (Shadoworlds' `inv_pick`
+    /// `$10AA2`)? Only alive and here: its reach from the shown member isn't tested, so a
+    /// teammate's items can be lifted even out of range or sight. Where the item may then go
+    /// is `move_item`'s (into `m`'s own places, or to a member in range of `m`) or `inject`'s.
+    pub fn can_lift(&self, m: usize) -> bool {
+        self.can_act(m)
+    }
+
+    /// Member `m`'s battery total (Shadoworlds' battery bar, `battery_totals` `$1651A`): the
+    /// charges and the maximum charges (`+0x1E` / `+0x1F`) summed over the items of
+    /// `Rules::items.battery_types` in slots 0–15; not those inside containers. (0, 0) for
+    /// none.
+    pub fn battery(&self, m: usize) -> (i32, i32) {
+        let Some(mb) = self.party.get(m) else {
+            return (0, 0);
+        };
+        let Some(lvl) = self.level_ref(mb.level) else {
+            return (0, 0);
+        };
+        let types = &self.rules.rules().items.battery_types;
+        mb.slots[..RING]
+            .iter()
+            .flatten()
+            .filter_map(|&i| lvl.objects.get(i))
+            .filter(|o| !o.gone && types.contains(&o.type_name))
+            .fold((0, 0), |(c, mx), o| (c + o.charges, mx + o.max_charges))
+    }
+
+    /// Inject member `k` with the item at member `from`'s place (Shadoworlds' injector,
+    /// `inv_mode1` `$10994` → `party_consume` `$12350` for `k`): `k` must be `from` itself
+    /// or in range of it (`reach(from, k)`, `from` being the shown member after a lift) and
+    /// the item edible (food or a flask: module `+$25` bit 5). Food adds its nourishment and
+    /// is gone; a flask's potion takes effect (`Rules::potions`) and leaves an EMPTY flask
+    /// where it was; an empty flask does nothing. A sleeper isn't woken (retail's injector
+    /// doesn't). The front end plays the injector's animation unless `Refused`.
+    pub fn inject(&mut self, k: usize, from: (usize, Place)) -> Inject {
+        let (fm, fp) = from;
+        if !self.can_act(k) || !self.can_lift(fm) || self.reach(fm, k) != Reach::InRange {
+            return Inject::Refused;
+        }
+        let Some(i) = self.item_at(fm, fp) else {
+            return Inject::Refused;
+        };
+        if !self.consumable(i) {
+            return Inject::Refused;
+        }
+        let food = self.level.objects[i].item_kind() == Some(ItemKind::Food);
+        match (self.eat_or_drink(k, i), food) {
+            (false, _) => Inject::Refused,
+            (true, true) => Inject::Consumed,
+            (true, false) => Inject::Emptied,
+        }
     }
 
     /// Move the item in member `from`'s slot `from_slot` into member `to`'s slot `to_slot`,
@@ -1016,10 +1161,13 @@ impl World {
     /// is there, as the inventory moves items between slots and the boxes of a chest or book
     /// in the hand, which act alike (the user's call, 2026-12-09: retail's content boxes take
     /// an item out of any box and put one into any box, swapping, interaction.md, Containers).
-    /// Each item must fit where it goes: the armour slot takes only a shield; a box exists
-    /// only while its member's hand holds a chest or book, and only `Rules::items.
-    /// container_slots` of them; a chest's box takes anything but a chest, and a torch put in
-    /// goes out (P3); a book's only a scroll; a container never goes into its own box.
+    /// Each item must fit where it goes: the armour slot takes only a shield (nothing in a
+    /// game without it); a box exists only while its member's hand holds a chest or book, and
+    /// only `Rules::items.container_slots` of them; a chest's box takes anything but a chest,
+    /// and a torch put in goes out (P3); a book's only a scroll (Shadoworlds' medi kit food
+    /// and flasks: `Rules::items.book_holds`); a container never goes into its own box. So
+    /// no box exists for any other hand item: Shadoworlds' content-box bug can't happen
+    /// (D-W10).
     /// Between two members only within `can_give` (D-C16, D-C17); with nothing at `from`, or
     /// `from == to`, nothing happens. A book whose current page went empty turns to its next
     /// page (D-S8).
@@ -1099,15 +1247,20 @@ impl World {
     }
 
     /// Does item `i` fit place `p` (in container `c`, for a box)?
+    /// The armour slot takes a shield, or nothing without one (`has_armour_slot`); a chest
+    /// anything but a chest; a book what `Rules::items.book_holds` names (Shadowlands' spell
+    /// book scrolls, Shadoworlds' medi kit food and flasks).
     fn fits(&self, i: usize, p: Place, c: Option<usize>) -> bool {
         let kind = self.level.objects[i].item_kind();
         match (p, c) {
-            (Place::Slot(ARMOUR_SLOT), _) => kind == Some(ItemKind::Shield),
+            (Place::Slot(ARMOUR_SLOT), _) => {
+                self.has_armour_slot() && kind == Some(ItemKind::Shield)
+            }
             (Place::Slot(_), _) => true,
             (Place::Content(_) | Place::In(..), Some(c)) => match self.level.objects[c].item_kind()
             {
                 Some(ItemKind::Chest) => kind != Some(ItemKind::Chest),
-                Some(ItemKind::Book) => kind == Some(ItemKind::Scroll),
+                Some(ItemKind::Book) => kind.is_some_and(|k| self.book_holds(k)),
                 _ => false,
             },
             (Place::Content(_) | Place::In(..), None) => false,
@@ -1179,14 +1332,23 @@ impl World {
             }
             Some(ItemKind::Flask) => {
                 let pot = r.potions.clone();
-                let (max_force, max_water) = (p.max_force, p.max_water);
+                let (max_force, max_water, max_food) = (p.max_force, p.max_water, p.max_food);
                 let what = pot
                     .frames
                     .get(frame as usize)
                     .map_or("empty", |s| s.as_str());
+                // Shadoworlds' fixed amounts by frame, else the flask's own power
+                let power = pot
+                    .power_by_frame
+                    .get(frame as usize)
+                    .copied()
+                    .unwrap_or(power);
                 let sh = &mut self.party[m].sheet;
                 match what {
                     "water" => sh.water = pot.water.min(max_water),
+                    // food + power, capped; Shadoworlds' retail bug fills it (`$1239C`)
+                    "nutrient" if pot.nutrient_fills => sh.food = max_food,
+                    "nutrient" => sh.food = (sh.food + power).min(max_food),
                     "force" => sh.force = (sh.force + power * pot.force_mul).min(max_force),
                     "heal" => {
                         if sh.hp < sh.max_hp {
@@ -1536,17 +1698,23 @@ impl World {
                 }
             }
             UseOn::Altar => self.altar(i, it),
+            UseOn::Recharge => self.recharge(i, it),
         }
     }
 
     /// An altar's use (`altar`, interaction.md): bones revive their member; a book's pages
     /// are recharged, a charge each; an item with nothing to restore is ignored; anything
-    /// else is restored to its maximum. Spent, it goes dark and ignores every use.
+    /// else is restored to its maximum. Spent, it goes dark and ignores every use. Without
+    /// `Rules::items.altar_restores` (Shadoworlds' regenesis machine) it takes only bones,
+    /// ignoring anything else at no cost.
     fn altar(&mut self, i: usize, it: usize) {
         if self.level.objects[i].charges <= 0 {
             return;
         }
         let item: Item = self.level.objects[it].beh.item.unwrap_or_default();
+        if item.kind != ItemKind::Bones && !self.rules.rules().items.altar_restores {
+            return;
+        }
         match item.kind {
             ItemKind::Bones => {
                 self.revive(it);
@@ -1721,6 +1889,9 @@ impl World {
         def.behaviour.item?;
         let mb = self.party.get(m)?;
         if slot >= SLOTS || mb.slots[slot].is_some() || mb.level != self.level.index {
+            return None;
+        }
+        if slot == ARMOUR_SLOT && !self.has_armour_slot() {
             return None;
         }
         let (x, y) = (mb.body.x, mb.body.y);

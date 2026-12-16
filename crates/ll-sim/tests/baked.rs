@@ -186,10 +186,17 @@ fn doors_animate_open_and_closed() {
             assert!(blocked(&w), "{} starts closed and blocking", o.type_name);
             let start = (o.x, o.y);
             assert!(w.debug_use(i));
+            // the frames it passes through (a door ticks every 3rd game tick: objects.md,
+            // Tick rate), from its first move on
+            let passes = |f: Vec<u16>| {
+                let mut v: Vec<u16> = f.into_iter().skip_while(|&x| x == 0).collect();
+                v.dedup();
+                v
+            };
             if k == Archetype::DoorLift {
-                assert_eq!(frames(&mut w, 4), [1, 2, 3, 3]);
+                assert_eq!(passes(frames(&mut w, 14)), [1, 2, 3]);
             } else {
-                assert_eq!(frames(&mut w, 3), [1, 2, 2]);
+                assert_eq!(passes(frames(&mut w, 10)), [1, 2]);
                 let o = &w.level.objects[i];
                 // slid towards the end of its edge
                 let moved = if k == Archetype::DoorSlide {
@@ -202,9 +209,9 @@ fn doors_animate_open_and_closed() {
             assert!(w.level.objects[i].on && !blocked(&w));
             assert!(w.debug_use(i));
             let back = if k == Archetype::DoorLift {
-                frames(&mut w, 4)
+                frames(&mut w, 14)
             } else {
-                frames(&mut w, 3)
+                frames(&mut w, 10)
             };
             assert_eq!(back.last(), Some(&0));
             assert!(!w.level.objects[i].on && blocked(&w));
@@ -416,6 +423,8 @@ fn levers_bricks_swinging_doors_animate() {
             .position(|o| o.arch == k && !o.hidden && o.frame & 3 == 0)
             .unwrap()
     };
+    // levers and bricks tick every game tick; a swinging door every 2nd (objects.md, Tick
+    // rate), so it is given 6 ticks for its two steps
     for k in [Archetype::Lever, Archetype::Brick] {
         let i = first(&w, k);
         assert!(w.debug_use(i));
@@ -431,21 +440,32 @@ fn levers_bricks_swinging_doors_animate() {
     assert!(west, "a frame-0 door stands in a west edge");
     let north_wall = w.level.tile(cx, cy).unwrap().north.is_some();
     assert!(w.debug_use(door));
-    w.step();
-    w.step();
+    for _ in 0..6 {
+        w.step();
+    }
     let t = w.level.tile(cx, cy).unwrap();
     assert_eq!(w.level.objects[door].frame & 3, 2);
     assert!(w.level.objects[door].on && !t.block_west && t.block_north);
     assert!(w.debug_use(door));
-    w.step();
-    w.step();
+    for _ in 0..6 {
+        w.step();
+    }
     let t = w.level.tile(cx, cy).unwrap();
     assert_eq!(w.level.objects[door].frame & 3, 0);
     assert!(!w.level.objects[door].on && t.block_west && t.block_north == north_wall);
+    // the plate on a fresh level, once its first weighing is over (its init arms it, and
+    // a weighing overrides a debug press)
+    let mut w = World::new(w.data.clone(), 1);
+    for _ in 0..10 {
+        w.step();
+    }
     let plate = first(&w, Archetype::FloorSwitch);
+    let was = w.level.objects[plate].on;
     assert!(w.debug_use(plate));
     w.step();
-    assert_eq!(w.level.objects[plate].frame & 1, 1, "pressed plate image");
+    let p = &w.level.objects[plate];
+    assert_ne!(p.on, was, "the use flips it");
+    assert_eq!(p.frame & 1, p.on as u16, "the pressed image follows it");
 }
 
 /// The party's sprite records its fixed poses' direction sets (the swing and the bow:

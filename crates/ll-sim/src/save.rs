@@ -28,8 +28,10 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-/// The save format this build writes and reads. Bump it whenever the state's shape (any
-/// saved type) changes: a save of another format is refused.
+/// The save format this build writes. Saves of this format and older ones load; a newer
+/// one (a later build's) is refused. So a field added to a saved type takes
+/// `#[serde(default)]` (an older save loads with it empty), and a change of a field's shape
+/// bumps the format and converts older saves on load.
 pub const SAVE_FORMAT: u32 = 1;
 
 /// What a save says about itself: its first line.
@@ -39,7 +41,9 @@ pub struct SaveMeta {
     pub format: u32,
     /// The game (`Game::id`).
     pub game: String,
-    /// The format of the bake the game was played on (`GameData::format`).
+    /// The format of the bake the game was played on (`GameData::format`), for the record:
+    /// another bake loads (the save holds every visited level whole; levels not yet visited
+    /// come from the bake in use).
     pub bake_format: u32,
     /// The name the player gave it.
     pub name: String,
@@ -56,13 +60,13 @@ pub struct SaveMeta {
 }
 
 impl SaveMeta {
-    /// Can it be loaded on `data`? Its format, game and bake format must all match; the error
-    /// says which doesn't. A bake of another format may number or script things otherwise
-    /// (object types, animation scripts, levels not yet visited), so it is refused too.
+    /// Can it be loaded on `data`? It must be of this game and of this build's save format or
+    /// an older one (`SAVE_FORMAT`); the error says which isn't so.
     pub fn check(&self, data: &GameData) -> Result<()> {
         ensure!(
-            self.format == SAVE_FORMAT,
-            "save {:?} has format {}, this build reads {SAVE_FORMAT}",
+            self.format <= SAVE_FORMAT,
+            "save {:?} is from a newer version (save format {}, this build reads up to \
+             {SAVE_FORMAT})",
             self.name,
             self.format
         );
@@ -72,13 +76,6 @@ impl SaveMeta {
             self.name,
             self.game,
             data.game.id()
-        );
-        ensure!(
-            self.bake_format == data.format,
-            "save {:?} was played on a bake of format {}, this one is {}",
-            self.name,
-            self.bake_format,
-            data.format
         );
         Ok(())
     }
@@ -217,6 +214,17 @@ impl World {
             "save {:?} has a party that doesn't fit the game",
             meta.name
         );
+        // an object's behaviour is its type's, never changed in play: taken from the bake in
+        // use, so an older save gets the behaviours fixed or added since (a level visited
+        // before keeps its objects' states, not their old behaviour)
+        let mut s = s;
+        for lvl in std::iter::once(&mut s.level).chain(s.stored.iter_mut()) {
+            for o in &mut lvl.objects {
+                if let Some(t) = data.types.get(&o.type_name) {
+                    o.beh = t.behaviour;
+                }
+            }
+        }
         let rules = game_rules(data.game);
         // every field named: a field added to `World` doesn't build here until it is saved
         // (`StateRef`, `State`) or made on load
@@ -237,6 +245,7 @@ impl World {
             day: s.day,
             sounds: Vec::new(),
             sound_mute: s.sound_mute,
+            gun_sound: None,
             footsteps: s.footsteps,
             pathfinding: s.pathfinding,
             read: s.read,

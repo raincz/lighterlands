@@ -157,3 +157,111 @@ fn lever_drives_its_gates() {
     }
     panic!("no lever with a gate found");
 }
+
+/// The party sprite has its standing and walking frames in every facing (its module keeps a
+/// frame table per facing; read as one plain table, frames 0 and 1 were missing and the
+/// standing figure vanished).
+#[test]
+fn party_sprite_stands_in_every_facing() {
+    let Some(d) = data() else { return };
+    let s = d
+        .sprites
+        .get("tplayer")
+        .and_then(|s| s.as_ref())
+        .expect("tplayer");
+    assert_eq!(s.facings.len(), 8);
+    for (f, frames) in s.facings.iter().enumerate() {
+        assert!(frames[..5].iter().all(Option::is_some), "facing {f}");
+    }
+}
+
+/// Input objects whose record +0x07 bit 2 is set are never drawn (the draw-list builder
+/// skips them, `$FBF4`): level 12's developer lever by the start room, which shows a
+/// teleporter, is invisible as in retail; the visible levers stay drawn.
+#[test]
+fn hidden_developer_lever() {
+    let Some(d) = data() else { return };
+    let w = World::new(d, 11);
+    let lever = w
+        .level
+        .objects
+        .iter()
+        .find(|o| o.id == 11317)
+        .expect("lever 11317");
+    assert!(lever.invisible);
+    assert!(
+        w.level
+            .objects
+            .iter()
+            .any(|o| o.type_name == "tlever" && o.id != 11317 && !o.invisible),
+        "the other levers are drawn"
+    );
+}
+
+/// Keycards carry their reader's code (record +0x20, Shadowlands' key layout): level 12's
+/// card opens the corridor's third reader, which then shows its door open.
+#[test]
+fn keycard_opens_its_reader() {
+    let Some(d) = data() else { return };
+    let mut w = World::new(d, 11);
+    let card = w
+        .level
+        .objects
+        .iter()
+        .position(|o| o.id == 11217)
+        .expect("card");
+    let reader = w
+        .level
+        .objects
+        .iter()
+        .position(|o| o.id == 11216)
+        .expect("reader");
+    assert_eq!(w.level.objects[card].code, w.level.objects[reader].code);
+    assert_eq!(w.level.objects[card].code, 15);
+    // the card used on the reader (its use request, as a member's use makes it)
+    w.level.objects[reader].request = Some(Some(card));
+    for _ in 0..40 {
+        w.step();
+    }
+    assert!(w.level.objects[reader].on, "the reader took the card");
+    let door = w
+        .level
+        .objects
+        .iter()
+        .find(|o| o.id == 11209)
+        .expect("door");
+    assert!(door.on, "its door opened");
+}
+
+/// An elevator (file 04's brick 10583, door 10582): its door closes 16 ticks after the brick,
+/// is shut in the ticks the elevator sends the party, and opens again by itself, as in
+/// retail (W1: shut at T+26, reopening from T+29, open at T+35). The brick lets go after a
+/// tick, before the delayed close, so the once-only inverse (D-G4) must wait for it (D-W4).
+#[test]
+fn an_elevator_door_closes_and_reopens() {
+    let Some(d) = data() else { return };
+    let mut w = World::new(d, 3);
+    let brick = w.level.objects.iter().position(|o| o.id == 10583).unwrap();
+    let door = w.level.objects.iter().position(|o| o.id == 10582).unwrap();
+    // it is closed in the level data; the gate's released inverse opens it at the start
+    for _ in 0..20 {
+        w.step();
+    }
+    assert!(w.level.objects[door].on, "open at the start");
+    w.debug_use(brick);
+    let mut shut = None;
+    let mut reopened = None;
+    for t in 1..=60 {
+        w.step();
+        let on = w.level.objects[door].on;
+        if !on && shut.is_none() {
+            shut = Some(t);
+        }
+        if on && shut.is_some() && reopened.is_none() {
+            reopened = Some(t);
+        }
+    }
+    let (shut, reopened) = (shut.expect("closes"), reopened.expect("reopens"));
+    assert!((24..=29).contains(&shut), "shut at {shut}");
+    assert!((33..=40).contains(&reopened), "open again at {reopened}");
+}

@@ -229,6 +229,63 @@ fn tplayer_frames_are_addressed_as_retail_draws_them() {
     );
 }
 
+/// Shadoworlds' party module (DOS `T.BLK` 0) has a frame table per facing (docs/shadoworlds.md,
+/// Types). Its shared poses (frames 5–92, facing 0's table only: the guns, swing, death) are
+/// drawn by retail only at facing 0 (the pistol's command clears the facing, `$15D50`), so
+/// every image set holds facing 0's picture of them: pixel data (+0x0A) + bank 0 + the
+/// offset. Read with another facing's bank, the pistol poses were garbage.
+#[test]
+fn shadoworlds_party_poses_are_facing_0s() {
+    use ll_formats::{blk, module};
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../gamedata/shadoworlds/dos/T.BLK");
+    let Ok(t) = std::fs::read(path) else {
+        eprintln!("skipping: gamedata/shadoworlds/dos/T.BLK not present");
+        return;
+    };
+    let d = blk::entries(&t).unwrap()[0];
+    let le = |o: usize| u16::from_le_bytes([d[o], d[o + 1]]) as usize;
+    let m = module::parse(d).unwrap();
+    assert_eq!(m.facings.len(), 8);
+    assert!(m.facings.iter().all(|f| f.len() == 93));
+    for frame in [13, 14, 22, 24, 29, 35, 46, 52, 56, 92] {
+        let entry = 0x44 + 0x10 + 8 * frame;
+        let h = le(entry + 6) as i16;
+        let (w, h) = if h < 0 {
+            (32, -h as usize)
+        } else {
+            (16, h as usize)
+        };
+        let at = le(0x0a) + le(0x0e) + le(entry);
+        let words = w / 16;
+        let mut px = vec![0u8; w * h];
+        for y in 0..h {
+            for p in 0..4 {
+                for k in 0..words {
+                    let o = at + ((y * 4 + p) * words + k) * 2;
+                    let word = u16::from_be_bytes([d[o], d[o + 1]]);
+                    for b in 0..16 {
+                        px[y * w + k * 16 + b] |= (((word >> (15 - b)) & 1) as u8) << p;
+                    }
+                }
+            }
+        }
+        for (facing, set) in m.facings.iter().enumerate() {
+            let fr = set[frame].as_ref().unwrap();
+            assert_eq!(
+                (fr.width, fr.height),
+                (w, h),
+                "facing {facing} frame {frame}"
+            );
+            assert_eq!(fr.pixels, px, "facing {facing} frame {frame}");
+            assert!(fr.past_banks, "facing {facing} frame {frame}");
+        }
+    }
+    // the standing and walking frames stay each facing's own
+    let stand = |f: usize| &m.facings[f][0].as_ref().unwrap().pixels;
+    assert_ne!(stand(0), stand(2));
+}
+
 #[test]
 fn inventory_icons_amiga_and_dos() {
     use ll_formats::module::{self, IconPick, IconWhen, TYPE_NAMES};
@@ -496,4 +553,29 @@ fn shadoworlds_inventory_icons() {
         }
         assert_eq!(amiga(name), module::icons(e), "{name}");
     }
+}
+
+/// A short image whose outline only happens to fit the slope test (a dome on the wall)
+/// isn't straightened into a sliver; a slanted decal is (`iso::straighten_keeps`).
+#[test]
+fn round_wall_images_are_not_straightened() {
+    use ll_formats::iso::{Slant, straighten_keeps};
+    // a 16×9 disc: straightening leaves 2 rows
+    let (w, h) = (16usize, 9usize);
+    let disc: Vec<u8> = (0..w * h)
+        .map(|k| {
+            let (x, y) = ((k % w) as f32 - 7.5, (k / w) as f32 - 4.0);
+            u8::from(x * x / 64.0 + y * y / 20.0 <= 1.0)
+        })
+        .collect();
+    assert!(!straighten_keeps(&disc, w, h, Slant::Down));
+    // a slanted band 4 rows thick, stepping down every 2 columns
+    let (w, h) = (16usize, 12usize);
+    let band: Vec<u8> = (0..w * h)
+        .map(|k| {
+            let (x, y) = (k % w, k / w);
+            u8::from(y >= x / 2 && y < x / 2 + 4)
+        })
+        .collect();
+    assert!(straighten_keeps(&band, w, h, Slant::Down));
 }

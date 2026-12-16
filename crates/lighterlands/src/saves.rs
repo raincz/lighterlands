@@ -180,12 +180,10 @@ impl Listed {
 /// `SaveMeta::check` refuses).
 fn problem(meta: &SaveMeta, data: &GameData) -> Option<String> {
     meta.check(data).err()?;
-    Some(if meta.format != SAVE_FORMAT {
-        format!("MADE BY ANOTHER VERSION (SAVE FORMAT {})", meta.format)
-    } else if ll_sim::Game::parse(&meta.game) != Some(data.game) {
-        format!("NOT A {} GAME", data.game.title().to_uppercase())
+    Some(if meta.format > SAVE_FORMAT {
+        format!("MADE BY A NEWER VERSION (SAVE FORMAT {})", meta.format)
     } else {
-        format!("MADE ON ANOTHER BAKE (FORMAT {})", meta.bake_format)
+        format!("NOT A {} GAME", data.game.title().to_uppercase())
     })
 }
 
@@ -425,8 +423,8 @@ mod tests {
     }
 
     /// A party game and a wizard game through the files: written, listed (newest first,
-    /// loadable, the wizard flag), loaded back to the same save; a save of another bake
-    /// format listed greyed with its reason. Skips without a bake.
+    /// loadable, the wizard flag), loaded back to the same save; a save of a newer format
+    /// listed greyed with its reason. Skips without a bake.
     #[test]
     fn games_round_trip_through_files() {
         let Some(data) = crate::common::shadowlands() else {
@@ -439,7 +437,7 @@ mod tests {
         write(&dir, "PARTY", &party.save_game("PARTY", 100).unwrap()).unwrap();
         write(&dir, "MAGE", &wizard.save_game("MAGE", 200).unwrap()).unwrap();
         let mut old = wizard.save_meta("OLD", 50);
-        old.bake_format = data.format + 1;
+        old.format = SAVE_FORMAT + 1;
         let mut b = serde_json::to_vec(&old).unwrap();
         b.push(b'\n');
         write(&dir, "OLD", &b).unwrap();
@@ -449,7 +447,7 @@ mod tests {
         assert!(v[0].loadable() && v[1].loadable() && !v[2].loadable());
         assert_eq!(
             v[2].problem.as_deref(),
-            Some(format!("MADE ON ANOTHER BAKE (FORMAT {})", data.format + 1).as_str())
+            Some(format!("MADE BY A NEWER VERSION (SAVE FORMAT {})", SAVE_FORMAT + 1).as_str())
         );
         assert!(v[0].meta.as_ref().unwrap().wizard && !v[1].meta.as_ref().unwrap().wizard);
         assert_eq!(v[0].when, "1970-01-01 00:03");

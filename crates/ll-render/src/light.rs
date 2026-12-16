@@ -141,6 +141,28 @@ pub fn lightmap(lvl: &Level, sources: &[LightSource], fall: &Falloff) -> Vec<[f3
     map
 }
 
+/// Light the cells with no floor (beyond the level's walls, open sky) fully: on a space
+/// level (the bake's `sky`) the station's outside faces the light of a sun, so its outer
+/// walls and the doors in them show their art (retail draws them black; D-V20). A render
+/// matter only: the simulation's cell light, which creatures read, is untouched.
+pub fn light_space(lvl: &Level, map: &mut [[f32; 3]]) {
+    let w = lvl.width.max(0) as usize;
+    for (k, t) in lvl.tiles.iter().enumerate() {
+        if t.floor.is_some() {
+            continue;
+        }
+        let (cx, cy) = (k % w.max(1), k / w.max(1));
+        for sy in 0..SUB {
+            for sx in 0..SUB {
+                let i = (cy * SUB + sy) * w * SUB + cx * SUB + sx;
+                if let Some(v) = map.get_mut(i) {
+                    *v = [1.0; 3];
+                }
+            }
+        }
+    }
+}
+
 /// The lightmap as RGBA16F texels (alpha 1).
 pub fn to_f16(map: &[[f32; 3]]) -> Vec<u16> {
     let one = f16(1.0);

@@ -88,15 +88,6 @@ fn a_new_game() {
     }
 }
 
-/// Shadoworlds' template party isn't modelled: no new game, wizard mode only.
-#[test]
-fn no_quick_start_in_shadoworlds() {
-    let Some(d) = common::data(ll_sim::Game::Shadoworlds) else {
-        return;
-    };
-    assert!(World::new_game(d).is_err());
-}
-
 /// Where member `m` stands in the formation around member `lead` where it stands now: the
 /// formation whose corner for `lead` is `lead`'s spot on the lattice (D-C19).
 fn corner_around(w: &World, lead: usize, m: usize) -> (i32, i32) {

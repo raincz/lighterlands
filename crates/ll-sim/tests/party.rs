@@ -241,13 +241,21 @@ fn held_direction_stops_at_the_landing() {
         w.order_heading(0, Some(4));
         w.step();
     }
-    assert_eq!((w.party[0].body.x, w.party[0].body.y), landed, "held keys ignored");
+    assert_eq!(
+        (w.party[0].body.x, w.party[0].body.y),
+        landed,
+        "held keys ignored"
+    );
     w.order_heading(0, None);
     for _ in 0..10 {
         w.order_heading(0, Some(4));
         w.step();
     }
-    assert_ne!((w.party[0].body.x, w.party[0].body.y), landed, "walks after a release");
+    assert_ne!(
+        (w.party[0].body.x, w.party[0].body.y),
+        landed,
+        "walks after a release"
+    );
 }
 
 /// D-P12: the stairs from level 2 to 3 land in a cell against level 3's west wall, where
@@ -260,11 +268,17 @@ fn landing_clear_of_walls() {
     let mut w = World::new(d, 1);
     let st = w.level.objects.iter().position(|o| o.id == 10089).unwrap();
     let (dl, dx, dy) = w.level.objects[st].destination().unwrap();
-    let (x, y) = w.free_spot_near(w.level.objects[st].x, w.level.objects[st].y + CELL).unwrap();
+    let (x, y) = w
+        .free_spot_near(w.level.objects[st].x, w.level.objects[st].y + CELL)
+        .unwrap();
     w.spawn_wizard(1, x, y);
     w.move_member(0, dl, dx, dy);
     let b = &w.party[0].body;
-    assert_eq!((b.x >> 8, b.y >> 8), (dx >> 8, dy >> 8), "in the destination cell");
+    assert_eq!(
+        (b.x >> 8, b.y >> 8),
+        (dx >> 8, dy >> 8),
+        "in the destination cell"
+    );
     assert!(collision::wall_free(&w.level, b.x, b.y, 0x40, 0x40));
     for dir in [0u8, 4] {
         let (x0, y0) = (w.party[0].body.x, w.party[0].body.y);
@@ -272,6 +286,10 @@ fn landing_clear_of_walls() {
         w.order_heading(0, Some(dir));
         w.step();
         w.order_heading(0, None);
-        assert_ne!((w.party[0].body.x, w.party[0].body.y), (x0, y0), "walks dir {dir}");
+        assert_ne!(
+            (w.party[0].body.x, w.party[0].body.y),
+            (x0, y0),
+            "walks dir {dir}"
+        );
     }
 }

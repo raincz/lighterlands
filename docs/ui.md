@@ -178,10 +178,8 @@ The inventory's item line names the hand item (`$F838`: `item_name` `$18D8`, dra
 Shadoworlds (DOS `SW.EXE`, file offset `$244FA`; the same layout) **[static]**: by type FLARE (torch), CRATE, KEY, DNA POD (bones), MEDI KIT (book), SCROLL, SHIELD, AXE, DOUBLE AXE, HAMMER, STICK, DAGGER, STAFF, BATTERY (81); by frame the pistol (29) COLT, BERETTA, TAZER; barrels (66) AUTO BARREL, SHOT BARREL, CANNON; gun bodies (65) FLAMER, RIFLE, LASER, ECM (the gun names padded with " :", as labels for a number); cards (22) PLATINUM CARD, GOLD CARD, GREEN CARD; vials (30) (EMPTY), NUTRIENT, HEALTH, STRENGTH, STRENGTH, NUTRIENT; food and keys as Shadowlands'; swords LIGHT SABRE, CUTLASS, BROAD SWORD, BASTARD SWORD; the spell table and DNA POD for the members' remains. Retail names no monsters in either game.
 
 ## Shadoworlds
-Its panel is a figure too (head = examine `$A`, left arm = attack/use 6, right arm = walk 2, legs = mode 4; cursor modes `$C32E` in the Shadoworlds program, [shadoworlds-mechanics.md](shadoworlds-mechanics.md)), but its art, layout and draw code are not traced. The bake has no Shadoworlds panel. What it would need: the figure and lit images, the part masks and zones, the badge and number positions and the layouts from the Shadoworlds program, and its faces (`PFACES`, 48×54, [shadoworlds.md](shadoworlds.md)).
+Its main screen and inventory screen differ: four face portraits with one shared body figure for the leader, and an inventory screen showing all four members at once. They are described in [shadoworlds-ui.md](shadoworlds-ui.md).
 
 ## Open
 - The pointer hotspot (the sprite position code at `$DC0E`.. is not traced).
-- Shadoworlds' panel (above).
 - DOS keeps this art in `PORTS.DAT` (not traced; the bake takes it from the Amiga program only).
-- The inventory screen of Shadoworlds (its program fades in palette entry 4 too, `$1056A`) and DOS `INVENT3.PAK` against the Amiga background (not compared).

@@ -56,6 +56,22 @@ const DAWN_TINT: f32 = 1.0;
 /// 0.008 starts to show the floor's pattern, the dungeon's art up to 22).
 pub const RESIDUAL_LIGHT: f32 = 0.004;
 
+/// Shadoworlds' residual light: its retail dark tile copies keep real colours (party.md,
+/// Drawing: tables `$4416`.. map to colours 3, 2, 12, 15, 5, 13, not near black), at about
+/// 0.09–0.13 of full light in mean linear luminance against Shadowlands' 0.01–0.04. 0.08
+/// matched that measure (the station floor sRGB ≈ 70 red, as retail's dark copy (72, 0, 0);
+/// at `RESIDUAL_LIGHT` it was ≈ 6, near black), but looked brighter than retail in play
+/// (the user, 2026-12-16), so a little less.
+pub const RESIDUAL_LIGHT_SW: f32 = 0.05;
+
+/// The residual light of game `game` (`RESIDUAL_LIGHT`, `RESIDUAL_LIGHT_SW`).
+pub fn residual_light(game: ll_sim::Game) -> f32 {
+    match game {
+        ll_sim::Game::Shadowlands => RESIDUAL_LIGHT,
+        ll_sim::Game::Shadoworlds => RESIDUAL_LIGHT_SW,
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Camera {
     pub focus: glam::Vec2,
@@ -992,7 +1008,16 @@ impl Renderer {
     fn update_light(&mut self, gpu: &Gpu, world: &World, cam: &Camera) {
         let mut sources = crate::light::drawn_sources(world, cam.tick_alpha);
         self.light_ease.ease(&mut sources, world.level.index);
-        let map = crate::light::lightmap(&world.level, &sources, &crate::light::falloff());
+        let mut map = crate::light::lightmap(&world.level, &sources, &crate::light::falloff());
+        // a space level's outside is in sunlight (D-V20)
+        if world
+            .data
+            .levels
+            .get(world.level.index)
+            .is_some_and(|l| l.sky.is_some())
+        {
+            crate::light::light_space(&world.level, &mut map);
+        }
         let texels = crate::light::to_f16(&map);
         let lvl = self.level.as_mut().unwrap();
         let (w, h) = (
@@ -1795,8 +1820,9 @@ fn build_sprites(
         };
         if o.door_edge
             .is_some_and(|(cx, cy, west)| cut.edge(cx, cy, west))
+            && let Some(m) = o.beh.door()
         {
-            frame |= 4; // the door's own outline version
+            frame |= m.outline_bit() as usize; // the door's own outline version
         }
         let fi = frame.min(frames.len().saturating_sub(1));
         let (aw, ah) = (img.atlas.w as f32, img.atlas.h as f32);

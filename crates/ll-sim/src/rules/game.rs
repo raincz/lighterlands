@@ -172,6 +172,9 @@ impl GameRules for Shadowlands {
 
     fn force_soak(&self, hit: i32, force: i32) -> (i32, i32) {
         let f = &self.rules.force;
+        if !f.soaks {
+            return (0, hit.max(0));
+        }
         let a = (hit / f.soak_div + f.soak_add)
             .min(force.max(0))
             .min(hit.max(0));

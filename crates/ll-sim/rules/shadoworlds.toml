@@ -4,17 +4,110 @@
 # condition scaling, the d100 table, the monster damage table and the armour band cut are the
 # same as Shadowlands.
 #
-# TODO(shadoworlds-mechanics.md): party, light, consumables and monsters still inherit
-# Shadowlands' values unchecked.
+# TODO(shadoworlds-mechanics.md): light and monsters still inherit Shadowlands' values
+# unchecked.
 
 inherits = "shadowlands"
 game = "shadoworlds"
 
+[party]
+# shadoworlds-mechanics.md "Death, game over, saving": the DNA POD's tick sets its frame to
+# its member's number (`tbones` + $76, [needs-emulator]); its four inventory icons are
+# capsules in the member colours (shadoworlds-ui.md "Item icons and names").
+bones_frame_member = true
+
+# The Default Squad (shadoworlds-mechanics.md "Starting a game", "The Default Squad"): the
+# boot menu's Default Squad is Shadowlands' quick start. `party_place_start` ($4D36 = SL $42AC)
+# reads the start cell from sprites.pak bytes $3A/$3B, (5, 2) on level index 11 (file 12, the
+# tutorial corridor), and puts members 0-3 at the quarter-cell spots (table $4D84); facing 4,
+# all 17 slots empty (confirmed in the emulator, PARTY1).
 [party.quick_start]
-# The template party (HACKER, SOLDIER, SCOUT, MERC: shadoworlds.md) isn't decoded; the inherited
-# templates are Shadowlands', so only wizard mode runs. The placement code is Shadowlands' with
-# the cell from another buffer (main $3D48: (pointer $1B596) + $2803A); not traced.
-enabled = false
+enabled = true
+cell = [5, 2]
+facing = 4
+
+# Record templates $3E988, ctrl templates $3EA48 (Amiga image $57DEA / $57EAA); names at ctrl
+# +0x7C. Every stat byte is Shadowlands' MAGICIAN, WARRIOR, ORC and PRIEST; food, water and
+# FORCE 70, armour 0, XP 0. Retail's own names, no given names (D-P11 is Shadowlands'). The
+# Amiga values: DOS SW.EXE has record HP 16/20/20/20, so its SCOUT and MERC start over their
+# maximum (docs only). `tech_level` is ctrl +0x3B, which nothing reads in play.
+[[party.template]]
+name = "HACKER"
+combat_level = 1
+tech_level = 2
+strength = 14
+hp = 16
+[[party.template]]
+name = "SOLDIER"
+combat_level = 2
+tech_level = 1
+strength = 20
+hp = 20
+[[party.template]]
+name = "SCOUT"
+combat_level = 2
+tech_level = 2
+strength = 17
+hp = 17
+[[party.template]]
+name = "MERC"
+combat_level = 1
+tech_level = 2
+strength = 12
+hp = 18
+
+# The wizard (design.md "Wizard mode") starts from the SOLDIER, Shadowlands' WARRIOR under its
+# new name. Its kit is Shadoworlds' own: no shield (no armour slot) and no spell books (no
+# magic): a sword in the hand, a flare, a HEALTH and a NUTRIENT flask and a charged battery.
+# Charges as placed in the data (flasks power 50, batteries 50/50: shadoworlds-ui.md).
+[wizard]
+template = "SOLDIER"
+[[wizard.kit]]
+type = "tsword"
+slot = 0
+charges = 99
+[[wizard.kit]]
+type = "ttorch"
+slot = 2
+charges = 36
+[[wizard.kit]]
+type = "tflask"
+slot = 3
+frame = 2
+charges = 50
+[[wizard.kit]]
+type = "tflask"
+slot = 4
+frame = 1
+charges = 50
+[[wizard.kit]]
+type = "tbattery"
+slot = 5
+charges = 50
+
+[force]
+# shadoworlds-mechanics.md "Starting a game" (What each stat does): `party_apply_damage`
+# ($134AA) takes damage straight off HP; FORCE is only copied into and out of the DNA POD.
+soaks = false
+
+[survival]
+# shadoworlds-mechanics.md "Party, light, consumables" (Metabolism, `party_metabolism`
+# $11704): water is always 70 (its only write, $123FC, is unreachable; the water countdown is
+# never touched), so the starving case for both empty never happens.
+water_drains = false
+
+[potions]
+# shadoworlds-mechanics.md "Consumables" (`party_consume` $12350; names from $1CCE): fixed
+# amounts by frame, not the flask's power. 1 NUTRIENT (meant: food + 20), 2 HEALTH (HP + 20,
+# cap max HP), 3 STRENGTH (+ 12), 4 STRENGTH (+ 6; both cap 99, timer + 1300), 5 NUTRIENT
+# (meant: + 40). No water, armour or FORCE potions. The flask is left EMPTY (frame 0).
+frames = ["empty", "nutrient", "heal", "strength", "strength", "nutrient"]
+power_by_frame = [0, 20, 20, 12, 6, 40]
+boost_div = 1
+heal_mul = 1
+# Retail bug, kept (design.md, Shadoworlds: open question): the food sum's high byte is the
+# held object's pointer ($1239C after $109C8), so a NUTRIENT flask fills food to 70 (NUT1).
+nutrient_fills = true
 
 [day]
 # shadoworlds-mechanics.md "Day and night" ($CEEA; W9): the same four phases and base light, but
@@ -26,6 +119,24 @@ phase_ticks = [30, 1625, 30, 1625]
 # Shadowlands' winning lock; Shadoworlds' ending isn't mapped (TODO shadoworlds-mechanics.md)
 ending_key_code = -1
 container_slots = 6
+# shadoworlds-ui.md "Slots": no shield slot (slot 16 has no zone and no frame; the fragment
+# that would fill it, $10D68, is never branched to). Slot 1 is the hand's partner box (a gun
+# body's barrel) but holds anything, as any pack slot.
+armour_slot = false
+# shadoworlds-ui.md "Moving items": the medi kit (type 15, Shadowlands' book) takes only items
+# whose module has +$25 bit 5, food (27) and flasks (30); the crate (type 2, the chest)
+# anything but a crate.
+book_holds = ["food", "flask"]
+# shadoworlds-mechanics.md "Death, game over, saving" (Regenesis): the regenesis machine
+# (altar 41) takes only a DNA POD; anything else is ignored and costs no use. Recharging went
+# to the WEAPON RECHARGE POINT.
+altar_restores = false
+# shadoworlds-ui.md "A member's panel" (the four bars): the battery bar sums +$1E / +$1F over
+# the type-81 batteries in slots 0-15, not inside containers (`battery_totals` $1651A).
+battery_types = ["tbattery"]
+# shadoworlds-ui.md "A member's panel": the held item's charge "cc/mm" follows its name for a
+# module with +$37 bit 5: the pistol (29, tbow), the gun body (65, tstock), the battery (81).
+charge_shown = ["tbow", "tstock", "tbattery"]
 
 [magic]
 # shadoworlds-mechanics.md "Summary": no magic; the spell code is unreachable.
@@ -38,10 +149,54 @@ available = false
 body_damage = [[6, 12, 15], [6, 6, 12], [8, 8, 15], [6, 5, 10]]
 pistol_damage = 4
 charge_per_shot = 1
+# $12186: +20 at every shot event (event 1) of the fire script, before gun_fire_shot, so also
+# at a burst's skipped events.
 xp_per_shot = 20
-# Direct hits subtract the SL arrow table by defence / 10 (bow.armour, inherited); retail reads
-# past it from defence 120, clamped (D-T4).
-# Projectiles that always do at least 1 (others do nothing when <= 0): tflame, tfraz1.
+# The pistol's fire script $11 entry (+$1D) by 8-way aim N, NE, E ... NW ((atan256 + $50) &
+# $E0) >> 5, `cmd_attack` $15D18), then the same for a pistol of frame != 0: pistol_script_pos
+# $1BCAE. The command and `gun_reaim` clear the member's facing to 0 ($15D50, $13022); each
+# entry draws its direction's poses at facing 0 and ends turned to the aim (shadoworlds.md,
+# Types: the party module's frame tables).
+pistol_entries = [0, 10, 22, 34, 46, 58, 70, 82, 94, 108, 124, 140, 156, 172, 188, 204]
+# The gun body's script $0C entries by aim, then the burst entries (barrel frame 0 at the
+# command, every burst re-aim): stock_script_pos $1BCBE.
+body_entries = [46, 54, 64, 74, 84, 94, 104, 114, 0, 4, 10, 16, 22, 28, 34, 40]
+pistol_script = 0x11
+body_script = 0x0C
+# command 6 ($15C74): a pistol (module +$27 bit 6) fires if its charge isn't 0; a gun body
+# (65) fires with a barrel (66) in slot 1 if its charge isn't 0
+body = "tstock"
+barrel = "tbarrel"
+# gun_pick_projectile $1307A: body frame 0 tflame (67), 1 tmiss1 (68), 2 (and >= 4) tlaser
+# (69), 3 tfraz (72); barrel frame 2 makes them tflame1 / tgrenade / tlaser1 (area) and leaves
+# tfraz, starting a frame late; barrel frame 0 is burst mode, and tfraz becomes tfraz1.
+body_shots = [
+    ["tflame", "tflame", "tflame1"],
+    ["tmiss1", "tmiss1", "tgrenade"],
+    ["tlaser", "tlaser", "tlaser1"],
+    ["tfraz1", "tfraz", "tfraz"],
+]
+pistol_shot = "tmissile"
+late_start = [[3, 2]]
+burst_barrel = 0
+# gun_burst_reload $13182: 1 for body frames 0 and 3, 4 for the others
+burst_reload = [1, 4, 4, 1]
+shot_speed = 0x80
+fire_period = 2
+# twcharge+$15A: types 81, 65 and 29
+recharges = ["tbattery", "tstock", "tbow"]
+# gun_sound_table $12F5A by projectile type - $43: [effect, pitch slot, delay]; tflame plays
+# $0A at the start of the next tick, the others $09 4 ticks after the shot (sound.md, Gun shots)
+shot_sound = [0x09, 2, 3]
+[guns.shot_sounds]
+tflame = [0x0A, 0, 0]
+tmiss1 = [0x09, 2, 3]
+tlaser = [0x09, 0, 3]
+tlaser1 = [0x09, 0, 3]
+tflame1 = [0x09, 0, 3]
+tfraz = [0x09, 2, 3]
+tfraz1 = [0x09, 0, 3]
+tgrenade = [0x09, 0, 3]
 
 [sounds]
 # Shadoworlds' own ids (shadoworlds-mechanics.md "Sounds changed", sound.md "Shadoworlds Amiga
@@ -58,5 +213,6 @@ exit_step = [0x13]          # $125CC
 teleport = [0x13]           # ttele+$282
 wall_removed = [0x0C]       # $319C
 brick = [0x0C]
+shot_burst = [0x0D, 0]       # tflame1+$272, tlaser1+$2BE, tgrenade+$3FE: an area projectile bursts
 lock_opens = [0x0C]
 coin_accepted = [0x0C]

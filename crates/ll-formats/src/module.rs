@@ -116,7 +116,6 @@ pub fn parse(d: &[u8]) -> Result<Module> {
         && dir_words
             .iter()
             .all(|&w| w % 8 == 0 && w >= 8 && 0x44 + w < hdr);
-
     let frame_at = |entry: usize, bank: usize| -> Result<Option<Frame>> {
         let off = r.u16(entry)? as usize;
         let x_off = r.u16(entry + 2)? as i16;
@@ -166,6 +165,46 @@ pub fn parse(d: &[u8]) -> Result<Module> {
             pixels,
         }))
     };
+
+    // Shadoworlds' party module (`T.BLK` 0) has one frame table per facing: 8 offsets at
+    // +0x44 (the first 0x10, past them), rising. Facing 0's table holds every frame (the
+    // standing and walking frames, then the shared poses); the others only the standing and
+    // walking ones, with their own offsets. A frame past those comes from facing 0's table,
+    // read in facing 0's bank in every set: retail draws those poses only at facing 0 (the
+    // scripts set it, or the gun commands clear it, `$15D50`); at another facing its draw
+    // (`$F380`-`$F3B0`, the facing's table and bank) reads another facing's table entries
+    // and bank, garbage, which no retail script shows.
+    let face_words: Vec<usize> = (0..8)
+        .map(|i| r.u16(0x44 + 2 * i).map(|v| v as usize))
+        .collect::<Result<_>>()?;
+    let per_facing = !directional
+        && face_words[0] == 0x10
+        && face_words.windows(2).all(|p| p[1] > p[0])
+        && face_words.iter().all(|&w| w % 8 == 0 && 0x44 + w < hdr);
+    if per_facing {
+        let all = (face_words[1] - face_words[0]) / 8;
+        let own = (face_words[2] - face_words[1]) / 8;
+        let facings = (0..8)
+            .map(|f| {
+                (0..all)
+                    .map(|i| {
+                        let (table, bank) = if i < own {
+                            (face_words[f], banks[f])
+                        } else {
+                            (face_words[0], banks[0])
+                        };
+                        frame_at(0x44 + table + 8 * i, bank)
+                    })
+                    .collect::<Result<_>>()
+            })
+            .collect::<Result<_>>()?;
+        return Ok(Module {
+            facings,
+            facing_map: [0, 1, 2, 3, 4, 5, 6, 7],
+            extent: (r.u16(0x20)?, r.u16(0x1e)?),
+            class: u16::from_be_bytes([d[0x24], d[0x25]]),
+        });
+    }
 
     // Monsters also switch frame table per direction pair: +0x44 holds 4 table offsets.
     let dir_tables: Vec<usize> = if directional {

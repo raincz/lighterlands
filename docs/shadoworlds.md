@@ -1,6 +1,7 @@
 # Shadoworlds (1993)
 
 Game logic compared with Shadowlands (guns, monsters, pods, the hub teleporter, timing): [shadoworlds-mechanics.md](shadoworlds-mechanics.md).
+The party panels and the inventory screen: [shadoworlds-ui.md](shadoworlds-ui.md).
 
 The sci-fi sequel by the same makers runs on the same engine. This file holds only what differs from Shadowlands; every format not named here is the one in the other docs, decoded by the same `ll-formats` code.
 
@@ -24,15 +25,15 @@ Most entries are Shadowlands files under another name, in the same format:
 
 | Entry | Shadowlands equivalent | Notes |
 |---|---|---|
-| 0 | DOS `FACES.CRU` (counterpart) | Pack-Ice, 22,754 bytes unpacked: a copy of the Amiga main program's image block at main `$3E65C`-`$43F3E` (UI art and tables; 19,465 bytes equal, the first 0x180 bytes and the tail differ). Not catalogued, like `FACES.CRU` |
+| 0 | DOS `FACES.CRU` (counterpart) | Pack-Ice, 22,754 bytes unpacked: the Choose Squad art, split out of the Amiga main program's relocated block in three byte-identical runs (runtime addresses, image = runtime − `$15364`). 0x0000–0x017F = `$52D76`–`$52EF5` (384 bytes just before the squad screen, not identified); 0x0180–0x4D6F = the 18 roster faces `$53B40` (18 × `$438`, 48×45); 0x4D70–0x58E1 = the squad screen `$52EF6` (its own Pack-Ice stream, 2,930 bytes → a 320×200 screen). Formats and palette in shadoworlds-mechanics.md (Portrait and squad-screen art). It holds no main-screen panel piece. Not catalogued |
 | 1 | `palettes.dat` | 512 bytes, 5 real palettes |
 | 2 | `sprites.pak` (object lists) | 12 levels with 112, 122, 159, 91, 166, 71, 36, 43, 41, 14, 33 and 45 objects; chunk 12 (level 13) has a count of 0 and no stream |
 | 3 | `express.pak` (puzzle logic) | 4,096 bytes; every gate target names an object of its level |
-| 4 | `PFACES` | the four party portraits, 48×54 each, ST planar (5,184 bytes); palette open, as in Shadowlands |
-| 5 | DOS `PORTS.DAT` (counterpart) | 13,942 bytes, assembled from pieces of the Amiga main program's UI art at about `$24C8E`-`$28D52` (runs at `$264AE`, `$26AF2`, `$281E2`, `$28372`, `$285F4`, `$28852` and others). Not catalogued |
+| 4 | `faces.dat` (DOS `PFACES.CRU`) | byte-identical to the Amiga `faces.dat` (5,184 bytes): the Default Squad's four faces, 4 × 1,296 bytes, 48×54, ST interleaved (24 bytes a row; shadoworlds-mechanics.md). The main screen shows them remapped into its panel palette (shadoworlds-ui.md) |
+| 5 | DOS `PORTS.DAT` (counterpart) | 13,942 bytes: the main-screen panel art, in byte-identical runs of the Amiga main program: 0x0000–0x050F = `$285F4`– (dead face); 0x0790–0x0825 = `$28B02`–; 0x0826–0x1E05 = `$29078`– (helmets, shoulders, the shared figure); 0x1E96–0x2098 = `$28344`–; 0x2099–0x2475 = `$28B8B`– (ring arrows and others); 0x2476–0x3575 = `$2A658`– (lit parts, leader patches, box frames, lamp lens, microphone); 0x3576–0x35F5 = `$2B958`– (dead leader's head); 0x35F6–0x3675 = `$282C4`–. 0x0510–0x078F and 0x1E06–0x1E95 are not in the Amiga program (not traced). Neither damage mask nor the panel palette is in it (`SW.EXE` holds the palette at 0x192D7). Pieces in shadoworlds-ui.md |
 | 6–10 | `text.dat` | one per language: 6 English, 7 French, then three more (German, Italian, Spanish presumably); 26 messages each |
 | 11 | `names.dat` | 512 bytes |
-| 12 | `INVENT3.PAK` | the in-game interface screen: ByteKiller-packed (a length word, then the stream), 32,000 bytes unpacked, a 320×200 ST screen without header. Four character panels with stat bars, a side panel with two diamond grids marked B1 and B2 |
+| 12 | `INVENT3.PAK` | the inventory screen's background: a length long (`$6BC`), then a ByteKiller stream (compression.md), 32,000 bytes unpacked, a 320×200 ST screen without header, shown in `palettes.dat` entry 4. Four member panels with empty stat bars, a side column with the formation grids B1 and B2. The Amiga program holds the same stream at `$27C0C`–`$282C3` (`G.BLK` 12 bytes 4–1723, byte-identical, ending at `$282C4`). Details in shadoworlds-ui.md |
 | 13 | `llist.obj` (level table) | 14 records: 12 levels, then two all-zero ones |
 | 14–27 | `mmap001`–`mmap014` | Pack-Ice |
 | 28, 29 | `floorsc.huf`, `wallsc.huf` | |
@@ -67,13 +68,13 @@ Most entries are Shadowlands files under another name, in the same format:
   - 82 of 83 parse with `ll_formats::module::parse`; the last entry is empty.
   - Slot 0 (the party) is a module here; in Shadowlands it sits in the main program.
 - **`SW.EXE`:**
-  - It holds the party texts (HACKER, SOLDIER, SCOUT, MERC and their bios).
+  - It holds the party texts: the Default Squad's names (HACKER, SOLDIER, SCOUT, MERC; template copies at 0x15C52 and 0x1CB50, no bios) and the 18-member Choose Squad roster: names 0x16884, stats 0x253C8, ages 0x25410, histories from 0x161D0 (shadoworlds-mechanics.md).
   - It has **no type-name table** (Shadowlands' DOS `MAIN.EXE` has one); the bake names types from the Amiga program's table (`module::SW_TYPE_NAMES`).
-  - **UI font** at 0x10BA8: glyphs '!'..'z', 8×8, 1 bit per pixel, laid out like Shadowlands' (DOS `MAIN.EXE` 0x11108), with its own squarer sci-fi typeface. Baked to `ui/font.png`.
+  - **UI font** at 0x10BA8: glyphs '!'..'z', 8×8, 1 bit per pixel, laid out like Shadowlands' (DOS `MAIN.EXE` 0x11108), with its own squarer sci-fi typeface, used by the menus and requesters. Baked to `ui/font.png`. The strip and the inventory screen write in another, narrow font (3×7 glyphs, advance 4: [shadoworlds-ui.md](shadoworlds-ui.md), The UI font), baked into their manifests.
 
 ## The game as released
 From gameplay videos and reviews (the user's research; walkthroughs are scarce):
-- The party (hacker, soldier, scout, mercenary) starts with no equipment, on level 12. A sword and a battery wait in a chest there.
+- The party, the Default Squad (hacker, soldier, scout, mercenary) or four picked operatives, starts with no equipment, on level 12. A sword and a battery wait in a chest there.
 - No spells: the magic stat is replaced by a tech stat, but no tech abilities seem to use it, as if they were planned and never made. The unplaced effect types (energy balls, electric arcs, a fire column, gas) may be their remains.
 - Character progression exists in the code: combat XP and level-ups, with steeper thresholds. Only the tech (magic) level can't rise (shadoworlds-mechanics.md).
 - View scrolls stall the game as in Shadowlands: the scroll step counter `$14B76` (`move.w #6` at `$14BE2`) runs 1.82 s with 0–1 game ticks per scroll, while the frame counter `$3C8A2` keeps counting. Standing still at the level 12 start, the game runs 16.6 ticks/s. Confirmed in the emulator (R1_party_7).
@@ -93,6 +94,17 @@ The rest is classified by class flag:
 
 What this changes from Shadowlands:
 - `trat` (57) has class 0 in Shadowlands; here it is a monster (`0x8000`), as are the new types 78–80.
+- **The party module's frame tables** (`T.BLK` 0): eight offsets at +0x44 (0x10, 0x2F8, 0x320 … 0x3E8), one frame table per facing. Facing 0's table holds all 93 frames (standing, four walking, then the shared poses); facings 1–7 hold only their 5 standing and walking frames, with their own x offsets; a frame past those is facing 0's. Shadowlands' `tplayer` has one plain table. Read as one plain table, the eight offsets came out as two empty frames: the standing figure vanished and every frame was two places late (bake format 44, `module::parse`).
+  - **The draw** (`$F36C`–`$F3B0`): pixel data (+0x0A) + the facing's bank (+0x0E + 2·facing, eight `$500`-byte banks of 5 frames), unless the frame is negative; module +0x36 and +0x37 bit 6 (set here, `$4040`) pick the facing's own table, +0x44 + word(+0x44 + 2·facing) + 8·frame. So a shared pose (frames 5–92) is right only at facing 0: at another facing the frame number indexes past that facing's 5 entries into the next facings' tables, with that facing's bank. The scripts that show them set facing 0 (`83 0`: swing, death, revival, pit fall, the stand-ups) or the command clears it (below). The bake reads every shared pose in facing 0's bank in all eight image sets (bake format 50); read in each facing's bank, they were garbage away from facing 0.
+  - **The gun poses:** the pistol (`tbow`, script `$11`) and the gun body (`tstock`, script `$0C`) are entered at an entry per 8-way aim d = ((atan256 + `$50`) & `$E0`) >> 5 (N, NE, E … NW), from `pistol_script_pos` `$1BCAE` and `stock_script_pos` `$1BCBE` (module +`$4EA`/+`$4FA`, 16 bytes each, just before script `$11`). The command (`$15D18`–`$15D50`, `$15D7E`–`$15DBA`) and `gun_reaim` (`$13022`, `$1304A`) clear the member's facing (`clr.b $8`), since neither script has an `83 0`. Each entry draws its aim's poses at facing 0, raises event 1 (`$90`) at the shot frame and event 0 (`$8E`) at its end, then turns to the aim (`83 d`) and stands (frame 0); entry 0 has no `83`, its aim is facing 0.
+
+    | Aim | N | NE | E | SE | S | SW | W | NW |
+    |---|---|---|---|---|---|---|---|---|
+    | pistol entry (frames) | 0 (22–24) | 10 (38–40) | 22 (14, 20, 21) | 34 (42–44) | 46 (13, 18, 19) | 58 (35–37) | 70 (15–17) | 82 (41, 45, 46) |
+    | gun body entry (frames) | 46 (22, 29) | 54 (38, 51, 52) | 64 (14, 26–28) | 74 (42, 55–57) | 84 (13, 25, 33, 34) | 94 (35, 48–50) | 104 (15, 30–32) | 114 (41, 47, 53, 54) |
+
+    A pistol of frame ≠ 0 takes entries 8–15 (94 … 204: the same frames, the shot pose repeated with `$8D` events); the gun body takes entries 8–15 (0 … 40: the shot frame alone, 29, 52, 27, 56, 33, 49, 31, 53) at the command when its barrel (slot 1, type 66) has frame 0 (`$15DA4`), and at a re-aim in burst mode (ctrl `+0x3A` bit 3, `$12FD4`; that path sets frame and facing from `$13234`/`$13236`, which every `anim_script_run` writes, instead of clearing the facing, `$12FE0`). Its first frame (22, 38, 14 …) is the pistol's first. Without the facing cleared, and without the `$8D`–`$90` ops (event 0 never came, so the run went on through the other aims' entries, each turning the member), our pistol drew these poses at the member's own facing: garbage. Ours enters both scripts as retail does (rules `guns.pistol_entries` and `guns.body_entries`, facing cleared, a burst re-aim putting the frame and facing back) and runs the `$8C`–`$90` ops (`anim.rs`; the volley in `guns.rs`).
+- **Sliding door frames** (types 24, 25): sets of 8, not Shadowlands' 4: 0–3 sliding open, 4 open (no image), 5–7 closing; bit 3 is the cutaway outline version (a full-height red dotted ghost of the door, not Shadowlands' collapsed line), bit 4 the second orientation set. Several levels place doors with bit 3 set (level 12's corridor: frames 8 and 24), saved while cut, as in Shadowlands (`Motion::outline_bit`, bake format 45; read with Shadowlands' bit 2 they drew as ghosts uncut and vanished cut).
 - **Wide frames:** some monster frames are 32 pixels wide in an otherwise 16-wide module, marked by a negative height (objects.md, module format). Type 37 (the soldier) uses them for its standing pose facing north and other poses; read as missing, the soldier vanished whenever it stood still facing that way.
 - **Not placed anywhere:** stairs (5) and the swinging door (3). Levels are linked by teleporters (46 placed, the elevators) and exits.
 - **Light:** class bit `0x0004` marks the types that emit light in both games (objects.md). Here: the torch (1, a blue bulb that can be carried), the light strip (62), the regenesis machine (41), the weapon recharge point (76) and the energy effects. The light strips are switched by the puzzle logic (24 of them are gate targets, action 3).
@@ -129,26 +141,26 @@ DOS `SW.EXE` has the same rule and sprites. Cut routine 0x34CC (three callers: 0
 
 Confirmed in the emulator (`R4_shadoworlds_1`, leader at (20,16), view origin (21,5)): all 102 predicted edges were cut (the 6×6 block, the north corridor's east edges x=14..19 rows 12..15, the east corridor's north edges x=21..23 rows 17..22), and no other cut bit lies on the 580 synced edges (`R4-shadoworlds/c1/cut-start.png`).
 
-**Catalogue.** Identified from the sprites, the placement and the puzzle logic; names are descriptive, not the game's. "Slot" is the Shadowlands type in the same id.
+**Catalogue.** Identified from the sprites, the placement and the puzzle logic; names are descriptive. Where the game names an item (type list `$1C58`, per-frame lists from `$1CCE`; the same tables as `SW.EXE`), the name is in capitals. "Slot" is the Shadowlands type in the same id.
 
 | Type | Slot | What it is | Placed |
 |---|---|---|---|
-| 1 | torch | torch: a glowing blue bulb (lit and unlit frames), wall-mounted or carried; light source | 20 |
-| 2 | chest | equipment crate (container) | 13 |
-| 4 | key | keycards in several colours | 20 |
+| 1 | torch | FLARE: a glowing blue bulb (lit and unlit frames), wall-mounted or carried; light source | 20 |
+| 2 | chest | CRATE (container for anything but a crate) | 13 |
+| 4 | key | KEY: keycards, 9 icons by frame mod 9; each opens a card reader (type 9) and is consumed | 20 |
 | 6, 8, 9, 14, 18, 21 | lever, brick, lock, sign, switch, slot | wall lever, secret panel, card reader, sign plaque, red button, credit slot | 36, 15, 20, 26, 22, 4 |
 | 7 | column | grab-bag: chairs (frames 5, 6), filing cabinet (7, 8), glass specimen tubes (9–11, a toppled one 13), small items | 75 |
 | 10 | table | desks (0; 1 with a computer), beds (2, 3), a wreck (4) | 28 |
-| 11 | sword | short melee weapon | 4 |
+| 11 | sword | LIGHT SABRE, CUTLASS, BROAD SWORD, BASTARD SWORD by frame | 4 |
 | 13 | exit | exit marker (editor) | 4 |
-| 15 | book | first-aid kit (container) | 2 |
+| 15 | book | MEDI KIT: container for consumables only | 2 |
 | 19 | floor switch | floor plate | 21 |
 | 20 | teleporter | stacked energy rings: the elevators | 46 |
-| 22 | coin | credit chips | 3 |
+| 22 | coin | PLATINUM / GOLD / GREEN CARD: credit cards, paid into the credit slot (21) as Shadowlands' coins | 3 |
 | 23 | pit | hole in the floor | 11 |
 | 24, 25, 26 | sliding doors, portcullis | sliding doors (single, double), lifting door with an emblem | 28, 28, 47 Types 24 and 25 are force fields in the game's fiction; we draw their opening as a fade (deviations.md D-W9). |
-| 29 | bow | pistol | 3 |
-| 30 | flask | vials in several colours | 14 |
+| 29 | bow | pistol: COLT / BERETTA / TAZER by frame; fires `tmissile`, charge shown | 3 |
+| 30 | flask | vials: (EMPTY), NUTRIENT, HEALTH, STRENGTH, STRENGTH, NUTRIENT by frame (shadoworlds-mechanics.md, Consumables) | 14 |
 | 31 | monster1 | hovering gun drone | 2 |
 | 32 | monster2 | alien snake | 4 |
 | 33 | monster3 | small flying creature | 3 |
@@ -165,17 +177,17 @@ Confirmed in the emulator (`R4_shadoworlds_1`, leader at (20,16), view origin (2
 | 59 | valkyrie | red horned alien | 5 |
 | 60 | anubis | black-and-white android | 15 |
 | 62 | tstrip | light strip on the wall, both slants; light source, switched by gates | 72 |
-| 65 | tstock | gun bodies (frame = projectile) | 11 |
-| 66 | tbarrel | gun barrels: rod, red tube, clip. With a gun body (65) in the hand, the barrel in slot 1 selects fire mode and damage by its frame (0 burst, 1 changes damage, 2 area projectile; shadoworlds-mechanics.md, gun table) | 12 |
+| 65 | tstock | gun bodies FLAMER / RIFLE / LASER / ECM by frame (frame = projectile); charge shown | 11 |
+| 66 | tbarrel | gun barrels AUTO BARREL / SHOT BARREL / CANNON: rod, red tube, clip; no charge. Useless on its own. With a gun body (65) in the hand, the barrel in slot 1 selects fire mode and damage by its frame (0 burst, 1 changes damage, 2 area projectile; shadoworlds-mechanics.md, gun table) | 12 |
 | 75 | tnumbers | floor number in red digits; the facing is the level's number (record +0x08, also +0x12) | 15 |
 | 76 | twcharge | grey wall machine with a lit face: the WEAPON RECHARGE POINT; one charge per machine, refills a battery, gun body or pistol to full (shadoworlds-mechanics.md) | 3 |
 | 77 | tpipes | railing kit | 103 |
 | 78 | teggs | alien in a stasis pod (last frame: the empty pod); stationary (speed 0), no animation scripts; the pod hatches when its cell is lit (bright or dim) for 10 consecutive pod ticks, and the alien spawns 46 game ticks after first light; confirmed in the emulator (R1_shadoworlds_mechanics_3; shadoworlds-mechanics.md) | 26 |
 | 79 | talien2 | blue armoured alien (level 11 only) | 5 |
 | 80 | talien3 | red armoured alien: the final boss (level 11) | 1 |
-| 81 | tbattery | head-lamp battery: one charge per 128 ticks, rechargeable (shadoworlds-mechanics.md) | 11 |
+| 81 | tbattery | BATTERY: the head lamp's power, one charge per 128 ticks; recharged only at a recharge point; shown as the inventory screen's fourth bar. Not ammunition: guns use their own charge (shadoworlds-mechanics.md) | 11 |
 
-**Never placed, spawned at runtime** (Shadowlands' spell effects, here weapons and gadgets): bullets (28, 68), grenades or orbs (17, 63), explosions (42, 45; bursts in 44, 74), a growing flame (67), a 184-px-tall fire column (71), a gas cloud (46), blue energy balls (69, 70), electric arcs (72, 73), sparkles (43, 47, 48). Which weapon spawns which is the gun table at `$1307A`/`$1316A` (gun body frame × barrel frame; the pistol fires `tmissile`); monsters' ranged attacks are module +0x37 bits 0-3 (`tflame`/`tfraz`/`tmissile`/`tlaser1`) (shadoworlds-mechanics.md). Also unplaced: the weapons of slots 49–51 and 53–55, the scroll (16), food (27), shield (40), the swinging door (3), stairs (5), bones (12), the fire monster and lyncher slots (58, 61), and 64 (a low floor hatch or vent, floor-switch class).
+**Never placed, spawned at runtime** (Shadowlands' spell effects, here weapons and gadgets): bullets (28, 68), grenades or orbs (17, 63), explosions (42, 45; bursts in 44, 74), a growing flame (67), a 184-px-tall fire column (71), a gas cloud (46), blue energy balls (69, 70), electric arcs (72, 73), sparkles (43, 47, 48). Which weapon spawns which is the gun table at `$1307A`/`$1316A` (gun body frame × barrel frame; the pistol fires `tmissile`); monsters' ranged attacks are module +0x37 bits 0-3 (`tflame`/`tfraz`/`tmissile`/`tlaser1`) (shadoworlds-mechanics.md). Also unplaced: the weapons of slots 49–51 and 53–55, the scroll (16), food (27), shield (40), the swinging door (3), stairs (5), bones (12; the DNA POD, made when a member dies), the fire monster and lyncher slots (58, 61), and 64 (a low floor hatch or vent, floor-switch class).
 
 **Level 1's unreachable item stacks.** 11 items stand on the starfield at the map's low-y edge, in four stacks:
 - **(6.625, 1.625):** two pistols, a knife, a rifle, a gun barrel (66) and a vial;

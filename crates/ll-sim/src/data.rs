@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 /// The bake format this build reads (`ll_formats::BAKE_FORMAT`; a test keeps them equal).
-pub const BAKE_FORMAT: u32 = 43;
+pub const BAKE_FORMAT: u32 = 52;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct LevelFile {
@@ -52,6 +52,11 @@ pub struct ObjectFile {
     /// Saved state +0x14 bit 3: not drawn (unless the type is wall-mounted, see `SpriteType::class`).
     #[serde(default)]
     pub no_draw: bool,
+    /// Never drawn, whatever its wall: an input type (module +0x27 bit 0: levers, switches,
+    /// plates, bricks, locks, slots) whose record +0x07 bit 2 is set (the draw-list builder
+    /// skips it: SL `$DE80`, SW `$FBF4`). A hidden developer switch, or a light sensor.
+    #[serde(default)]
+    pub undrawn: bool,
     /// Saved state +0x14 bit 0: carried by a creature or inside a container.
     #[serde(default)]
     pub carried: bool,
