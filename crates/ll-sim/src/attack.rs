@@ -54,7 +54,7 @@ pub const REACH: i32 = 0x20;
 
 /// An attack under way (retail record `+0x15` bit 4 with ctrl `+4` the target; `+0x07` bit 0
 /// bow mode).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Attack {
     /// The creature attacked (an index on `level`); None for a bow shot at a floor point.
     pub target: Option<usize>,
@@ -79,7 +79,7 @@ pub struct Attack {
 }
 
 /// A swing (script 2) or punch (script `$12`) under way.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Swing {
     /// Game ticks since it started: the blow comes at the rules' blow tick, the end at its
     /// length.

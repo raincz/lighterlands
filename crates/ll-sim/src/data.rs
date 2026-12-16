@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 /// The bake format this build reads (`ll_formats::BAKE_FORMAT`; a test keeps them equal).
-pub const BAKE_FORMAT: u32 = 42;
+pub const BAKE_FORMAT: u32 = 43;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct LevelFile {
@@ -68,13 +68,13 @@ pub struct ObjectFile {
     pub raw: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 pub struct GateInput {
     pub object: Option<usize>,
     pub reset_delay: u16,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 pub struct GateFile {
     pub all_inputs: bool,
     pub revert_on_release: bool,
@@ -258,6 +258,8 @@ pub struct SpriteType {
 /// Everything the simulation needs from one baked source.
 pub struct GameData {
     pub game: Game,
+    /// The bake's format (`bake.json` → `format`): `BAKE_FORMAT` or newer.
+    pub format: u32,
     pub levels: Vec<LevelFile>,
     /// Per level (13 lists; level 14 has none).
     pub objects: Vec<Vec<ObjectFile>>,
@@ -314,6 +316,7 @@ impl GameData {
             .collect();
         Ok(GameData {
             game,
+            format: format as u32,
             levels,
             objects,
             logic,

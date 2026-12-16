@@ -712,6 +712,16 @@ impl Renderer {
         })
     }
 
+    /// Forget everything kept from the world drawn so far (a new or loaded game): the
+    /// level's GPU data, the doors' and lights' eases. Another world on the same level index
+    /// may have other walls removed, other doors open.
+    pub fn reset_world(&mut self) {
+        self.level = None;
+        self.door_open.clear();
+        self.door_clock = None;
+        self.light_ease = Default::default();
+    }
+
     /// (Re)build GPU data when the world's level changed.
     pub fn sync_level(&mut self, gpu: &Gpu, world: &World, variant: u32) -> Result<()> {
         if let Some(l) = &mut self.level

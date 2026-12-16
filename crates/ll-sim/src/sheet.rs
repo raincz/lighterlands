@@ -12,7 +12,7 @@ use crate::sound::Sound;
 use crate::world::World;
 
 /// The stats a member's records hold.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Sheet {
     /// Up to 8 characters (ctrl `+0x7C`).
     pub name: String,
@@ -45,7 +45,7 @@ pub struct Sheet {
 }
 
 /// A temporary rise of a stat (combat.md, Armour; party.md, Eating and drinking).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Boost {
     pub stat: Stat,
     /// What it added (after the cap), and so what it takes away when it ends (D-F3).
@@ -53,14 +53,14 @@ pub struct Boost {
     pub ticks: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Stat {
     Strength,
     Armour,
 }
 
 /// Where a member is between life and death (combat.md, Death and resurrection).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Life {
     Alive,
     /// HP reached 0: the death script plays for these ticks, then the death event.

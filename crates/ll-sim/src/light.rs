@@ -26,7 +26,7 @@ use crate::world::{Level, Object};
 use serde::Deserialize;
 
 /// A day phase (`$358C8`), in retail's order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Phase {
     Dawn,
     Day,
@@ -65,7 +65,7 @@ impl Phase {
 /// counted down at the start of every game tick on any level; at 0 the phase advances
 /// (dawn, day, dusk, night, dawn…) and its countdown starts at the phase's length. Lengths
 /// and base light come from the rules (`[day]`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DayClock {
     pub phase: Phase,
     /// Ticks left in the phase (`$358CE`), 1..=its length.
@@ -110,7 +110,7 @@ impl DayClock {
 }
 
 /// A light emitter's record light (module class bit 2; party.md, `light_sources`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
 pub struct Glow {
     /// `+0x23`, or `+0x2D` for creatures.
     pub intensity: u8,

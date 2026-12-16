@@ -5,7 +5,7 @@
 use serde::Deserialize;
 
 /// Everything a type does. Every part is optional; a plain prop has none.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Behaviour {
     /// How it moves between its states (doors, levers).
@@ -99,7 +99,7 @@ pub struct Behaviour {
 }
 
 /// A monster's own sound effects (`crate::sound`), each an effect id or none.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MonsterSounds {
     pub blow: Option<u8>,
@@ -111,7 +111,7 @@ pub struct MonsterSounds {
 /// A carryable item (party.md, Inventory; objects.md, Other types). Its record's `+0x1E` /
 /// `+0x1F` (`Object::charges`, `max_charges`) are its condition, charges, fuel, power or
 /// nourishment, by kind.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Item {
     pub kind: ItemKind,
@@ -124,7 +124,7 @@ pub struct Item {
 }
 
 /// What an item is to the party. The game profile assigns it per type.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ItemKind {
     /// Nothing special: weapons (by `Item::melee`), staffs, sticks, and the types no profile
@@ -167,7 +167,7 @@ impl ItemKind {
 }
 
 /// What an object does with an item used on it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UseOn {
     /// A lock (`tlock`): a key with its code is consumed and the lock is on for ever.
@@ -227,7 +227,7 @@ impl Effect {
 
 /// Module `+0x25` bits 1 and 7: fire takes e/2, e/4 or nothing; water e + e/4, e + e/2 or 2e
 /// (magic.md, Callbacks).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Ward {
     /// Bit 1.
@@ -240,7 +240,7 @@ pub enum Ward {
 
 /// The ranged attacks a monster picks from (monsters.md, State 8): the draw starts at one
 /// of them and takes the first it has, in this order.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Attacks {
     /// One fireball at the target (`$155C2`).
@@ -252,7 +252,7 @@ pub struct Attacks {
 }
 
 /// What a trigger does to what touches it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Touch {
     /// A pit (`tpit`): drops what stands on it to its destination.
@@ -265,7 +265,7 @@ pub enum Touch {
 
 /// How an object moves between its two states. Frames come in sets of 4 (frame & 3 is the
 /// phase; bit 2 is the cutaway outline version, bit 3 a second orientation set).
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Motion {
     /// One phase per tick through 0 → 1 → 2 (on) → 3 → 0, resting on even phases
@@ -314,7 +314,7 @@ impl Motion {
 }
 
 /// A loop of frames: phase (frame & 3) advances by one every `period` ticks, wrapping at `len`.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Cycle {
     pub len: u8,
@@ -336,7 +336,7 @@ fn one() -> u8 {
 }
 
 /// A light source: shines while lit, with the record's `light` intensity or this default.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Emitter {
     pub intensity: f32,

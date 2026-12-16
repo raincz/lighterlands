@@ -118,6 +118,10 @@ pub struct Pieces {
     /// sprite), if the game's is traced: the bake writes a copy of every frame per member
     /// look (`sprites/<type>/F_NN.mM.pP.png`).
     pub member_looks: Option<MemberLooks>,
+    /// The title picture, if the source has it: 32,128 bytes, a 128-byte header (the ST
+    /// palette at +4) and a 320×200 ST word-interleaved screen (docs/sources.md). The bake
+    /// writes it as `ui/title.png`.
+    pub title: Option<Vec<u8>>,
 }
 
 /// The type whose frames each party member draws in its own colours, and per member look the
@@ -254,6 +258,37 @@ impl Sources {
             }
         }
     }
+}
+
+/// The title picture (`Pieces::title`): the Amiga program disk's (its loader's 32,128-byte
+/// read, `ll_formats::amiga::program_disk`), else the DOS file `dos_file` (Pack-Ice unpacked
+/// if packed: Shadowlands `TITLE.CRU`, byte-identical to the Amiga's once unpacked).
+fn title(s: &Sources, dos_file: &str, provenance: &mut Vec<(String, String)>) -> Option<Vec<u8>> {
+    let len = ll_formats::amiga::TITLE_LEN as usize;
+    if let Some(m) = &s.amiga_program
+        && let Some(t) = m.files.get("title.bin")
+        && t.len() == len
+    {
+        provenance.push(("title".into(), m.id.clone()));
+        return Some(t.to_vec());
+    }
+    let m = s.dos.as_ref()?;
+    let d = m.files.get(dos_file)?;
+    let t = if ll_formats::ice::is_ice(d) {
+        ll_formats::ice::decode(d).ok()?
+    } else {
+        d.to_vec()
+    };
+    if t.len() != len {
+        eprintln!(
+            "warning: {}: {dos_file} is {} bytes, not a title picture",
+            m.id,
+            t.len()
+        );
+        return None;
+    }
+    provenance.push(("title".into(), m.id.clone()));
+    Some(t)
 }
 
 /// The raw pieces of a game, composed by its profile.

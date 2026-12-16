@@ -11,8 +11,9 @@ use crate::sound::Sound;
 use crate::{Archetype, CELL, Mount, Rng};
 use std::sync::Arc;
 
-/// One map cell.
-#[derive(Debug, Clone, Copy, Default)]
+/// One map cell. Saved as an array (`TileSave`): a level has thousands.
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[serde(from = "TileSave", into = "TileSave")]
 pub struct Tile {
     /// Local floor slot (→ `Level::floor_ids`); none outside the level and where the sky shows.
     pub floor: Option<u8>,
@@ -24,7 +25,36 @@ pub struct Tile {
     pub block_west: bool,
 }
 
-#[derive(Debug, Clone)]
+/// A tile as a save holds it: floor, north and west slots, and the blocked edges (bit 0
+/// north, bit 1 west).
+#[derive(serde::Serialize, serde::Deserialize)]
+struct TileSave(Option<u8>, Option<u8>, Option<u8>, u8);
+
+impl From<Tile> for TileSave {
+    fn from(t: Tile) -> TileSave {
+        TileSave(
+            t.floor,
+            t.north,
+            t.west,
+            t.block_north as u8 | (t.block_west as u8) << 1,
+        )
+    }
+}
+
+impl From<TileSave> for Tile {
+    fn from(TileSave(floor, north, west, b): TileSave) -> Tile {
+        Tile {
+            floor,
+            north,
+            west,
+            block_north: b & 1 != 0,
+            block_west: b & 2 != 0,
+        }
+    }
+}
+
+/// A level's object. Every field is state, saved as it is (`crate::save`).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Object {
     /// The profile's label for it: for debugging, tests and the editor. The engine branches
     /// only on `beh`.
@@ -123,7 +153,9 @@ pub struct Object {
     /// Bones: the member they belong to.
     pub bones_of: Option<usize>,
     /// A use request waiting for its next tick (`+0x14` bit 6, `+0x1C`): the item used, or
-    /// None.
+    /// None. Saved as `[item]` (`crate::save::opt_opt`): JSON's null alone can't tell
+    /// a request without an item from no request.
+    #[serde(with = "crate::save::opt_opt")]
     pub request: Option<Option<usize>>,
     /// A book's current page: which of its six slots a cast reads (`crate::magic`; retail
     /// rotates the slots into `+0x12` instead, D-S8). It skips empty slots
@@ -277,6 +309,7 @@ impl Object {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Level {
     pub index: usize,
     pub width: i32,

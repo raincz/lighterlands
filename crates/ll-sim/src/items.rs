@@ -59,7 +59,7 @@ pub enum Place {
 }
 
 /// A thrown item's flight (retail's thrown slot, `$358E6`: timer, velocity, thrower).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Throw {
     pub vx: i32,
     pub vy: i32,
@@ -75,7 +75,7 @@ pub struct Throw {
 }
 
 /// What a member does when it gets there.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Act {
     /// Pick the item up into the hand (`$13B96`).
     Take(usize),
@@ -101,7 +101,7 @@ pub enum Act {
 }
 
 /// An order on its way: walking to `at`, then `act`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Order {
     pub act: Act,
     /// The approach point (interaction.md, The approach point).

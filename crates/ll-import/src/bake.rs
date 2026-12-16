@@ -29,6 +29,7 @@
 //!   ui/inventory.json       the retail inventory screen's art: pieces, their meaning, the
 //!                           retail layout, colours (docs/ui.md, docs/importer.md)
 //!   ui/inventory/NAME.png   its pieces in the inventory palette (background.png opaque)
+//!   ui/title.png            the title picture, 320×200, opaque, in its own palette
 //!   audio/                  music and effects as FLAC, with audio.json (see audio.rs)
 //!   bake.json               what was baked, from which source
 
@@ -1129,6 +1130,10 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
             "note: no inventory screen art for this source (ui/inventory.json); the game keeps its own look"
         ),
     }
+    match &pc.title {
+        Some(t) => bake_title(t, out)?,
+        None => eprintln!("note: no title picture for this source (ui/title.png)"),
+    }
     if let Some(mc) = &pc.message {
         let used: std::collections::BTreeSet<usize> =
             levels.iter().map(|l| l.extra[0] as usize).collect();
@@ -1548,6 +1553,27 @@ fn bake_panel(
     }
     fs::write(out.join("ui/panel.json"), serde_json::to_string_pretty(&j)?)?;
     Ok(())
+}
+
+/// The title picture (`Pieces::title`) as `ui/title.png`: opaque RGB at its native 320×200,
+/// in the palette its own header carries (16 ST words at +4); the screen follows the 128-byte
+/// header as ST word-interleaved planes (the Amiga loader copies them to the screen's planes).
+fn bake_title(t: &[u8], out: &Path) -> Result<()> {
+    const W: usize = 320;
+    const H: usize = 200;
+    let pal = st::palette(t.get(4..36).context("title picture: no palette")?, 16);
+    let screen = t
+        .get(128..128 + W * H / 2)
+        .context("title picture: truncated")?;
+    let rgba: Vec<u8> = st::interleaved(screen, W, H, 4)
+        .iter()
+        .flat_map(|&i| {
+            let c = pal[i as usize];
+            [c[0], c[1], c[2], 255]
+        })
+        .collect();
+    fs::create_dir_all(out.join("ui"))?;
+    write_png(&out.join("ui/title.png"), W as u32, H as u32, &rgba)
 }
 
 /// The inventory screen's art (`games::InventoryPieces`, docs/ui.md): every piece in the

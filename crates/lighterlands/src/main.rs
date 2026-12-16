@@ -1,21 +1,28 @@
 //! Lighterlands, the game. Runs the world as it is meant to be played: a fixed tick, lit,
-//! the player's controls. Without `--wizard` it is a new game with the quick-start party
-//! (design.md, Front ends: the party game); a game without a modelled party (Shadoworlds)
-//! is then a camera over the running world. Development controls live in the editor,
-//! `ll-editor`.
+//! the player's controls. It starts in the main menu (design.md, Front ends: the main menu)
+//! unless a flag sets up a game: retail's title picture and tune, QUICK START: READY PARTY
+//! (a new game with the quick-start party, design.md, Front ends: the party game), NEW GAME:
+//! CREATE PARTY (greyed: character creation, not yet), LOAD GAME, OPTIONS, QUIT; a game
+//! without a modelled party (Shadoworlds) has a plain NEW GAME there, a camera over the
+//! running world. Development controls live in the editor, `ll-editor`.
 //!
 //!   Q / E   rotate        wheel / Z / X   zoom        R   reset the view
 //!   click   read a sign   Esc             close (message, cursor item, the open sheets,
 //!                                         tool), one per press; with nothing left,
-//!                                         asks whether to quit (a selected body part
+//!                                         asks whether to exit to the main menu (quit
+//!                                         from there; a selected body part
 //!                                         stays: pressing it again deselects it)
 //!   P       pause: the game menu (P again resumes)
 //!   Alt+Enter  fullscreen / window, anywhere (the menu's window mode, saved)
-//!   the game menu (`menu.rs`; the world is paused while it is open): Resume, Save game,
-//!   Load game, Exit to main menu (those three not yet), Options (display, sound,
-//!   interface, enhancements, debug; kept in the settings file, `settings.rs`), Quit
-//!   (asks first); hover or up / down select, click or Enter activate, left / right (or a
-//!   click on < / >) step a setting, Esc goes back a page, P resumes
+//!   the game menu (`menu.rs`; the world is paused while it is open): Resume, Save game
+//!   (type a name; picking a listed save, or its name, overwrites it after a question),
+//!   Load game (asks first), Exit to main menu (asks first), Options (display, sound,
+//!   interface, enhancements, debug; kept in the settings file, `settings.rs`); no Quit:
+//!   the game is left through the main menu; hover or up / down select, click or Enter activate, left / right (or a
+//!   click on < / >) step a setting, Esc goes back a page, P resumes; on a list of saves
+//!   the wheel or PageUp / PageDown scroll, Delete deletes the selected save (asks first)
+//!   saves (`saves.rs`): named, any number, in the platform's data directory; the
+//!   AUTOSAVE is written whenever the view enters another level (not in wizard mode)
 //!   with no party (Shadoworlds without --wizard):  WASD / arrows move the view
 //!   the party game (no --wizard; design.md, Front ends): the quick-start party, HELVER,
 //!   NANOCK, KORVASH and RATHOR, mortal, on the start cell; the view follows the leader to
@@ -27,7 +34,8 @@
 //!                     floor: the leader alone, the others staying
 //!     no WIZARD panel, tools or wizard keys (, . 1-5)
 //!     all four dead: retail's "YOU HAVE FAILED IN YOUR QUEST" after 39 ticks; then a click
-//!                     starts a new game (D-C10)
+//!                     opens the game over's menu: load the latest save, a new game,
+//!                     the main menu, quit (D-C10)
 //!   with --wizard (design.md, Wizard mode): one fixed character with special powers, the
 //!   view follows it
 //!     WASD / arrows   walk (relative to the screen)
@@ -122,6 +130,7 @@
 //!                     [--walk X,Y] [--route X,Y] [--hint X,Y] [--picker LIST] [--kill M]... [--time PHASE] [--torch]
 //!                     [--size WxH]
 //!                     [--set KEY=VALUE]... [--menu PAGE] [--music ID]
+//!                     [--title] [--saves DIR] [--save-name NAME]
 //!                     [--shot out.png [--ticks N]]
 //!   --game G: play game G (sl/sw for short; default shadowlands), baked or updated first
 //!             from gamedata/G/ when needed (gamedata/README.md); --data opens a bake as it is
@@ -158,16 +167,22 @@
 //!   --set KEY=VALUE: a setting for this run only, as the settings file writes it
 //!             (e.g. --set player_panel_scale=3, --set plaque_scale=auto)
 //!   --menu PAGE: start with the game menu open at PAGE (main, quit, options, display,
-//!             sound, interface, enhancements, debug)
-//!   --music ID: play the bake's music ID (looping; `title`) from start: there is no
-//!             title screen yet to play it
+//!             sound, interface, enhancements, debug, save, load, exit, gameover); with
+//!             --title, the main menu's page
+//!   --music ID: play the bake's music ID (looping; `title`) from the start of a game (the
+//!             main menu plays the title tune itself)
+//!   --title: start in the main menu even in a shot (no flag that sets up a game with it)
+//!   --saves DIR: the saves directory (else the platform's; a shot lists none without it)
+//!   --save-name NAME: type NAME into the save page's name (shots of `--menu save`)
 //!   --shot: render one frame headless after N ticks and exit; it neither reads nor writes
-//!             the settings file (defaults and the flags above only)
+//!             the settings file (defaults and the flags above only), and shows a game
+//!             unless --title
 
 mod cursor;
 mod hud;
 mod menu;
 mod player_panel;
+mod saves;
 mod settings;
 mod sheets;
 
@@ -249,14 +264,55 @@ struct Args {
     size: Option<(u32, u32)>,
     /// Settings for this run only (`--set`), as (key, value).
     set: Vec<(String, String)>,
-    /// The game menu open at start, at this page.
+    /// The game menu open at start, at this page (with `--title`, the main menu's page).
     menu: Option<Page>,
+    /// Start in the main menu even where the other flags would start a game (shots of it).
+    title: bool,
+    /// The saves directory (else the platform's; a shot lists none without it).
+    saves: Option<PathBuf>,
+    /// Typed into the save page's name at start (shots of it).
+    save_name: Option<String>,
     /// A music track playing (looped) from start (`audio.json` music id).
     music: Option<String>,
     shot: Option<PathBuf>,
     ticks: u64,
     /// The day clock set to the start of this phase at start.
     time: Option<Phase>,
+}
+
+impl Args {
+    /// Does a flag set up a game to start in (so the main menu is skipped)? `--menu` counts:
+    /// it opens the game menu over a game (with `--title`, the main menu's page instead).
+    fn sets_up_game(&self) -> bool {
+        self.wizard
+            || self.level.is_some()
+            || self.inventory
+            || !self.press.is_empty()
+            || !self.open.is_empty()
+            || self.hold.is_some()
+            || self.torch
+            || self.walk.is_some()
+            || self.hint.is_some()
+            || self.picker.is_some()
+            || self.route.is_some()
+            || !self.kill.is_empty()
+            || self.time.is_some()
+            || (self.menu.is_some() && !self.title)
+    }
+
+    /// Does the run start in the main menu? Unless a flag sets up a game; a shot shows a
+    /// game unless `--title` asks for the main menu.
+    fn starts_in_title(&self) -> bool {
+        self.title || (self.shot.is_none() && !self.sets_up_game())
+    }
+}
+
+/// The game's name over the main menu.
+fn banner(g: Game) -> &'static str {
+    match g {
+        Game::Shadowlands => "SHADOWLANDS",
+        Game::Shadoworlds => "SHADOWORLDS",
+    }
 }
 
 fn parse_args() -> Result<Args> {
@@ -293,6 +349,9 @@ fn parse_args() -> Result<Args> {
                 a.menu = Some(Page::parse(&p).with_context(|| format!("unknown menu page {p:?}"))?);
             }
             "--shot" => a.shot = Some(PathBuf::from(v()?)),
+            "--title" => a.title = true,
+            "--saves" => a.saves = Some(PathBuf::from(v()?)),
+            "--save-name" => a.save_name = Some(v()?),
             "--wizard" => a.wizard = true,
             "--inventory" => a.inventory = true,
             "--press" => {
@@ -403,6 +462,10 @@ fn parse_args() -> Result<Args> {
                 && a.place.is_empty()),
         "--magic, --cast, --shoot, --companions, --chest and --place need --wizard"
     );
+    anyhow::ensure!(
+        !a.title || !a.sets_up_game(),
+        "--title shows the main menu: it takes no flag that sets up a game"
+    );
     a.data = match data {
         Some(d) => d,
         None => ll_import::pipeline::bake_for_launch(game.id())?,
@@ -442,8 +505,10 @@ fn main() -> Result<()> {
     let args = parse_args()?;
     let data = ll_render::load_data(&args.data)?;
     let level = args.level.unwrap_or(data.start_level);
+    let title = args.starts_in_title();
+    // (in the main menu the world waits unseen: a game starts from the menu)
     let mut world = World::new(data.clone(), level);
-    if !args.wizard && world.quick_start() {
+    if !args.wizard && world.quick_start() && !title {
         // the party game: a new game with the quick-start party (design.md, Front ends)
         anyhow::ensure!(
             args.level.is_none(),
@@ -567,11 +632,25 @@ fn main() -> Result<()> {
         let size = args.size.unwrap_or(session.window_size());
         let (w, h) = size;
         let fmt = ll_render::COLOR_FORMAT;
-        let mut menu = Menu::default();
-        if let Some(p) = args.menu {
-            menu.open_at(p);
-        }
+        let menu = start_menu(&args, &world, title, false);
         let px = ll_render::capture(&gpu, size, |view| {
+            let panels = if !world.party.is_empty() {
+                let seats = Seat::for_party(&world, 4);
+                Panels::new(&gpu, &args.data, fmt, &seats)?
+            } else {
+                None
+            };
+            let span = panels.as_ref().map_or((0, 0), |p| p.art.span());
+            let mut sheets = Sheets::new(&args.data, fmt);
+            let fit = sheets::fit(size, sheets.size(), panels.is_some());
+            let sc = Scales::of(&session, size, span, fit);
+            if title {
+                // the main menu: the title picture and the menu, no world
+                let mut layer = MenuLayer::new(&gpu, &args.data, fmt)?;
+                layer.update(&gpu, &menu, &session, &sc, size);
+                layer.draw(&gpu, view, w, h);
+                return Ok(());
+            }
             r.render(&gpu, &world, &cam, view, w, h, 0.0)?;
             if let Some((x, y)) = args.route {
                 let goal = (at_cells(x), at_cells(y));
@@ -590,15 +669,7 @@ fn main() -> Result<()> {
                     Some(ROUTE_DASH),
                 );
             }
-            let mut panels = None;
-            if !world.party.is_empty() {
-                let seats = Seat::for_party(&world, 4);
-                panels = Panels::new(&gpu, &args.data, fmt, &seats)?;
-            }
-            let span = panels.as_ref().map_or((0, 0), |p| p.art.span());
-            let mut sheets = Sheets::new(&args.data, fmt);
-            let fit = sheets::fit(size, sheets.size(), panels.is_some());
-            let sc = Scales::of(&session, size, span, fit);
+            let mut panels = panels;
             if !world.party.is_empty() {
                 let mut hud = Hud::new(&gpu, &args.data, fmt)?;
                 hud.set_scale(sc.plaque);
@@ -665,8 +736,10 @@ fn main() -> Result<()> {
                         Some((l, st)) => (&l[..], *st),
                         None => (&lines[..], menu_style(args.tool, has_magic(&world), None)),
                     }),
+                    // (the game over's menu stands in its place)
                     message: game_over
                         .as_deref()
+                        .filter(|_| !menu.is_open())
                         .map(|l| (l, hud.sign_style(pal, false))),
                     cursor: None,
                     menu_band: panels.as_ref().and_then(|p| menu_band(p, &sheets, size)),
@@ -678,7 +751,7 @@ fn main() -> Result<()> {
             }
             if menu.is_open() {
                 let mut layer = MenuLayer::new(&gpu, &args.data, fmt)?;
-                layer.update(&gpu, &menu, &session, &sc);
+                layer.update(&gpu, &menu, &session, &sc, size);
                 layer.draw(&gpu, view, w, h);
             }
             Ok(())
@@ -699,14 +772,21 @@ fn main() -> Result<()> {
     if let (Some(a), Some(id)) = (audio.as_mut(), &args.music) {
         a.play_music(id)?;
     }
-    let playing = !world.party.is_empty();
-    let args_tool = args.tool.filter(|_| args.wizard).map(|k| TOOLS[k].0);
-    let mut menu = Menu::default();
-    if let Some(p) = args.menu {
-        menu.open_at(p);
+    if title && let Some(a) = audio.as_mut() {
+        // the title tune, retail's only music, plays in the main menu (sound.md)
+        a.play_music(TITLE_MUSIC)?;
     }
+    let playing = !world.party.is_empty() && !title;
+    let args_tool = args.tool.filter(|_| args.wizard).map(|k| TOOLS[k].0);
+    let menu = start_menu(&args, &world, title, true);
+    let saves_dir = saves_dir(&args, &world);
     let members = world.party.len();
     let mut app = App {
+        wizard: args.wizard,
+        title,
+        saves_dir,
+        autosaving: None,
+        level_saved: world.level.index,
         cam: initial_camera(&world),
         follow: ll_input::CameraFollow::new(initial_camera(&world).focus),
         follow_level: world.level.index,
@@ -757,6 +837,56 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+/// A menu notice for error `e` after `what`: upper case (the small font has no lower
+/// case), cut to fit a plaque; the whole error goes to stderr.
+fn failure(what: &str, e: &anyhow::Error) -> String {
+    eprintln!("{}: {e:#}", what.to_lowercase());
+    let msg: String = format!("{what}: {e}")
+        .to_uppercase()
+        .chars()
+        .take(48)
+        .collect();
+    msg
+}
+
+/// The bake's music id of the title tune (`audio/audio.json`).
+const TITLE_MUSIC: &str = "title";
+
+/// The menu at start: the main menu (at `--menu`'s page) when the run starts there, else
+/// the game menu at `--menu`'s page (the game over's alone), or closed; the saves listed
+/// (`saves_dir`; `local`: dates in local time, else UTC as a shot shows them), `--save-name`
+/// typed.
+fn start_menu(args: &Args, world: &World, title: bool, local: bool) -> Menu {
+    let mut menu = Menu::default();
+    menu.banner = banner(world.data.game);
+    menu.can_save = true;
+    menu.quick_start = world.quick_start();
+    if let Some(d) = saves_dir(args, world) {
+        menu.set_saves(saves::list(&d, &world.data, local));
+    }
+    match (title, args.menu) {
+        (true, p) => menu.open_on(Page::Title, p.unwrap_or(Page::Title)),
+        (false, Some(Page::GameOver)) => menu.open_alone(Page::GameOver),
+        (false, Some(p)) => menu.open_at(p),
+        (false, None) => {}
+    }
+    if let Some(n) = &args.save_name {
+        menu.type_text(n);
+    }
+    menu
+}
+
+/// Where the saves are: `--saves`, else the platform's directory for the game
+/// (`saves::dir`); a shot reads none but `--saves`, so goldens don't depend on the user's.
+fn saves_dir(args: &Args, world: &World) -> Option<PathBuf> {
+    args.saves.clone().or_else(|| {
+        args.shot
+            .is_none()
+            .then(|| saves::dir(world.data.game.id()))
+            .flatten()
+    })
+}
+
 /// Footsteps play at this share of an effect's volume: at retail's level they stand out
 /// against the rest (user, 2026-12-13; D-A6).
 const FOOTSTEP_GAIN: f32 = 0.35;
@@ -804,6 +934,20 @@ use winit::window::WindowId;
 struct App {
     args: Args,
     world: World,
+    /// Wizard mode (`--wizard`, or a wizard game loaded): the WIZARD panel, its tools and
+    /// keys, and no game over.
+    wizard: bool,
+    /// In the main menu (`Page::Title`): the title picture and the menu, no game; the world
+    /// is a stand-in until a game starts.
+    title: bool,
+    /// The saves directory (None: no home directory; nothing is saved).
+    saves_dir: Option<PathBuf>,
+    /// The AUTOSAVE being written in the background (the file write and its sync can take
+    /// long enough to drop frames); waited for before the next one and before listing.
+    autosaving: Option<std::thread::JoinHandle<()>>,
+    /// The view's level when the game last autosaved or started: entering another writes
+    /// the AUTOSAVE.
+    level_saved: usize,
     cam: Camera,
     /// The view's smooth follow of the wizard.
     follow: ll_input::CameraFollow,
@@ -1228,15 +1372,16 @@ impl App {
         let hud = Hud::new(&win.gpu, &self.args.data, win.format())?;
         let menu = MenuLayer::new(&win.gpu, &self.args.data, win.format())?;
         // one seat per member, in the corners: the wizard's top left, drawn as the quick-start
-        // WARRIOR its sheet is (retail's member 1: green, the warrior's face)
-        let panels = if self.playing() {
-            let seats = Seat::for_party(&self.world, 4);
-            Panels::new(&win.gpu, &self.args.data, win.format(), &seats)?
+        // WARRIOR its sheet is (retail's member 1: green, the warrior's face); made where the
+        // bake has the art even with no party yet (the main menu), for retail's pointer
+        let seats = if self.playing() {
+            Seat::for_party(&self.world, 4)
         } else {
-            None
+            Vec::new()
         };
+        let panels = Panels::new(&win.gpu, &self.args.data, win.format(), &seats)?;
         let mut sheets = Sheets::new(&self.args.data, win.format());
-        sheets.show_xp = self.args.wizard;
+        sheets.show_xp = self.wizard;
         for &m in &self.open_at_start {
             sheets.set(m, true, true);
         }
@@ -1279,9 +1424,12 @@ impl App {
         Scales::of(&self.settings, size, span, fit)
     }
 
-    /// Open the game menu: held keys and panel buttons let go (the world waits).
+    /// Open the game menu: held keys and panel buttons let go (the world waits), the saves
+    /// listed afresh.
     fn open_menu(&mut self) {
         self.menu.open();
+        self.menu.can_save = !self.game_over();
+        self.list_saves();
         self.controls.held.clear();
         for c in &mut self.panel_input {
             c.release();
@@ -1289,13 +1437,114 @@ impl App {
         self.sheet_hold = None;
     }
 
-    /// What a menu input did: quit, or a setting changed (kept in the file too, and
-    /// applied).
+    /// Read the saves directory into the menu.
+    fn list_saves(&mut self) {
+        self.autosave_wait();
+        let list = (self.saves_dir.as_deref())
+            .map(|d| saves::list(d, &self.world.data, true))
+            .unwrap_or_default();
+        self.menu.set_saves(list);
+    }
+
+    /// What a menu input did: quit, a setting changed (kept in the file too, and applied), a
+    /// game started, saved, loaded or left, a save deleted.
     fn menu_outcome(&mut self, el: &ActiveEventLoop, o: Outcome) {
         match o {
             Outcome::Quit => el.exit(),
             Outcome::Changed(id) => self.setting_changed(id),
+            Outcome::NewGame => self.new_game(),
+            Outcome::Save(name) => {
+                self.menu.notice = Some(match self.save_as(&name) {
+                    Ok(()) => format!("SAVED AS {name}"),
+                    Err(e) => failure("COULD NOT SAVE", &e),
+                });
+                self.list_saves();
+            }
+            Outcome::Load(i) => {
+                if let Err(e) = self.load(i) {
+                    self.menu.notice = Some(failure("COULD NOT LOAD", &e));
+                }
+            }
+            Outcome::Delete(i) => {
+                if let Some(s) = self.menu.saves().get(i)
+                    && let Err(e) = std::fs::remove_file(&s.path)
+                {
+                    eprintln!("deleting {}: {e}", s.path.display());
+                    self.menu.notice = Some("COULD NOT DELETE IT".into());
+                }
+                self.list_saves();
+            }
+            Outcome::MainMenu => self.enter_title(),
             Outcome::None | Outcome::Closed => {}
+        }
+    }
+
+    /// Save the game under `name` (`saves::write`; between ticks, as the menu pauses the
+    /// world).
+    fn save_as(&mut self, name: &str) -> Result<()> {
+        let dir = self
+            .saves_dir
+            .as_deref()
+            .context("no home directory to save in")?;
+        let bytes = self.world.save_game(name, saves::now())?;
+        saves::write(dir, name, &bytes)?;
+        Ok(())
+    }
+
+    /// Write the AUTOSAVE (the view entered another level): the state now, the file in the
+    /// background; a failure is only reported on stderr.
+    fn autosave(&mut self) {
+        let Some(dir) = self.saves_dir.clone() else {
+            return;
+        };
+        let bytes = match self.world.save_game(saves::AUTOSAVE, saves::now()) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("autosave: {e:#}");
+                return;
+            }
+        };
+        // one at a time, in order: an older one never lands over a newer one
+        self.autosave_wait();
+        self.autosaving = Some(std::thread::spawn(move || {
+            if let Err(e) = saves::write(&dir, saves::AUTOSAVE, &bytes) {
+                eprintln!("autosave: {e:#}");
+            }
+        }));
+    }
+
+    /// Wait for the AUTOSAVE being written, if any.
+    fn autosave_wait(&mut self) {
+        if let Some(h) = self.autosaving.take() {
+            let _ = h.join();
+        }
+    }
+
+    /// Load listed save `i` and play it: a wizard game in wizard mode, else as a new game
+    /// would be (engine.md, Saved games: the settings the world carries set again).
+    fn load(&mut self, i: usize) -> Result<()> {
+        let s = self.menu.saves().get(i).context("no such save")?;
+        let meta = s.meta.clone().context("not a saved game")?;
+        let bytes = std::fs::read(&s.path).with_context(|| s.path.display().to_string())?;
+        let world = World::load_game(self.world.data.clone(), &bytes)?;
+        self.start_game(world, meta.wizard);
+        Ok(())
+    }
+
+    /// Leave the game for the main menu: the title tune, the saves listed afresh; the world
+    /// a stand-in until a game starts.
+    fn enter_title(&mut self) {
+        let data = self.world.data.clone();
+        let level = data.start_level;
+        self.start_game(World::new(data, level), false);
+        self.title = true;
+        self.controls.pan_keys = false;
+        self.menu.open_title();
+        self.list_saves();
+        if let Some(a) = self.audio.as_mut()
+            && let Err(e) = a.play_music(TITLE_MUSIC)
+        {
+            eprintln!("title music: {e:#}");
         }
     }
 
@@ -1347,6 +1596,11 @@ impl App {
         let dt = (now - self.last).as_secs_f32().min(0.25);
         self.last = now;
         self.dt = dt;
+        if self.title {
+            // the main menu: no game runs; the volumes still follow the settings
+            self.sound_settings();
+            return;
+        }
         let width = self.state.as_ref().map_or(1280, |s| s.win.config.width) as f32;
         // the world waits while a message is up or the game menu is open: no ticks, and
         // the play clock (the panel buttons' holds) stands still; the view may settle
@@ -1417,6 +1671,15 @@ impl App {
         }
         self.sound_settings();
         self.play_sounds();
+        // the view entered another level (the leader's): the AUTOSAVE, between ticks; not
+        // once the game is lost, nor in wizard mode (a dev tool: its warps would overwrite
+        // the player's AUTOSAVE)
+        if self.world.level.index != self.level_saved {
+            self.level_saved = self.world.level.index;
+            if self.playing() && !self.game_over() && !self.wizard_mode() {
+                self.autosave();
+            }
+        }
         // a member's read reached its sign: its message (the world waits while it shows)
         if let Some(i) = self.world.take_read() {
             self.read(i);
@@ -1612,20 +1875,22 @@ impl App {
     }
 
     /// Is there a party to play (the new game's, or the wizard)? Without one the game is a
-    /// camera over the running world (Shadoworlds without `--wizard`).
+    /// camera over the running world (Shadoworlds without `--wizard`); in the main menu
+    /// there is no game.
     fn playing(&self) -> bool {
-        !self.world.party.is_empty()
+        !self.title && !self.world.party.is_empty()
     }
 
-    /// Wizard mode (`--wizard`): the WIZARD panel, its tools and keys.
+    /// Wizard mode (`--wizard`, or a wizard game loaded): the WIZARD panel, its tools and
+    /// keys.
     fn wizard_mode(&self) -> bool {
-        self.args.wizard
+        self.wizard
     }
 
     /// The party game (no `--wizard`, the game has a quick-start party): the party follows
     /// the leader in formation, and the game can be lost.
     fn party_game(&self) -> bool {
-        self.playing() && !self.args.wizard
+        self.playing() && !self.wizard
     }
 
     /// The party game's leader is dead, dying or reviving: as retail (party.md, Choosing the
@@ -1646,17 +1911,35 @@ impl App {
         self.party_game() && self.world.game_over()
     }
 
-    /// A new game after the game over (D-C10: retail loads the saved game; there are no saves
-    /// yet): a fresh world with the quick-start party, and the front end's state with it.
+    /// A new game (the main menu's or the game over's NEW GAME, D-C10): the quick-start
+    /// party's, or with no party (Shadoworlds) the camera over the start level.
     fn new_game(&mut self) {
-        let world = match World::new_game(self.world.data.clone()) {
-            Ok(w) => w,
-            Err(e) => {
-                eprintln!("new game: {e:#}");
-                return;
+        let data = self.world.data.clone();
+        let world = if self.world.quick_start() {
+            match World::new_game(data) {
+                Ok(w) => w,
+                Err(e) => {
+                    eprintln!("new game: {e:#}");
+                    self.menu.notice = Some(failure("NO NEW GAME", &e));
+                    return;
+                }
             }
+        } else {
+            World::new(data.clone(), data.start_level)
         };
+        self.start_game(world, false);
+    }
+
+    /// Play `world` (a new game, a loaded one, or the main menu's stand-in), in wizard mode
+    /// with `wizard`: every piece of the front end's state of the game before goes (the
+    /// message, the cursor item and drags, held keys and buttons, tools and pickers, the
+    /// sheets, the menu), the panels are seated for its party, the view put on its leader;
+    /// the settings the world carries are set again, the title tune stops.
+    fn start_game(&mut self, world: World, wizard: bool) {
         self.world = world;
+        self.wizard = wizard;
+        self.title = false;
+        self.menu.close();
         self.shown = None;
         self.shown_sign = None;
         self.held = None;
@@ -1665,14 +1948,40 @@ impl App {
         self.sheet_hold = None;
         self.key_walking = false;
         self.acc = 0.0;
+        self.tool = None;
+        self.picker = None;
+        self.spawn = None;
+        self.hint = None;
+        self.route_preview = None;
+        self.still = None;
+        self.pointer = None;
+        self.controls.held.clear();
+        self.controls.pan_keys = !self.playing();
         self.panel_input = vec![Control::default(); self.world.party.len()];
         self.last_leader = self.world.leader;
         if let Some(st) = &mut self.state {
+            st.renderer.reset_world();
             st.sheets.close_all();
+            st.sheets.show_xp = wizard;
+            if let Some(p) = &mut st.panels {
+                let n = p.art.slots();
+                let seats: Vec<Seat> = Seat::for_party(&self.world, 4)
+                    .into_iter()
+                    .filter(|s| s.slot < n)
+                    .collect();
+                if let Err(e) = p.set_seats(&st.win.gpu, &seats) {
+                    eprintln!("player panels: {e:#}");
+                }
+            }
         }
         self.cam = initial_camera(&self.world);
         self.follow = ll_input::CameraFollow::new(self.cam.focus);
         self.follow_level = self.world.level.index;
+        self.level_saved = self.world.level.index;
+        self.sound_settings();
+        if let Some(a) = self.audio.as_mut() {
+            a.stop_music();
+        }
     }
 
     /// Change the wizard's step size by `n` increments of `STEP_INC` units.
@@ -1892,7 +2201,7 @@ impl App {
 
     fn click_inner(&mut self) {
         if self.game_over() {
-            self.new_game();
+            self.game_over_menu();
             return;
         }
         if self.shown.take().is_some() {
@@ -2425,7 +2734,7 @@ impl App {
         let Some(st) = &mut self.state else { return };
         let mut want = if tool {
             Pointer::Crosshair
-        } else if playing && st.panels.is_some() {
+        } else if (playing || self.title) && st.panels.is_some() {
             Pointer::Retail(target, pal, scale)
         } else {
             Pointer::Arrow
@@ -2692,29 +3001,60 @@ impl App {
         false
     }
 
-    /// A key while the game menu is open: it takes them all. A held key repeats only the
-    /// moves (up, down, left, right): a held Esc or Enter acts once.
-    fn menu_key(&mut self, el: &ActiveEventLoop, code: KeyCode, repeat: bool) {
+    /// A key while a menu is open: it takes them all. A held key repeats only the moves
+    /// (up, down, left, right) and Backspace in a name: a held Esc or Enter acts once. On
+    /// the save page the keys are text (`text`, the key's characters), but for the arrows,
+    /// Enter, Esc, Backspace and Delete.
+    fn menu_key(&mut self, el: &ActiveEventLoop, code: KeyCode, repeat: bool, text: Option<&str>) {
         use menu::Key;
         let k = match code {
-            KeyCode::ArrowUp | KeyCode::KeyW => Key::Up,
-            KeyCode::ArrowDown | KeyCode::KeyS => Key::Down,
-            KeyCode::ArrowLeft | KeyCode::KeyA => Key::Left,
-            KeyCode::ArrowRight | KeyCode::KeyD => Key::Right,
-            KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => Key::Enter,
-            KeyCode::Escape | KeyCode::Backspace => Key::Back,
-            KeyCode::KeyP if !repeat => {
-                // P again resumes, from any page
+            KeyCode::ArrowUp => Key::Up,
+            KeyCode::ArrowDown => Key::Down,
+            KeyCode::ArrowLeft => Key::Left,
+            KeyCode::ArrowRight => Key::Right,
+            KeyCode::Enter | KeyCode::NumpadEnter => Key::Enter,
+            KeyCode::Escape => Key::Back,
+            KeyCode::Backspace => Key::Erase,
+            KeyCode::Delete => Key::Delete,
+            KeyCode::PageUp | KeyCode::PageDown => {
+                let n = menu::LIST_ROWS as i32 - 1;
+                self.menu
+                    .scroll_by(if code == KeyCode::PageUp { -n } else { n });
+                return;
+            }
+            _ if self.menu.typing() => {
+                if let Some(t) = text {
+                    self.menu.type_text(t);
+                }
+                return;
+            }
+            KeyCode::KeyW => Key::Up,
+            KeyCode::KeyS => Key::Down,
+            KeyCode::KeyA => Key::Left,
+            KeyCode::KeyD => Key::Right,
+            KeyCode::Space => Key::Enter,
+            // P again resumes, from any page (the main menu has no game to resume)
+            KeyCode::KeyP if !repeat && !self.menu.in_title() => {
                 self.menu.close();
                 return;
             }
             _ => return,
         };
-        if repeat && matches!(k, Key::Enter | Key::Back) {
+        let erase = k == Key::Erase && self.menu.typing();
+        if repeat && matches!(k, Key::Enter | Key::Back | Key::Erase | Key::Delete) && !erase {
             return;
         }
         let o = self.menu.key(k, &mut self.settings);
         self.menu_outcome(el, o);
+    }
+
+    /// The game over's menu (after retail's message and a click, D-C10): load the latest
+    /// save, a new game, the main menu, quit.
+    fn game_over_menu(&mut self) {
+        // listed first: the page's first selectable line depends on whether there is a
+        // save to load
+        self.list_saves();
+        self.menu.open_alone(Page::GameOver);
     }
 
     fn key(&mut self, code: KeyCode, repeat: bool) {
@@ -2733,11 +3073,11 @@ impl App {
         match code {
             KeyCode::Enter | KeyCode::NumpadEnter if self.shown.is_some() => self.shown = None,
             // Esc closes what is open, one thing per press; with nothing left it asks whether
-            // to quit (D-C14)
+            // to leave for the main menu (D-C14; quitting is the main menu's)
             KeyCode::Escape if !repeat => {
                 if !self.escape() {
                     self.open_menu();
-                    self.menu.open_alone(Page::ConfirmQuit);
+                    self.menu.open_alone(Page::ConfirmExit);
                 }
             }
             KeyCode::KeyP if !repeat => self.open_menu(),
@@ -2813,7 +3153,7 @@ impl ApplicationHandler for App {
                         }
                     }
                     ElementState::Pressed if self.menu.is_open() => {
-                        self.menu_key(el, code, event.repeat)
+                        self.menu_key(el, code, event.repeat, event.text.as_deref())
                     }
                     ElementState::Pressed => {
                         self.key(code, event.repeat);
@@ -2900,9 +3240,9 @@ impl ApplicationHandler for App {
                 // item or creature: design.md, Hints); else on a member's player panel flip
                 // its corner to the member's sheet (retail opens
                 // that member's inventory screen, clearing the lit part: `$A730`), on a sheet
-                // flip it back to the panel; at the game over, any button starts the new game
+                // flip it back to the panel; at the game over, any button opens its menu
                 if self.game_over() {
-                    self.new_game();
+                    self.game_over_menu();
                     return;
                 }
                 if self.held.is_none() {
@@ -2924,12 +3264,20 @@ impl ApplicationHandler for App {
                 state: ElementState::Pressed,
                 ..
             } if self.game_over() && !self.menu.is_open() => {
-                // the other buttons (middle, back, forward): any button starts the new game
-                self.new_game();
+                // the other buttons (middle, back, forward): any button opens its menu
+                self.game_over_menu();
             }
             // keys released while another window had the focus never arrive: none is held
             WindowEvent::Focused(false) => self.controls.held.clear(),
-            WindowEvent::MouseWheel { .. } if self.menu.is_open() => {}
+            // over a menu the wheel scrolls its list
+            WindowEvent::MouseWheel { delta, .. } if self.menu.is_open() => {
+                let d = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / 60.0,
+                };
+                let n = d.abs().round().max(1.0) as i32;
+                self.menu.scroll_by(if d > 0.0 { -n } else { n });
+            }
             WindowEvent::MouseWheel { delta, .. } => {
                 let d = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y,
@@ -2950,6 +3298,19 @@ impl ApplicationHandler for App {
             WindowEvent::RedrawRequested => {
                 self.update();
                 self.update_pointer(el);
+                if self.title {
+                    // the main menu: the title picture and the menu, no world
+                    let sc = self.scales();
+                    let Some(s) = &mut self.state else { return };
+                    let size = s.win.size();
+                    s.menu
+                        .update(&s.win.gpu, &self.menu, &self.settings, &sc, size);
+                    let Some(frame) = s.win.frame() else { return };
+                    let view = frame.texture.create_view(&Default::default());
+                    s.menu.draw(&s.win.gpu, &view, size.0, size.1);
+                    s.win.present(frame);
+                    return;
+                }
                 self.cam.highlight = if self.menu.is_open() || self.game_over() {
                     None
                 } else if self.playing() || self.tool.is_some() {
@@ -2974,7 +3335,9 @@ impl ApplicationHandler for App {
                             (menu_lines(m, magic, phase), menu_style(tool, magic, spawn))
                         }
                     });
-                let over = self.game_over().then(|| game_over_lines(&self.world));
+                // (the game over's menu stands in its message's place)
+                let over = (self.game_over() && !self.menu.is_open())
+                    .then(|| game_over_lines(&self.world));
                 let sc = self.scales();
                 let dt = self.dt;
                 let input = sheets::Input {
@@ -3037,7 +3400,8 @@ impl ApplicationHandler for App {
                     scale: sc.plaque,
                     hint,
                 };
-                s.menu.update(&s.win.gpu, &self.menu, &self.settings, &sc);
+                s.menu
+                    .update(&s.win.gpu, &self.menu, &self.settings, &sc, size);
                 let Some(frame) = s.win.frame() else { return };
                 let view = frame.texture.create_view(&Default::default());
                 let (w, h) = s.win.size();
@@ -3073,6 +3437,11 @@ impl ApplicationHandler for App {
             }
             _ => {}
         }
+    }
+
+    /// Leaving: an AUTOSAVE still being written is finished first.
+    fn exiting(&mut self, _el: &ActiveEventLoop) {
+        self.autosave_wait();
     }
 
     fn about_to_wait(&mut self, _el: &ActiveEventLoop) {

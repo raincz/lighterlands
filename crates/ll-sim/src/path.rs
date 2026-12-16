@@ -22,7 +22,7 @@ use crate::world::{Level, Object, World};
 /// A member's route: the goal it was planned for and the straight stretches' ends on the way,
 /// the next one last. Empty `points` with `found` = a straight walk gets there; `found`
 /// false = no way was found, so the member walks straight (retail) until something stops it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Route {
     pub goal: (i32, i32),
     pub points: Vec<(i32, i32)>,

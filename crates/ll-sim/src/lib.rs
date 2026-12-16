@@ -23,6 +23,7 @@ pub mod panel;
 pub mod party;
 pub mod path;
 pub mod rules;
+pub mod save;
 pub mod sheet;
 pub mod sound;
 pub mod spawn;
@@ -76,7 +77,9 @@ impl Game {
 /// What an object is to the engine, independent of the retail type it came from. The importer
 /// assigns one to every object (`objects/NN.json` → `archetype`); the simulation and renderer
 /// branch only on these, never on retail type ids.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Deserialize, serde::Serialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Archetype {
     /// Wall torch: emits light while lit.
@@ -148,7 +151,9 @@ impl Archetype {
 
 /// How an object is attached to the world, for drawing (`objects/NN.json` → `mount`). Which
 /// wall or edge comes from the object's position.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Deserialize, serde::Serialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Mount {
     /// Upright imposter (monsters, items, furniture).
@@ -171,7 +176,7 @@ pub enum Mount {
 }
 
 /// The original's pseudo-random generator (Galois LFSR, `$35376`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Rng(pub u32);
 
 impl Rng {

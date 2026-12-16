@@ -185,6 +185,8 @@ pub fn load(s: &Sources) -> Result<Pieces> {
             dark: 7,
         }),
         inventory: inventory(s, &mut provenance),
+        // the loader's first read (blocks 44-106); DOS `TITLE.CRU`
+        title: super::title(s, "TITLE.CRU", &mut provenance),
         provenance,
     })
 }

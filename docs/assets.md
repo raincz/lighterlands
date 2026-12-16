@@ -30,7 +30,7 @@ The status of every piece of original data, in one place. Details are in the lin
 ## Screens and UI
 | Asset | Files | Format | Status |
 |---|---|---|---|
-| Title | Amiga disk 1 blocks 44–106 / `TITLE.CRU` | 128 B header (ST palette @+4) + 320×200 ST-interleaved | decoded; bake TODO |
+| Title | Amiga disk 1 blocks 44–106 / `TITLE.CRU` | 128 B header (ST palette @+4) + 320×200 ST-interleaved | **baked** (`ui/title.png`) from the Amiga program disk, else DOS `TITLE.CRU` (identical once unpacked); Shadoworlds' title too (its Amiga program disk's read of the same size, else DOS `I.BLK` 6) |
 | Character generation screen | `CHARGEN.PAK` (DOS) | 320×200 ST-interleaved | decoded; bake TODO |
 | Inventory screen | Amiga main: a ByteKiller stream ending at `$24A44` (unpacked by `$F1DC` into `$4B020`); DOS `INVENT3.PAK` | 320×200 ST-interleaved | **baked** from the Amiga program with its pieces (`ui/inventory.json`, `ui/inventory/`; [ui.md](ui.md), Inventory screen; pixel-exact against the emulator); DOS `INVENT3.PAK` decoded, not read |
 | Party portraits | `faces.dat` / `PFACES.CRU` | 4 × 48×60 ST-interleaved | **baked** from `faces.dat` (Amiga/ST data) as the panel's faces `ui/panel/face.mM.pP.png`: in each level palette, with the member's colour, as the main screen shows them ([ui.md](ui.md)); the quick-start party's in-game faces are these. DOS `PFACES.CRU` not read |
@@ -45,7 +45,7 @@ The ending's XOR-delta format (`fe db` header, frame count and size words, frame
 DOS `TUNE.CAL/.CRL`, `FX.CAL/.CRL` (Pack-Ice), `ADLIB.OVR`, `ROLAND.OVR`; the Amiga equivalents are inside the program and data disks. **Baked:** the Amiga title module and sampled effects of both games, prerendered to FLAC (`audio/`; [sound.md](sound.md), [importer.md](importer.md)).
 
 ## Remaining importer work for assets
-1. Bake the full screens (title, chargen; the inventory screen is done) and the ending animation (the portraits are done) (the same decoder covers the Shadoworlds ending, logo and intro).
+1. Bake the full screens (chargen; the title and inventory screens are done) and the ending animation (the portraits are done) (the same decoder covers the Shadoworlds ending, logo and intro).
 2. Extract `tplayer` from the Amiga main program, so the Amiga copy alone is a complete source.
 3. ~~Export the monster animation scripts.~~ Done (`sprites.json` → `scripts`).
 4. UI art and font: the main-screen panel and the inventory screen's art are done (ui.md).

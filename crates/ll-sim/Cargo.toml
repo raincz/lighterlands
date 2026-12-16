@@ -7,7 +7,8 @@ description = "Lighterlands world simulation (deterministic, no rendering)"
 
 [dependencies]
 serde.workspace = true
-serde_json.workspace = true
+# float_roundtrip: saved games read their floats back exactly (`save`)
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 anyhow.workspace = true
 toml = "1"
 

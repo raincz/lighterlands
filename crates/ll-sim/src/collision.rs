@@ -81,7 +81,7 @@ pub enum Blocker {
 
 /// Which triggers a mover refuses to step onto (a monster's record: movement.md, Trigger
 /// avoidance in the data).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Avoids {
     pub pits: bool,
     pub teleporters: bool,

@@ -70,6 +70,29 @@ game game-cast-fireball --game sl --wizard --level 3 --at 22.5,49.5 --cast FIREB
 game game-cast-book --game sl --wizard --level 3 --at 22.5,49.5 --cast FIREBALL:22.5,54.5 --inventory --ticks 30
 game game-cast-burst --game sl --wizard --level 3 --at 22.5,49.5 --cast FIREBALL:22.5,54.5 --ticks 40
 game game-shoot --game sl --wizard --level 3 --at 22.5,49.5 --shoot 19.5,49.5 --ticks 8
+# the main menu over the title picture (both games), and the saves' pages over fixed saves:
+# only a save's first line is read for a list, so the fixtures are first lines alone (names,
+# levels, dates, shown in UTC in a shot; one of another save format, greyed; one file that
+# isn't a save), written afresh each run with the save and bake formats of the tree
+saves=assets/render-check/saves
+rm -rf "$saves"; mkdir -p "$saves"
+save_fmt=$(sed -n 's/^pub const SAVE_FORMAT: u32 = \([0-9]*\);.*/\1/p' crates/ll-sim/src/save.rs)
+bake_fmt=$(sed -n 's/^ *"format": *\([0-9]*\).*/\1/p' assets/baked/shadowlands/bake.json | head -1)
+sv() { # file, save format, name, level, saved at
+    printf '{"format":%s,"game":"shadowlands","bake_format":%s,"name":"%s","level":%s,"tick":0,"party":["HELVER","NANOCK","KORVASH","RATHOR"],"wizard":false,"saved_at":%s}\n' \
+        "$2" "$bake_fmt" "$3" "$4" "$5" > "$saves/$1.sav"
+}
+sv AUTOSAVE "$save_fmt" AUTOSAVE 3 1797429959
+sv BEFORE_20THE_20GATE "$save_fmt" "BEFORE THE GATE" 2 1797400000
+sv TRAPS_21 "$save_fmt" "TRAPS!" 4 1797300000
+sv OLD_20ONE 0 "OLD ONE" 1 1790000000
+printf 'not a save' > "$saves/NOTES.sav"
+game game-title --game sl --title --size 1280x720
+game game-title-hd --game sl --title --size 1920x1080
+game game-sw-title --game sw --title --size 1280x720
+game game-title-load --game sl --title --menu load --saves "$saves" --size 1280x720
+game game-save --game sl --menu save --save-name "MY GAME" --saves "$saves" --size 1280x720 --ticks 5
+game game-over-menu --game sl --kill 0 --kill 1 --kill 2 --kill 3 --menu gameover --saves "$saves" --size 1280x720 --ticks 80
 [ "$mode" = record ] && { echo "recorded $(ls "$gold" | wc -l) goldens in $gold"; exit $fail; }
 for f in "$gold"/*.png; do
     n=$(basename "$f")

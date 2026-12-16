@@ -14,7 +14,7 @@ use crate::data::GateFile;
 /// Event flag: clear the source gate's latch once the event has run.
 pub const REARM: u16 = 0x100;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Gate {
     pub def: GateFile,
     pub inputs: u8,
@@ -26,7 +26,7 @@ pub struct Gate {
     release_due: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Event {
     /// Event passes still to skip: 0 runs on the next pass.
     pub remaining: u32,

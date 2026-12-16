@@ -207,6 +207,9 @@ pub fn load(s: &Sources) -> Result<Pieces> {
         inventory: None,
         // whether its members' sprites are drawn in their colours isn't traced
         member_looks: None,
+        // the program disk's 32,128-byte read (the title screen, shown before the language
+        // menu); DOS `I.BLK` 6, the last picture of the intro script (docs/shadoworlds.md)
+        title: super::title(s, "I/06.bin", &mut provenance),
         provenance,
     })
 }

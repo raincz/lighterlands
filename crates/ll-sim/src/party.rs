@@ -14,7 +14,7 @@ use crate::sound::Sound;
 use crate::world::{Object, World};
 
 /// What the wizard can do that a party member can't.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Powers {
     /// Never dies: hits still come off HP, which may go below 0 (`Sheet::hp`), and are
     /// counted in `Member::damage_taken`.
@@ -48,7 +48,7 @@ impl Powers {
 }
 
 /// One member.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Member {
     /// The member as an object: position, facing, frame and animation, drawn with the party
     /// sprite (`tplayer`). Not in any level's object list: members move between levels.
@@ -133,7 +133,7 @@ pub struct Member {
 }
 
 /// A fall in progress (movement.md, Landing).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Fall {
     /// The pit's destination: level index, x, y.
     pub dest: (usize, i32, i32),

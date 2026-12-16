@@ -20,7 +20,7 @@ use crate::sound::Sound;
 use crate::world::{Object, World};
 use crate::{CELL, Rng};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MonsterAi {
     /// Hit points (`+0x20`).
     pub hp: u16,

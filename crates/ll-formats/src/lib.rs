@@ -76,7 +76,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 ///      and ground tiles now use its own tables (they used Shadowlands').
 /// 41 = monsters' sound ids (`behaviour.sounds`, module `+0x38..3B`).
 /// 42 = the party sprite's `turn_sets` (direction sets of its fixed poses).
-pub const BAKE_FORMAT: u32 = 42;
+/// 43 = the title picture (`ui/title.png`).
+pub const BAKE_FORMAT: u32 = 43;
 
 pub(crate) fn be32(d: &[u8], off: usize) -> Result<u32> {
     d.get(off..off + 4)

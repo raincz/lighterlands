@@ -176,7 +176,7 @@ Decided with the user 2026-12-13; code in engine.md (`ll_sim::sound`, `ll-audio`
 - **The settling mute** stays in spirit (D-A1): the level-entry tick and the next are muted, and monsters present at the entry never play their first-tick hurt sound.
 - **Placement** (D-A5): panned by screen position, softer away from the view's centre.
 - **Footsteps** at 0.35 volume, about −9 dB (D-A6, user 2026-12-13): at retail's level they stood out.
-- **Music:** the title tune has no screen to play on yet (`--music title` plays it); the music stream fades out over 1.5 s when stopped, as retail fades the title at game start.
+- **Music:** the title tune plays (looped) in the main menu, as retail's on its title screen, and fades out over 1.5 s when a game starts, as retail fades it at game start; `--music ID` plays a track in a game.
 - **FLAC files:** flacenc wrote STREAMINFO's minimum block size from the short last block (e.g. 2810 against 4096), which made Symphonia take every file for variable-blocksize, refuse each frame header and fail at the end. The bake now writes min = max, as libFLAC does (importer.md).
 
 ## Effects in play (Amiga SKR, reviewed)

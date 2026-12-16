@@ -14,3 +14,7 @@ ll-audio = { path = "../ll-audio" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+# the local time of a save's date in the menu (`saves::when`)
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

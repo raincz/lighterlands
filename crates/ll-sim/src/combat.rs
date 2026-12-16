@@ -14,7 +14,7 @@ use crate::sound::Sound;
 use crate::world::{Level, Object, World};
 
 /// A missile in flight (`+0x16/+0x18` velocity, `+0x1E` power, `+0x20` the shooter).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Flight {
     pub vx: i32,
     pub vy: i32,

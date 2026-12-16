@@ -40,7 +40,7 @@ use crate::sound::Sound;
 use crate::world::{Object, World};
 
 /// What is under the cursor for a cast (`ui_pick_target_object` `$B284`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CastTarget {
     /// A party member (retail objects 0–3).
     Member(usize),
@@ -76,7 +76,7 @@ enum Plan {
 
 /// Command 8's fields: the scroll cast, the clicked floor point and the object under the
 /// cursor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CastOrder {
     /// The scroll, an object of the caster's level (a page of a book in the hand, or the hand
     /// item itself).
@@ -86,7 +86,7 @@ pub struct CastOrder {
 }
 
 /// A cast under way (ctrl's casting bits: the stored target, scroll and velocity).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Cast {
     pub order: CastOrder,
     /// The spell (retail id, the scroll's `spell`).
@@ -100,7 +100,7 @@ pub struct Cast {
 
 /// A member's LIGHT (ctrl `+0x6C` and the light bits of `+0x2A`): it rises to its intensity,
 /// holds it for its duration, then fades.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SpellLight {
     /// The light now (`$1418A` once risen).
     pub intensity: i32,
@@ -114,7 +114,7 @@ pub struct SpellLight {
 /// A spell effect object's own state (its record's `+0x10`/`+0x11` rate, power `+0x1E`,
 /// velocity, a poison cloud's flight `+0x12` and decay `+0x25`). Fireballs and waterballs fly
 /// as `Object::flight` instead (`crate::combat`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SpellObj {
     pub power: i32,
     pub vx: i32,
