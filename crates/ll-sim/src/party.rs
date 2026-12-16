@@ -764,15 +764,44 @@ impl World {
         self.enter_level(level);
     }
 
+    /// Where member `m` lands on `level` for retail's landing spot `spot` (D-P12): there if
+    /// its box is clear of walls, solid objects and the other members standing there, else
+    /// the nearest clear lattice point within a cell. Retail's spots are 0x40 from the cell
+    /// edges, so a box of 0x40 there touches a west or south wall, which the wall test counts
+    /// as crossing it: it could step only away from the wall. A level not yet visited is
+    /// built (it is entered as built).
+    fn landing_spot(&mut self, m: usize, level: usize, spot: (i32, i32)) -> (i32, i32) {
+        let avoid: Vec<(i32, i32)> = self
+            .party
+            .iter()
+            .enumerate()
+            .filter(|&(k, mb)| k != m && mb.level == level && !mb.body.hidden && mb.alive())
+            .map(|(_, mb)| (mb.body.x, mb.body.y))
+            .collect();
+        let lvl = if level == self.level.index {
+            &self.level
+        } else {
+            let data = &self.data;
+            self.stored
+                .entry(level)
+                .or_insert_with(|| Self::build_level(data, level))
+        };
+        free_spot_on(lvl, spot.0, spot.1, &avoid, 8)
+            .or_else(|| free_spot_on(lvl, spot.0, spot.1, &[], 8))
+            .unwrap_or(spot)
+    }
+
     /// Put member `m` at its landing spot in the cell of (x, y) on `level`, without entering
     /// that level: the view follows at the end of the tick (`World::step`).
     pub(crate) fn place_member(&mut self, m: usize, level: usize, x: i32, y: i32) {
         let (sx, sy) = SPOT[m % 4];
+        let spot = ((x & !(CELL - 1)) | sx, (y & !(CELL - 1)) | sy);
+        let (px, py) = self.landing_spot(m, level, spot);
         let from = self.party[m].level;
         self.carry_to_level(m, from, level);
         let mb = &mut self.party[m];
-        mb.body.x = (x & !(CELL - 1)) | sx;
-        mb.body.y = (y & !(CELL - 1)) | sy;
+        mb.body.x = px;
+        mb.body.y = py;
         mb.level = level;
         mb.target = None;
         // a held direction doesn't walk it on from where it lands: the keys must come up
@@ -796,39 +825,7 @@ impl World {
 
     /// `free_spot_near`, also clear of member boxes centred at `avoid`.
     fn free_spot_avoiding(&self, x: i32, y: i32, avoid: &[(i32, i32)]) -> Option<(i32, i32)> {
-        let half = (0x40, 0x40);
-        let free = |px: i32, py: i32| {
-            avoid
-                .iter()
-                .all(|&(ax, ay)| (ax - px).abs() >= 2 * half.0 || (ay - py).abs() >= 2 * half.1)
-                && collision::wall_free(&self.level, px, py, half.0, half.1)
-                && self.level.objects.iter().all(|o| {
-                    o.hidden
-                        || !o.beh.solid
-                        || (o.x - px).abs() >= half.0 + collision::half_extents(o).0
-                        || (o.y - py).abs() >= half.1 + collision::half_extents(o).1
-                })
-        };
-        let (x, y) = (snap(x), snap(y));
-        for r in 0..16 * 8i32 {
-            let mut best: Option<(i32, i32, i32)> = None;
-            for dy in -r..=r {
-                for dx in -r..=r {
-                    if dx.abs() != r && dy.abs() != r {
-                        continue;
-                    }
-                    let (px, py) = (x + dx * 0x20, y + dy * 0x20);
-                    let d = dx * dx + dy * dy;
-                    if best.is_none_or(|b| d < b.2) && free(px, py) {
-                        best = Some((px, py, d));
-                    }
-                }
-            }
-            if let Some((px, py, _)) = best {
-                return Some((px, py));
-            }
-        }
-        None
+        free_spot_on(&self.level, x, y, avoid, 16 * 8)
     }
 
     /// Teleport member `m` to exactly (x, y) on `level` (snapped to the lattice), entering
@@ -1019,4 +1016,49 @@ mod tests {
         assert_eq!(direction(-1, -100), Some(7), "slightly west of north");
         assert_eq!(direction(0, 0), None);
     }
+}
+
+/// The nearest lattice point to (x, y) on `lvl`, at most `reach` lattice steps (1/8 cell) out,
+/// where a member's box is free of walls and solid objects and of member boxes centred at
+/// `avoid` (searched in growing squares).
+fn free_spot_on(
+    lvl: &crate::world::Level,
+    x: i32,
+    y: i32,
+    avoid: &[(i32, i32)],
+    reach: i32,
+) -> Option<(i32, i32)> {
+    let half = (0x40, 0x40);
+    let free = |px: i32, py: i32| {
+        avoid
+            .iter()
+            .all(|&(ax, ay)| (ax - px).abs() >= 2 * half.0 || (ay - py).abs() >= 2 * half.1)
+            && collision::wall_free(lvl, px, py, half.0, half.1)
+            && lvl.objects.iter().all(|o| {
+                o.hidden
+                    || !o.beh.solid
+                    || (o.x - px).abs() >= half.0 + collision::half_extents(o).0
+                    || (o.y - py).abs() >= half.1 + collision::half_extents(o).1
+            })
+    };
+    let (x, y) = (snap(x), snap(y));
+    for r in 0..=reach {
+        let mut best: Option<(i32, i32, i32)> = None;
+        for dy in -r..=r {
+            for dx in -r..=r {
+                if dx.abs() != r && dy.abs() != r {
+                    continue;
+                }
+                let (px, py) = (x + dx * 0x20, y + dy * 0x20);
+                let d = dx * dx + dy * dy;
+                if best.is_none_or(|b| d < b.2) && free(px, py) {
+                    best = Some((px, py, d));
+                }
+            }
+        }
+        if let Some((px, py, _)) = best {
+            return Some((px, py));
+        }
+    }
+    None
 }
