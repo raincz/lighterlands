@@ -103,6 +103,11 @@ const STATS_AT: (i32, i32) = (114, 69);
 const BAR_X: i32 = 146;
 /// The health bar's colour.
 const HEALTH_BAR: [u8; 3] = [200, 48, 40];
+/// The carried weight near the limit (`WEIGHT_WARN` of it and up), and overloaded (blinking
+/// with the value colour, `BLINK` seconds a phase).
+const WEIGHT_RED: [u8; 3] = [230, 56, 40];
+const WEIGHT_WARN: f32 = 0.8;
+const BLINK: f32 = 0.4;
 /// The drop shadow under the numbers on the bars.
 const SHADOW: [u8; 3] = [16, 10, 6];
 const TOTAL_AT: (i32, i32) = (5, 79);
@@ -386,6 +391,8 @@ pub struct Sheets {
     scroll: Vec<(usize, usize)>,
     /// Wheel movement not yet a whole row.
     wheel: f32,
+    /// Seconds the sheets have been updated, for blinking.
+    clock: f32,
 }
 
 impl Sheets {
@@ -402,6 +409,7 @@ impl Sheets {
             spells: Vec::new(),
             scroll: Vec::new(),
             wheel: 0.0,
+            clock: 0.0,
         }
     }
 
@@ -527,6 +535,7 @@ impl Sheets {
     ) {
         self.open.retain(|o| o.opening || o.t > 0.0);
         self.open.retain(|o| o.member < world.party.len());
+        self.clock = (self.clock + dt) % (2.0 * BLINK);
         for k in 0..self.open.len() {
             let (m, opening) = (self.open[k].member, self.open[k].opening);
             let step = dt / OPEN_TIME;
@@ -653,6 +662,7 @@ impl Sheets {
             ink: Ink::of(a, art_member(world, m)),
             show_xp: self.show_xp,
             scroll: first,
+            blink: self.clock >= BLINK,
         };
         if self.compact {
             d.sheet_compact(world, m, input, hovered, dimmed, spells);
@@ -710,9 +720,24 @@ struct Draw<'a> {
     show_xp: bool,
     /// The first storage row shown (the compact layout).
     scroll: usize,
+    /// The blinking's off phase.
+    blink: bool,
 }
 
 impl Draw<'_> {
+    /// The carried weight's colour: the value colour, red from `WEIGHT_WARN` of the limit,
+    /// overloaded blinking between the two.
+    fn weight_ink(&self, world: &World, m: usize) -> [u8; 3] {
+        let mb = &world.party[m];
+        let cap = world.rules.rules().party.capacity(mb.sheet.strength).max(1);
+        let near = world.carried_weight(m) as f32 >= WEIGHT_WARN * cap as f32;
+        if (mb.overloaded && self.blink) || !(near || mb.overloaded) {
+            self.ink.value
+        } else {
+            WEIGHT_RED
+        }
+    }
+
     /// A layout length in canvas pixels.
     fn k(&self, v: i32) -> i32 {
         v * self.u / 6
@@ -867,7 +892,6 @@ impl Draw<'_> {
             Life::Reviving(_) => "REVIVING",
             Life::Alive if !here => "AWAY",
             Life::Alive if mb.asleep => "ASLEEP",
-            Life::Alive if mb.overloaded => "OVERLOADED",
             Life::Alive if mb.attack.is_some() => "ATTACKING",
             Life::Alive => "",
         };
@@ -968,7 +992,6 @@ impl Draw<'_> {
             Life::Reviving(_) => "REVIVING",
             Life::Alive if !here => "AWAY",
             Life::Alive if mb.asleep => "ASLEEP",
-            Life::Alive if mb.overloaded => "OVERLOADED",
             Life::Alive if mb.attack.is_some() => "ATTACKING",
             Life::Alive => "",
         };
@@ -982,11 +1005,7 @@ impl Draw<'_> {
             kg(world.carried_weight(m)),
             kg(p.capacity(mb.sheet.strength))
         );
-        let ink = if mb.overloaded {
-            self.ink.high
-        } else {
-            self.ink.value
-        };
+        let ink = self.weight_ink(world, m);
         self.text_right(cw - self.k(4), ny, &weight, ink);
         let zone = (nx - 2, self.k(2), self.k(C_MEMBER_W), strip - self.k(2));
         if lit(Target::Member) {
@@ -1489,46 +1508,24 @@ impl Draw<'_> {
                 ink.high
             }
         };
-        let mut rows = vec![("COMBAT LVL:", format!("{:02}", sh.combat_level), value)];
-        if compact {
-            // a level and its XP on one line
-            let lvl = |l: i32, x: i32, next: i32| match self.show_xp {
-                true => format!("{l:02} {x}/{next}"),
-                false => format!("{l:02}"),
-            };
-            rows = vec![
-                (
-                    "COMBAT",
-                    lvl(
-                        sh.combat_level,
-                        sh.combat_xp,
-                        xp.combat_to_next(sh.combat_level),
-                    ),
-                    value,
-                ),
-                (
-                    "MAGIK",
-                    lvl(
-                        sh.magic_level,
-                        sh.magic_xp,
-                        xp.magic_to_next(sh.magic_level),
-                    ),
-                    value,
-                ),
-            ];
-        } else if self.show_xp {
+        // a level per line, its XP under it in wizard mode (compact: shorter labels, the
+        // XP line just "XP", as the stats column is narrower)
+        let (combat, magik, xp_label) = match compact {
+            true => ("COMBAT", "MAGIK", "XP"),
+            false => ("COMBAT LVL:", "MAGIK LVL:", ""),
+        };
+        let mut rows = vec![(combat, format!("{:02}", sh.combat_level), value)];
+        if self.show_xp {
             rows.push((
-                "COMBAT XP:",
+                if compact { xp_label } else { "COMBAT XP:" },
                 format!("{}/{}", sh.combat_xp, xp.combat_to_next(sh.combat_level)),
                 value,
             ));
         }
-        if !compact {
-            rows.push(("MAGIK LVL:", format!("{:02}", sh.magic_level), value));
-        }
-        if self.show_xp && !compact {
+        rows.push((magik, format!("{:02}", sh.magic_level), value));
+        if self.show_xp {
             rows.push((
-                "MAGIK XP:",
+                if compact { xp_label } else { "MAGIK XP:" },
                 format!("{}/{}", sh.magic_xp, xp.magic_to_next(sh.magic_level)),
                 value,
             ));
@@ -1588,11 +1585,7 @@ impl Draw<'_> {
         // the bars sit at the bottom of the strip, below the stats, inside the rope frame
         // (the same 4-pixel inset as the values); they start after the longest label
         let inset = 4;
-        // (compact: right under the stats, a row between)
-        let top = match compact {
-            true => y + (rows.len() as i32 + 1) * row,
-            false => (y + rows.len() as i32 * row).max(self.c.h - inset - 4 * row + 1),
-        };
+        let top = (y + rows.len() as i32 * row).max(self.c.h - inset - 4 * row + 1);
         let gap = self.font.map_or(0, |f| f.width(" "));
         let bx = (x + self.font.map_or(0, |f| f.width("HEALTH")) + gap).max(self.k(BAR_X));
         let bw = self.c.w - inset - bx;
@@ -1612,7 +1605,8 @@ impl Draw<'_> {
         }
     }
 
-    /// The total weight (high colour when overloaded) and the limit.
+    /// The total weight (red near the limit, blinking overloaded: `Draw::weight_ink`) and the
+    /// limit.
     fn totals(&mut self, world: &World, m: usize) {
         let p = &world.rules.rules().party;
         let mb = &world.party[m];
@@ -1620,13 +1614,13 @@ impl Draw<'_> {
         let total = kg(world.carried_weight(m));
         let cap = kg(p.capacity(mb.sheet.strength));
         let (x, y) = self.p(TOTAL_AT);
-        let ink = if mb.overloaded {
-            self.ink.high
-        } else {
-            self.ink.value
-        };
+        let ink = self.weight_ink(world, m);
         let label = self.ink.label;
-        self.text(x, y, &format!("WEIGHT:{total:06.2} KG."), ink);
+        // the label as retail's, the number and unit coloured
+        let (head, value) = ("WEIGHT:", self.ink.value);
+        self.text(x, y, head, value);
+        let w = self.font.map_or(0, |f| f.width(head));
+        self.text(x + w, y, &format!("{total:06.2} KG."), ink);
         self.text(x, y + self.k(ROW), &format!("LIMIT: {cap:06.2} KG."), label);
     }
 }
