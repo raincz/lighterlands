@@ -102,6 +102,7 @@ Decided 2026-12-06 by the user, from the "Undecidable from retail" entries in th
 - **Media we don't have stays out:** Atari ST music. The spoken ending and in-level music seen in longplays are in no version we have (sound.md); the user is tracing where they came from.
 
 ## Progression and rebalancing (to be worked through)
+- **The plan** (user, 2026-12-15): one rebalancing campaign, near the end, when everything else works. Identify the parameters that change difficulty predictably (XP progression, food and water use, FORCE regeneration, and more), then build difficulty levels as combinations of them: easy, medium, hard, and impossible (retail's values). The testing is the costly part, so it comes last.
 Raised 2026-12-06 by the user, from playing the wizard; nothing decided yet beyond the aims.
 - **The problem:** retail gives +20 combat XP per swing, hit or miss, and nothing for damage or kills (balance.md, What looks broken). So the best way to train is to beat a harmless creature slowly with a worn-out weapon: the wizard reached combat level 8 that way with a stick at condition 1, then cut down the level 4 trap skeletons (damage class 15). That kind of micromanagement, and the save-scumming it invites, is what the game should not reward.
 - **The aim:** playing normally gives a normal experience. Progression comes from fighting what is there, not from down-optimising stats or gear to farm XP, and needs no save-scumming.
@@ -193,6 +194,7 @@ Decided 2026-12-06 with the user. Retail light is per cell (0 dark, 1 dim, 2 bri
   - **shape:** explosions and projectile paths (fireball, laser bolt) get their own shapes, and the head lamp a beam.
 
 ## Direction: engine-drawn shadows and sky
+- **Light through bars and odd shapes stays retail's** (user, 2026-12-15): a closed portcullis blocks light like any closed door, and level 1's gravestones (wall tiles) like walls, as retail. Letting light through would change play: light switches stand by portcullises on Shadowlands' levels 5 and 9 and Shadoworlds' 5 and 6. Shaped shadows (bars, graves) would come only from a general picture-only system (sprite silhouettes projected from the nearby lights onto cells already lit), after the contact shadows; polish, not before release.
 Both games paint lighting into the art. A real 3D world can do these itself, and better.
 - **Shadows are drawn into the sprites:**
   - in both games, every frame of the party;

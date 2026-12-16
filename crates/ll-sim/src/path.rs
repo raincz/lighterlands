@@ -33,6 +33,9 @@ pub struct Route {
     /// The last tick the walk followed it: a route not followed on the tick before (the
     /// walk paused for a swing, an action, a fall) is planned afresh.
     pub tick: u64,
+    /// How often this walk has been planned again around a creature in its way
+    /// (`World::reroute`): past `MAX_BUMPS` the walk stops, as retail's does at the first.
+    pub bumps: u8,
 }
 
 impl Route {
@@ -302,13 +305,37 @@ pub(crate) fn plan(
     Some(out)
 }
 
+/// How far past touching a creature's box is "beside" a member, for planning around it
+/// (position units: a quarter cell).
+const NEAR: i32 = 0x40;
+
+/// How often one walk is planned again around a creature before it stops.
+const MAX_BUMPS: u8 = 3;
+
 impl World {
     /// A route for member `m` from where it stands to `goal`, around `extra` too.
+    /// Creatures go unplanned (they move), but those beside member `m` (within `NEAR` of its
+    /// box, such as one it fights) are planned around from the start, but for the one it
+    /// attacks and any standing on the goal.
     fn make_route(&self, m: usize, goal: (i32, i32), extra: &[BoxAt]) -> Route {
         let mb = &self.party[m];
         let from = (mb.body.x, mb.body.y);
         let half = collision::half_extents(&mb.body);
-        let (points, found) = match plan(&self.level, from, goal, half, extra) {
+        let attacked = mb.attack.and_then(|a| a.target);
+        let mut around = extra.to_vec();
+        around.extend(
+            (self.level.objects.iter().enumerate())
+                .filter(|&(i, o)| {
+                    o.beh.monster && o.beh.solid && !o.hidden && !o.gone && Some(i) != attacked
+                })
+                .map(|(_, o)| ((o.x, o.y), collision::half_extents(o)))
+                .filter(|&(c, h)| {
+                    (c.0 - from.0).abs() < h.0 + half.0 + NEAR
+                        && (c.1 - from.1).abs() < h.1 + half.1 + NEAR
+                        && !collision::overlap(c, h, goal, (1, 1))
+                }),
+        );
+        let (points, found) = match plan(&self.level, from, goal, half, &around) {
             Some(mut p) => {
                 p.pop(); // the goal
                 p.reverse();
@@ -322,6 +349,7 @@ impl World {
             found,
             from,
             tick: self.tick,
+            bumps: 0,
         }
     }
 
@@ -401,9 +429,12 @@ impl World {
         let pos = (mb.body.x, mb.body.y);
         let Some(goal) = mb.target else { return false };
         let again = mb.route.as_ref().is_some_and(|r| r.from == pos) && extra.is_empty();
-        let route = self.make_route(m, goal, extra);
+        // a creature in the way once more: past `MAX_BUMPS` the walk gives up
+        let bumps = mb.route.as_ref().map_or(0, |r| r.bumps) + u8::from(!extra.is_empty());
+        let mut route = self.make_route(m, goal, extra);
+        route.bumps = bumps;
         let mb = &mut self.party[m];
-        if again || !route.found {
+        if again || !route.found || bumps > MAX_BUMPS {
             mb.target = None;
             mb.route = None;
             return false;

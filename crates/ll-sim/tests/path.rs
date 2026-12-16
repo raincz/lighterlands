@@ -184,6 +184,27 @@ fn walk_goals() {
     assert_eq!(w.walk_goal(0, Act::Throw(at(6.5), at(3.5))), None);
 }
 
+/// A held direction into a wall: the member stands (no walk on the spot), and walks again
+/// when the direction is free.
+#[test]
+fn a_held_direction_into_a_wall_stands() {
+    let Some(mut w) = common::wizard_in(ROOM, 1.5, 2.5) else {
+        return;
+    };
+    w.order_heading(0, Some(6)); // west, into the wall
+    for _ in 0..10 {
+        w.step();
+    }
+    assert!(w.party[0].stalled);
+    assert_eq!(w.party[0].body.anim.script, 0, "standing");
+    w.order_heading(0, Some(2)); // east, free
+    for _ in 0..6 {
+        w.step();
+    }
+    assert!(!w.party[0].stalled);
+    assert_eq!(w.party[0].body.anim.script, 1, "walking");
+}
+
 /// Every walk the planner finds a way for gets there, on retail level 1: the planner and the
 /// walk agree (each stretch is walkable as planned).
 #[test]

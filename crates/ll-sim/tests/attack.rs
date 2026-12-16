@@ -1127,3 +1127,46 @@ fn punches_have_a_pose_per_quarter() {
         );
     }
 }
+
+/// D-C3: walking off from a creature the member fights plans around it from the start (a
+/// creature beside the member counts as an obstacle when the route is made), so the walk
+/// never bumps it, even at the wizard's largest step; and a creature blocking the only way
+/// (a one-cell corridor) stops the walk, the member standing, not pressing into it.
+#[test]
+fn walking_off_from_a_fight() {
+    for step in [0x20, 0x80] {
+        let Some(mut w) = common::wizard_in(ROOM, 4.5, 4.5) else {
+            return;
+        };
+        w.party[0].step = step;
+        give(&mut w, 0, "tsword", HAND, json!({"charges": 99, "max": 99}));
+        let mo = monster(&mut w, "monster7", 6.0, 4.5, json!({"hp": 5000}));
+        w.level.objects[mo].frozen = true;
+        assert!(w.order_attack(0, mo));
+        common::run_until(&mut w, 100, |w| w.party[0].blows > 0).expect("fighting");
+        w.order_walk(0, at(12.5), at(4.5));
+        let mut bumped = false;
+        common::run_until(&mut w, 400, |w| {
+            bumped |= w.party[0].stalled;
+            w.party[0].target.is_none() && !w.swinging(0)
+        })
+        .expect("ends");
+        assert_eq!((w.party[0].body.x, w.party[0].body.y), (at(12.5), at(4.5)));
+        assert!(!bumped, "step {step:x}: went round, never into it");
+    }
+    const CORRIDOR: &str = "
+##########
+#........#
+##########
+";
+    let Some(mut w) = common::wizard_in(CORRIDOR, 2.5, 1.5) else {
+        return;
+    };
+    let mo = monster(&mut w, "monster7", 5.5, 1.5, json!({"hp": 5000}));
+    w.level.objects[mo].frozen = true;
+    w.order_walk(0, at(8.5), at(1.5));
+    common::run_until(&mut w, 200, |w| w.party[0].target.is_none()).expect("gives up");
+    assert!(w.party[0].body.x < at(5.5));
+    w.step();
+    assert_eq!(w.party[0].body.anim.script, 0, "standing");
+}

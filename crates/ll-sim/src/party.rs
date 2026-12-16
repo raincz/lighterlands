@@ -123,6 +123,9 @@ pub struct Member {
     /// The way its walk to `target` takes (`crate::path`, with PATHFINDING on): kept while
     /// `target` is its goal.
     pub route: Option<crate::path::Route>,
+    /// Its last step was refused (a wall, a solid, a creature or member in the way): it
+    /// stands instead of walking on the spot (a held direction, a walk waiting).
+    pub stalled: bool,
 }
 
 /// A fall in progress (movement.md, Landing).
@@ -242,6 +245,7 @@ impl Member {
             waited: 0,
             follow_walk: None,
             route: None,
+            stalled: false,
             face_leader: false,
         }
     }
@@ -480,7 +484,8 @@ impl World {
                 continue; // its item script started on arrival
             }
             let mb = &mut self.party[m];
-            let script = if mb.target.is_some() || mb.heading.is_some() {
+            // walking (standing while its steps are refused)
+            let script = if (mb.target.is_some() || mb.heading.is_some()) && !mb.stalled {
                 1
             } else {
                 0
@@ -608,6 +613,7 @@ impl World {
             (dir, (x + clamp(sx, tx - x), y + clamp(sy, ty - y)))
         };
         let facing = mb.body.facing & 7;
+        mb.stalled = false;
         if dir != facing {
             // an opposite direction turns clockwise
             let d = facing.wrapping_sub(dir) & 7;
@@ -635,6 +641,7 @@ impl World {
                 mb.waited = 0;
             }
             Some(Blocker::Member(b)) => {
+                self.party[m].stalled = true;
                 // another member in the way (D-P10): one on the move is waited for, a while;
                 // one standing stops the walk as an obstacle would (a held direction stays)
                 // (with PATHFINDING the walk then goes around it instead)
@@ -654,6 +661,7 @@ impl World {
                     let mb = &mut self.party[m];
                     mb.body.x = p.0;
                     mb.body.y = p.1;
+                    mb.stalled = false;
                 }
             }
             Some(Blocker::Object(i)) if self.level.objects[i].beh.transport => {
@@ -671,8 +679,9 @@ impl World {
                 }
             }
             Some(b) => {
+                self.party[m].stalled = true;
                 // a wall or a solid object: the member stops walking (a held direction
-                // stays, and keeps pressing); walking into a creature alerts it
+                // stays, and keeps pressing, standing); walking into a creature alerts it
                 // (`party_bump_creature` `$10CB4`, `monster_alert`). With PATHFINDING a
                 // creature that isn't the one attacked is waited for, then gone around; a
                 // wall or furniture the route didn't foresee plans it again from here.
@@ -709,6 +718,7 @@ impl World {
                     let mb = &mut self.party[m];
                     mb.body.x = p.0;
                     mb.body.y = p.1;
+                    mb.stalled = false;
                 }
             }
         }

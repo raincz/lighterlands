@@ -1719,7 +1719,19 @@ fn build_sprites(
         })
         .collect();
     let members = drawn.iter().map(|(b, look)| (usize::MAX, b, Some(*look)));
-    let objects = (world.level.objects.iter().enumerate()).map(|(oi, o)| (oi, o, None));
+    // objects that moved in the last tick (monsters, missiles, thrown items) drawn between
+    // their two positions as the members are
+    let shown: Vec<std::borrow::Cow<ll_sim::Object>> = (world.level.objects.iter())
+        .map(|o| match object_drawn_at(o, cam.tick_alpha) {
+            Some((x, y)) => {
+                let mut c = o.clone();
+                (c.x, c.y) = (x, y);
+                std::borrow::Cow::Owned(c)
+            }
+            None => std::borrow::Cow::Borrowed(o),
+        })
+        .collect();
+    let objects = (shown.iter().enumerate()).map(|(oi, o)| (oi, o.as_ref(), None));
     // each object's instances get its light once they are all pushed (the loop has many
     // ways out)
     let (mut lit_from, mut lit) = (0, [0.0; 4]);
@@ -2387,6 +2399,30 @@ fn keep_flag(o: &ll_sim::Object) -> f32 {
     if o.beh.door().is_some() { 1.0 } else { 0.0 }
 }
 
+/// Where object `o` is drawn at `alpha` (0–1) between its last two tick positions, when it
+/// travels (a creature, a missile, a thrown item) and moved (None: where it is); a jump of
+/// more than a cell (a teleport, a newly placed object) isn't smoothed, nor anything
+/// carried.
+pub fn object_drawn_at(o: &ll_sim::Object, alpha: f32) -> Option<(i32, i32)> {
+    // what travels: creatures, missiles (`flight`), thrown items; not doors and the like,
+    // whose position jumps with their frame
+    let travels = o.beh.monster || o.flight.is_some() || o.thrown.is_some();
+    if !travels {
+        return None;
+    }
+    let (px, py) = o.prev;
+    let moved = (o.x, o.y) != (px, py);
+    let far = (o.x - px).abs() > CELL || (o.y - py).abs() > CELL;
+    if !moved || far || o.carried || alpha >= 1.0 {
+        return None;
+    }
+    let t = alpha.clamp(0.0, 1.0);
+    Some((
+        px + ((o.x - px) as f32 * t).round() as i32,
+        py + ((o.y - py) as f32 * t).round() as i32,
+    ))
+}
+
 /// Where member `m` is drawn at `alpha` (0–1) between its last two tick positions; a jump of
 /// more than a cell (teleport, fall, level change) isn't smoothed.
 pub fn drawn_at(m: &ll_sim::party::Member, alpha: f32) -> (i32, i32) {
@@ -2399,4 +2435,29 @@ pub fn drawn_at(m: &ll_sim::party::Member, alpha: f32) -> (i32, i32) {
         px + ((b.x - px) as f32 * t).round() as i32,
         py + ((b.y - py) as f32 * t).round() as i32,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Travelling objects are drawn between their two tick positions; a door (whose position
+    /// jumps with its frame), a jump over a cell and a carried item are not.
+    #[test]
+    fn objects_drawn_between_ticks() {
+        let mut o = ll_sim::Object::blank();
+        o.beh.monster = true;
+        o.prev = (0x100, 0x100);
+        (o.x, o.y) = (0x120, 0x100);
+        assert_eq!(object_drawn_at(&o, 0.5), Some((0x110, 0x100)));
+        assert_eq!(object_drawn_at(&o, 1.0), None, "at the tick: where it is");
+        (o.x, o.y) = (0x300, 0x100);
+        assert_eq!(object_drawn_at(&o, 0.5), None, "a jump");
+        (o.x, o.y) = (0x120, 0x100);
+        o.carried = true;
+        assert_eq!(object_drawn_at(&o, 0.5), None, "carried");
+        o.carried = false;
+        o.beh.monster = false;
+        assert_eq!(object_drawn_at(&o, 0.5), None, "a door or other fitting");
+    }
 }

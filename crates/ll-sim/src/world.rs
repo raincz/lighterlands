@@ -40,6 +40,9 @@ pub struct Object {
     pub hidden: bool,
     pub x: i32,
     pub y: i32,
+    /// Its position at the start of the last tick, for drawing it in between ticks (the
+    /// renderer's interpolation of monsters, missiles and thrown items; play never reads it).
+    pub prev: (i32, i32),
     pub frame: u16,
     /// 0..7, monsters only meaningful (0 = north, clockwise in 45° steps).
     pub facing: u8,
@@ -211,6 +214,7 @@ impl Object {
             hidden: false,
             x: 0,
             y: 0,
+            prev: (0, 0),
             frame: 0,
             facing: 0,
             on: false,
@@ -828,6 +832,9 @@ impl World {
             mb.recent_dealt = [0, mb.recent_dealt[0]];
         }
         self.relight_all();
+        for o in &mut self.level.objects {
+            o.prev = (o.x, o.y);
+        }
         self.party_life_tick();
         self.party_tick();
         self.carry_sync();
