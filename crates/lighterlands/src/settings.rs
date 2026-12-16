@@ -84,6 +84,7 @@ pub enum Id {
     GiveReach,
     ChestStorage,
     RoutePreview,
+    TickRate,
 }
 
 /// One setting: how it is stored, shown and offered.
@@ -130,7 +131,7 @@ const VOLUMES: &[(&str, &str)] = &[
 ];
 
 /// Every setting, in menu order within its page.
-pub const SETTINGS: [Setting; 16] = [
+pub const SETTINGS: [Setting; 17] = [
     // read by main.rs (`App::apply_window`): at start and when changed
     Setting {
         id: Id::WindowMode,
@@ -344,6 +345,27 @@ pub const SETTINGS: [Setting; 16] = [
         help: "SHOW THE WAY A CLICK WOULD WALK",
         inert: false,
     },
+    // read every frame by main.rs (`App::tick_hz`): a multiple of the game's retail rate
+    // (the rules' `ticks_per_second`: Shadowlands 16.7, Shadoworlds 23.3; party.md, Time);
+    // fractions, as Shadoworlds' font has no full stop
+    Setting {
+        id: Id::TickRate,
+        key: "tick_rate",
+        label: "TICK RATE",
+        group: Group::Enhancements,
+        choices: &[
+            ("0.5", "1/2 X"),
+            ("0.75", "3/4 X"),
+            ("1", "1 X (RETAIL)"),
+            ("1.25", "5/4 X"),
+            ("1.5", "3/2 X"),
+            ("2", "2 X"),
+            ("3", "3 X"),
+        ],
+        default: 2,
+        help: "THE GAME'S SPEED, AS A MULTIPLE OF RETAIL'S",
+        inert: false,
+    },
 ];
 
 impl Id {
@@ -455,6 +477,11 @@ impl Settings {
     /// PATHFINDING: the party's walks find their way (D-C3).
     pub fn pathfinding(&self) -> bool {
         self.get(Id::Pathfinding) == 0
+    }
+
+    /// TICK RATE: the multiple of the game's retail tick rate the game runs at.
+    pub fn tick_scale(&self) -> f32 {
+        [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0][self.get(Id::TickRate).min(6)]
     }
 
     /// CHEST STORAGE: the compact inventory sheet, every chest and book carried open on it.

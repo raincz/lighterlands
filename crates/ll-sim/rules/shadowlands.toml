@@ -6,6 +6,9 @@
 # `[[from, value], ...]`: an input takes the value of the last band whose `from` it reaches.
 
 game = "shadowlands"
+# party.md "Time": the Amiga caps a tick at >= 3 PAL frames (16.7 ticks/s; 10-12 under load);
+# DOS runs unpaced (about 20 at GOG's DOSBox cycles). The cap: the user's call, 2026-12-16.
+ticks_per_second = 16.667
 
 # ---------------------------------------------------------------------------------------------
 [party]

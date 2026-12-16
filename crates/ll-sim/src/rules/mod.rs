@@ -32,6 +32,10 @@ const SHADOWORLDS: &str = include_str!("../../rules/shadoworlds.toml");
 pub struct Rules {
     /// The game id (`Game::id`).
     pub game: String,
+    /// The retail tick rate the game runs at by default (party.md, Time and Timing in the
+    /// DOS versions; the TICK RATE setting scales it): the walk step is 1/8 cell per tick in
+    /// every version, so this alone sets the pace.
+    pub ticks_per_second: f32,
     pub party: Party,
     pub wizard: Wizard,
     pub experience: Experience,

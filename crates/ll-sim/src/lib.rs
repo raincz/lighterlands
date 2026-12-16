@@ -32,10 +32,6 @@ pub mod world;
 
 pub use world::{Object, Tile, World};
 
-/// Simulation ticks per second: a placeholder until play-testing. The rate is ours to
-/// choose (design.md); retail runs about 12 ticks/s on a stock Amiga (party.md, Timing).
-pub const TICK_HZ: f32 = 12.5;
-
 /// One map cell in position units.
 pub const CELL: i32 = 256;
 

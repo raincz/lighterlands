@@ -51,7 +51,7 @@ The roster of every place where our game does something other than retail Shadow
 
 | ID | Retail | Ours | Why | Status |
 |---|---|---|---|---|
-| D-P1 | No real tick rate: Amiga Shadowlands runs at most 16.7 ticks/s and slows with load (about 12 in dungeons), DOS Shadowlands runs unpaced. [party.md](party.md) (Time) | One fixed rate, tuned by play-testing. | design decision | decided |
+| D-P1 | No real tick rate: Amiga Shadowlands runs at most 16.7 ticks/s and slows with load (about 12 in dungeons), DOS Shadowlands runs unpaced. [party.md](party.md) (Time) | One fixed rate per game, never slowed by load: Shadowlands 16.7 ticks/s (the Amiga's cap), Shadoworlds 23.3 (its DOS rate, measured in DOSBox; its Amiga version paces as Shadowlands); the Enhancement TICK RATE scales it 1/2× to 3× (the user, 2026-12-16; party.md, Timing in the DOS versions). | design decision | decided |
 | D-P2 | Every view scroll stops the game for about 1.9 s with one game tick (E2). [party.md](party.md) (Main loop) | No stall; the world keeps ticking at the fixed rate. | follows from D-P1 and the free camera | decided |
 | D-P3 | Formation editor: after a swap, closing the inventory writes the held marker over the member just placed. One member ends up in neither grid and no longer follows (P11). [party.md](party.md) (Formations) | The swap keeps both members in a grid. | state corruption | rule |
 | D-P4 | A failed take of a hidden object leaves it marked carried (the carried bit is set before the hidden test). [party.md](party.md) (Inventory) | A failed take changes nothing. Implemented 2026-12-06 (`World::pickup` checks first). | state corruption | rule |

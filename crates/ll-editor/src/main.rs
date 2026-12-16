@@ -42,7 +42,7 @@ use ll_render::glam::Vec2;
 use ll_render::surface::WindowSurface;
 use ll_render::winit;
 use ll_render::{Camera, Renderer, assets, ui};
-use ll_sim::{CELL, Game, TICK_HZ, World};
+use ll_sim::{CELL, Game, World};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -337,7 +337,8 @@ impl App {
         // simulation at a fixed tick
         if !self.paused {
             self.acc += dt * if self.fast { 8.0 } else { 1.0 };
-            let step = 1.0 / TICK_HZ;
+            // the game's retail tick rate (the rules' `ticks_per_second`)
+            let step = 1.0 / self.world.rules.rules().ticks_per_second;
             while self.acc >= step {
                 self.world.step();
                 self.acc -= step;

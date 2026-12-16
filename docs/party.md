@@ -99,7 +99,21 @@ Read by hand from the executables; not yet independently reviewed.
 - **Shadoworlds DOS (`SW.EXE`).** The timer is phase-locked to the VGA vertical retrace: the handler at `0x892E` alternates PIT divisors `$2FEE` and `$0AF0` and waits on the VGA status port. It counts one frame per retrace in `[$A6E8]`.
   - **The wait:** the routine at `0x3353` **busy-waits until ≥ 3 frames have passed**, then drains the use queue and runs the event/gate step.
   - **Result:** the same "at least 3 frames per tick" as the Amiga, but against VGA refresh (70 Hz in 320×200 modes **[inferred]**), so ≤ 23.3 ticks per second and effectively constant on any machine fast enough.
-  - That it is called once per main-loop iteration is **[inferred]**.
+  - It is called once per main-loop iteration (load image `0xB6A`; image offsets are file offsets − `0x400`).
+  - Its interrupt cycles three states (PIT `$2FEE`, `$0AF0`, a retrace wait on `3DAh` bit 3) and counts once per cycle; its BIOS chain constant `$4284` implies 70.07 Hz, one count per VGA frame. On a real 8253 in mode 3 the cycle might take two frames (35 Hz, ≤ 11.7 ticks/s): not settled **[inferred]**.
+- **The walk step is the same in every version:** 0x20 per axis per tick (1/8 cell). SL DOS step routine at load image `0x6785` (file offsets − `0x200`), table DS:`$D85A` (8 × ±0x20, then the overloaded ±0x10 table); SW DOS at image `0x4BF6`, table DS:`$B9B0`. The walk tick turns 45° or steps, never both, as on the Amiga. So the DOS versions differ from the Amiga only in ticks per second.
+- **Measured in DOSBox 0.74-3** (the leader walking in the open; GOG's DOSBox setting `cycles=auto` means 3000 fixed cycles for these real-mode games):
+
+  | Game, DOS | Cycles | Ticks/s | Cells/s along an axis |
+  |---|---|---|---|
+  | Shadowlands, level 1 start | 1500 | 10.4 | 1.30 |
+  | Shadowlands | 3000 / auto | 19.7 | 2.47 |
+  | Shadowlands | 6000 | 40.9 | 5.1 |
+  | Shadoworlds, start corridor | 1500 | 11.3 (CPU-bound) | 1.41 |
+  | Shadoworlds | auto | 23.3 (the cap) | 2.92 |
+  | Shadoworlds | max | 23.7 | 2.97 |
+
+  Shadowlands DOS speed follows the CPU (DOSBox cycles) linearly: it has no rate of its own. Shadoworlds DOS is capped at 70 Hz / 3; at GOG's cycles the CPU-bound rate is about the cap, so busy scenes likely fall below it **[inferred]**.
 
 ## Light
 

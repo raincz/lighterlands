@@ -235,7 +235,7 @@ use ll_sim::light::Phase;
 use ll_sim::magic::{CastClick, CastTarget};
 use ll_sim::panel::{Button, Mode};
 use ll_sim::spawn::Spawnable;
-use ll_sim::{CELL, Game, TICK_HZ, World};
+use ll_sim::{CELL, Game, World};
 use menu::{Menu, MenuLayer, Outcome, Page};
 use player_panel::{Control, Panels, Seat};
 use settings::{Id, Scales, Settings};
@@ -1781,10 +1781,10 @@ impl App {
                 self.close_screen();
             }
         }
-        // the world runs at a fixed tick
+        // the world runs at a fixed tick: the game's retail rate times TICK RATE
         if !paused {
             self.acc += dt;
-            let step = 1.0 / TICK_HZ;
+            let step = 1.0 / self.tick_hz();
             while self.acc >= step {
                 self.world.step();
                 self.acc -= step;
@@ -1860,7 +1860,7 @@ impl App {
         self.cam.residual = self.settings.residual_light(self.world.data.game);
         self.cam.cut_from = cut_cell(&self.world);
         self.cam.tick_alpha = if self.settings.smooth_motion() {
-            (self.acc * TICK_HZ).clamp(0.0, 1.0)
+            (self.acc * self.tick_hz()).clamp(0.0, 1.0)
         } else {
             1.0
         };
@@ -2015,6 +2015,12 @@ impl App {
 
     /// Wizard mode (`--wizard`, or a wizard game loaded): the WIZARD panel, its tools and
     /// keys.
+    /// Ticks per second: the game's retail rate (the rules' `ticks_per_second`) times the
+    /// TICK RATE setting.
+    fn tick_hz(&self) -> f32 {
+        self.world.rules.rules().ticks_per_second * self.settings.tick_scale()
+    }
+
     fn wizard_mode(&self) -> bool {
         self.wizard
     }

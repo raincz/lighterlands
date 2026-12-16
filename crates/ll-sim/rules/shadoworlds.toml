@@ -9,6 +9,9 @@
 
 inherits = "shadowlands"
 game = "shadoworlds"
+# party.md "Timing in the DOS versions": >= 3 VGA frames per tick at 70 Hz, 23.3 ticks/s
+# (measured in DOSBox at GOG's settings); the Amiga caps at 16.7. The user's call, 2026-12-16.
+ticks_per_second = 23.333
 
 [party]
 # shadoworlds-mechanics.md "Death, game over, saving": the DNA POD's tick sets its frame to
