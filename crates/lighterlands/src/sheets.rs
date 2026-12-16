@@ -135,7 +135,7 @@ const C_TABS: (i32, i32) = (6, 79);
 const C_STORE_Y: i32 = 87;
 /// The storage rows shown.
 const C_ROWS: usize = 3;
-const C_SCROLL: (i32, i32) = (120, 86);
+const C_SCROLL: (i32, i32) = (119, 86);
 const C_SHIELD: (i32, i32) = (132, 25);
 const C_HAND: (i32, i32) = (155, 25);
 const C_FORCE: (i32, i32) = (180, 25);
@@ -627,15 +627,10 @@ impl Sheets {
             true => {
                 let rows = storage_rows(world, m, spells);
                 let n = rows.len().saturating_sub(C_ROWS);
-                let mut first = self.scrolled(m).min(n);
-                // a container hovered whose rows are all out of sight scrolls them in
-                if let Some(Target::Slot(s)) = hovered {
-                    let mine: Vec<usize> = (0..rows.len()).filter(|&r| rows[r].1 == s).collect();
-                    let seen = mine.iter().any(|&r| r >= first && r < first + C_ROWS);
-                    if let (Some(&r), false) = (mine.first(), seen) {
-                        first = r.min(n);
-                    }
-                }
+                // the rows stay where the player scrolled them: a container hovered lights
+                // its rows only where they are in sight (scrolling them in moved the rows
+                // under an item being carried to a box)
+                let first = self.scrolled(m).min(n);
                 self.set_scroll(m, first);
                 first
             }
@@ -1173,23 +1168,34 @@ impl Draw<'_> {
                 self.zones.push(((x, y, 16, 16), Target::Store(c, k)));
             }
         }
-        // the scrollbar: a track the rows' height, a thumb for the rows shown
+        // the scrollbar: an arrow at each end (a row up, a row down; dim where the rows
+        // end), between them a track with a thumb for the rows shown
         if rows.len() > C_ROWS {
             let (bx, by) = self.p(C_SCROLL);
-            let (bw, bh) = (self.k(4), self.k(C_PITCH.1 * C_ROWS as i32 - 1));
-            let rope = self.ink.rope;
-            self.outline(bx, by, bw, bh, rope);
+            let (bw, bh) = (self.k(5), self.k(C_PITCH.1 * C_ROWS as i32 - 1));
+            let ah = (bw + 1) / 2;
             let n = rows.len() as i32;
-            let th = (bh * C_ROWS as i32 / n).max(3);
-            let ty = (bh - th) * first as i32 / (n - C_ROWS as i32).max(1);
-            let label = self.ink.label;
-            self.c.fill(bx + 1, by + 1 + ty, bw - 2, th - 2, label);
-            // its upper half scrolls up a row, its lower half down
+            let last = (n - C_ROWS as i32).max(1);
+            let (rope, label) = (self.ink.rope, self.ink.label);
+            let up = if first > 0 { label } else { rope };
+            let down = if (first as i32) < last { label } else { rope };
+            for r in 0..ah {
+                let w = 2 * r + 1 + (1 - bw % 2);
+                let x = bx + (bw - w) / 2;
+                self.c.fill(x, by + r, w, 1, up);
+                self.c.fill(x, by + bh - 1 - r, w, 1, down);
+            }
+            let (ty0, th0) = (by + ah + 2, bh - 2 * (ah + 2));
+            self.outline(bx, ty0, bw, th0, rope);
+            let th = (th0 * C_ROWS as i32 / n).max(3);
+            let ty = (th0 - th) * first as i32 / last;
+            self.c.fill(bx + 1, ty0 + 1 + ty, bw - 2, th - 2, label);
+            // the arrows and the track's upper half scroll up a row, its lower half down
             let half = bh / 2;
             self.zones
-                .push(((bx - 1, by, bw + 2, half), Target::Scroll(-1)));
+                .push(((bx - 1, by - 1, bw + 2, half + 1), Target::Scroll(-1)));
             self.zones
-                .push(((bx - 1, by + half, bw + 2, bh - half), Target::Scroll(1)));
+                .push(((bx - 1, by + half, bw + 2, bh - half + 1), Target::Scroll(1)));
         }
     }
 
