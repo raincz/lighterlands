@@ -334,6 +334,10 @@ impl World {
         }
         let lead = self.leader;
         for m in 0..self.party.len() {
+            if dir.is_none() {
+                // the keys came up: a transport's hold ends (`Member::heading_hold`)
+                self.party[m].heading_hold = false;
+            }
             if m == lead {
                 if dir.is_some() || self.party[m].heading.is_some() {
                     self.order_heading(m, dir);

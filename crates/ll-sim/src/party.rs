@@ -126,6 +126,10 @@ pub struct Member {
     /// Its last step was refused (a wall, a solid, a creature or member in the way): it
     /// stands instead of walking on the spot (a held direction, a walk waiting).
     pub stalled: bool,
+    /// A transport (stairs, an exit, a pit, a teleporter) took it while it walked a held
+    /// direction: the held direction is ignored until it is released, so it stands where it
+    /// landed instead of walking on from there.
+    pub heading_hold: bool,
 }
 
 /// A fall in progress (movement.md, Landing).
@@ -246,6 +250,7 @@ impl Member {
             follow_walk: None,
             route: None,
             stalled: false,
+            heading_hold: false,
             face_leader: false,
         }
     }
@@ -401,6 +406,15 @@ impl World {
     /// Walk member `m` in direction `dir` (0 north, clockwise) until told otherwise; None
     /// stops it. Keyboard walking: it turns toward the direction first, as any walk does.
     pub fn order_heading(&mut self, m: usize, dir: Option<u8>) {
+        // after a transport the held keys must come up first (`Member::heading_hold`)
+        if let Some(mb) = self.party.get_mut(m)
+            && mb.heading_hold
+        {
+            if dir.is_none() {
+                mb.heading_hold = false;
+            }
+            return;
+        }
         if dir.is_some() {
             self.end_attack_for_walk(m);
         }
@@ -421,6 +435,7 @@ impl World {
         if let Some(mb) = self.party.get_mut(m) {
             mb.target = None;
             mb.heading = None;
+            mb.heading_hold = false;
             mb.order = None;
             mb.next = None;
         }
@@ -625,14 +640,33 @@ impl World {
             return;
         }
         let half = collision::half_extents(&mb.body);
-        let blocked = collision::step_check(
-            &mut self.level,
-            &self.party,
-            Mover::Member(m),
-            to,
-            (x, y),
-            half,
-        );
+        // a step longer than retail's (the wizard's speeds) goes in retail-sized parts, each
+        // tested, so it can't jump past a wall edge or a pit; one stopped after the first
+        // part ends where the last free one did (a transport still takes the member)
+        let parts = ((to.0 - x).abs().max((to.1 - y).abs()) + RETAIL_STEP - 1) / RETAIL_STEP;
+        let parts = parts.max(1);
+        let (mut at, mut blocked) = ((x, y), None);
+        for k in 1..=parts {
+            let p = (x + (to.0 - x) * k / parts, y + (to.1 - y) * k / parts);
+            blocked = collision::step_check(
+                &mut self.level,
+                &self.party,
+                Mover::Member(m),
+                p,
+                at,
+                half,
+            );
+            if blocked.is_some() {
+                break;
+            }
+            at = p;
+        }
+        let transport =
+            matches!(blocked, Some(Blocker::Object(i)) if self.level.objects[i].beh.transport);
+        if at != (x, y) && !transport {
+            blocked = None;
+        }
+        let to = at;
         match blocked {
             None => {
                 let mb = &mut self.party[m];
@@ -668,7 +702,6 @@ impl World {
                 // stairs and exits take the member at once (retail first plays the climb);
                 // a leader the party follows takes the followers along (D-C19)
                 self.party[m].target = None;
-                self.party[m].heading = None;
                 // only exits sound (`$10BC2`); stairs are silent
                 if let Some(snd) = self.level.objects[i].beh.sound {
                     self.member_sound(m, snd);
@@ -742,6 +775,9 @@ impl World {
         mb.body.y = (y & !(CELL - 1)) | sy;
         mb.level = level;
         mb.target = None;
+        // a held direction doesn't walk it on from where it lands: the keys must come up
+        // first (`Member::heading_hold`)
+        mb.heading_hold |= mb.heading.take().is_some();
         mb.attack = None;
         // whatever it was doing or about to do points at objects where it was: dropped
         // (retail clears the command queue at a level change, party.md, Level entry)

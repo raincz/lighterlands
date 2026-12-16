@@ -191,3 +191,61 @@ fn held_direction_walks_straight_at_any_step() {
         }
     }
 }
+
+/// A step longer than retail's goes in retail-sized parts, each tested: a wizard's long step
+/// can't jump over a wall edge into the rock beyond (its box at the end of the step clear of
+/// every edge, the old test passed it).
+#[test]
+fn long_step_does_not_jump_walls() {
+    let map = "
+        #####
+        #.#.#
+        #####";
+    for step in [0x40, 0x60, 0x80] {
+        let Some(mut w) = common::wizard_in(map, 3.25, 1.5) else {
+            return;
+        };
+        w.party[0].step = step;
+        w.party[0].body.facing = 6;
+        for _ in 0..4 {
+            w.order_heading(0, Some(6));
+            w.step();
+        }
+        let b = &w.party[0].body;
+        assert_eq!(b.x >> 8, 3, "step {step:#x}: still in its cell");
+    }
+}
+
+/// Stairs taken while a direction is held: the member stands where it landed until the keys
+/// come up (the client renews the held direction every frame); then they walk it again.
+#[test]
+fn held_direction_stops_at_the_landing() {
+    let Some(d) = data() else { return };
+    let mut w = World::new(d, 0);
+    let st = w.level.objects.iter().position(|o| o.id == 10029).unwrap();
+    let (sx, sy) = (w.level.objects[st].x, w.level.objects[st].y);
+    let (dl, _, _) = w.level.objects[st].destination().unwrap();
+    let (x, y) = w.free_spot_near(sx, sy + 2 * CELL).unwrap();
+    w.spawn_wizard(0, x, y);
+    w.party[0].body.facing = 0;
+    for _ in 0..100 {
+        w.order_heading(0, Some(0));
+        w.step();
+        if w.level.index != 0 {
+            break;
+        }
+    }
+    assert_eq!(w.level.index, dl);
+    let landed = (w.party[0].body.x, w.party[0].body.y);
+    for _ in 0..10 {
+        w.order_heading(0, Some(4));
+        w.step();
+    }
+    assert_eq!((w.party[0].body.x, w.party[0].body.y), landed, "held keys ignored");
+    w.order_heading(0, None);
+    for _ in 0..10 {
+        w.order_heading(0, Some(4));
+        w.step();
+    }
+    assert_ne!((w.party[0].body.x, w.party[0].body.y), landed, "walks after a release");
+}
