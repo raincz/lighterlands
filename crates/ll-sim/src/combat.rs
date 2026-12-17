@@ -130,19 +130,28 @@ impl World {
     /// Monster `i` loses `amount` hit points, down to 0 (party blows, missiles, area damage,
     /// the wizard's DAMAGE tool). At 0 it starts dying on its next AI tick (`$154B4`). Whether
     /// this hit brought its HP to 0; false for anything already at 0, without hit points or
-    /// no longer here.
+    /// no longer here. Not dealt by a party member (`damage_monster_by`).
     pub fn damage_monster(&mut self, i: usize, amount: u32) -> bool {
+        self.damage_monster_by(i, amount, None)
+    }
+
+    /// `damage_monster`, dealt by party member `by`; a hit that lands is marked
+    /// (`crate::damage`).
+    pub fn damage_monster_by(&mut self, i: usize, amount: u32, by: Option<usize>) -> bool {
         let Some(o) = self.level.objects.get_mut(i) else {
             return false;
         };
         if o.gone {
             return false;
         }
+        let id = o.id;
         let Some(a) = o.monster.as_mut().filter(|a| a.hp != 0) else {
             return false;
         };
         a.hp = (a.hp as u32).saturating_sub(amount) as u16;
-        a.hp == 0
+        let dead = a.hp == 0;
+        self.mark(crate::damage::Struck::Object { index: i, id }, amount, by);
+        dead
     }
 
     /// A melee blow by monster `i` lands on member `m`, in reach (`monster_melee_blow`
@@ -338,21 +347,23 @@ impl World {
             _ => Sound::FireballImpact,
         };
         self.sound(snd, at);
-        self.area_effect(cell, f.power, kind);
+        let by = self.level.objects[i].by;
+        self.area_effect(cell, f.power, kind, by);
     }
 
     /// `area_effect` `$143C2` with the fireball's callback `$14440` (`area_effect` with
     /// `Area::Fire`).
     pub fn area_damage(&mut self, centre: (i32, i32), d: i32) {
-        self.area_effect(centre, d, Area::Fire);
+        self.area_effect(centre, d, Area::Fire, None);
     }
 
     /// `area_effect` `$143C2`: every member and creature (`sentient`, HP ≠ 0) on this level
     /// whose cell is in the occluded diamond around `centre` gets the callback `kind` with
     /// `e = d − (d/4)·f`: members take it into pending damage, creatures off their HP (fire
     /// and water through their ward); freeze raises a creature's AI countdown by d instead.
-    /// No roll, no armour, no alert. Only this level (D-S1).
-    pub fn area_effect(&mut self, centre: (i32, i32), d: i32, kind: Area) {
+    /// No roll, no armour, no alert. Only this level (D-S1). `by`: the party member whose
+    /// missile, spell or shot it is (`crate::damage`).
+    pub fn area_effect(&mut self, centre: (i32, i32), d: i32, kind: Area, by: Option<usize>) {
         let cells = area_cells(&self.level, centre);
         let keep = self.rules.rules().magic.area_falloff_quarters.clone();
         let at = |p: (i32, i32)| {
@@ -371,7 +382,7 @@ impl World {
                 .filter_map(|m| at(self.party[m].body.cell()).map(|e| (m, e)))
                 .collect();
             for (m, e) in hits {
-                self.damage_member(m, e.max(0) as u32);
+                self.damage_member_by(m, e.max(0) as u32, by);
             }
         }
         let hits: Vec<(usize, i32)> = (0..self.level.objects.len())
@@ -404,7 +415,7 @@ impl World {
                 (Area::Water, Some(Ward::Full)) => 2 * e,
                 _ => e,
             };
-            self.damage_monster(j, e.max(0) as u32);
+            self.damage_monster_by(j, e.max(0) as u32, by);
         }
     }
 

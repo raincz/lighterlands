@@ -16,7 +16,9 @@
 //!   pointer is, else the one on the cursor, else the hand's: name, numbers, weight), the
 //!   total weight and its limit, the stats strip (combat and magic level and XP, strength,
 //!   health, armour; food, water and FORCE as bars with their numbers) and the member's name
-//!   and state.
+//!   and state;
+//! - the damage numbers (`crate::damage`, D-V21): the damage the member dealt over its hand
+//!   box, the damage it took right before its HEALTH bar.
 //!
 //! The look: retail's inventory art from the bake (`ui/inventory.json`, `ui/inventory/*.png`:
 //! the rope frames cut from its background, the slot frames, arrows, scales, eye and mouth),
@@ -34,6 +36,7 @@
 //! reach of the member whose item is on the cursor (with none, of the leader) is dimmed,
 //! live, and refuses drops.
 
+use crate::damage::{self, Badges};
 use crate::player_panel::{self, MARGIN, OUTER_ALPHA, Rect4};
 use ll_render::Gpu;
 use ll_render::assets::{Image, load_png};
@@ -150,6 +153,9 @@ const C_STATS: (i32, i32) = (130, 69);
 /// colour.
 const LINK: [u8; 3] = [64, 208, 224];
 const ROW: i32 = 6;
+/// The damage-dealt badge stands this far above the hand's box: the player panel's badge
+/// (0, 19) over its hand icon (0, 21) (ui.md, Overlays).
+const DEALT_ABOVE: i32 = 2;
 
 /// A sheet's zones: rects in sheet pixels and what each is.
 type Zones = Vec<(Rect4, Target)>;
@@ -359,6 +365,9 @@ pub struct Input {
     /// Each member's leader ground, 0–1 (`player_panel::ground`, `Control::glow`): its
     /// sheet's ground and backdrop, as its panel's (D-V18).
     pub glow: Vec<f32>,
+    /// Each member's damage numbers (`crate::damage`): the damage it dealt over its hand,
+    /// the damage it took by its health bar.
+    pub damage: Vec<Badges>,
 }
 
 /// One open (or closing) sheet.
@@ -375,6 +384,8 @@ struct Open {
 
 pub struct Sheets {
     art: Option<Art>,
+    /// The damage badges' art (the player panel's, `crate::damage`).
+    badges: Option<damage::Art>,
     font: Option<Font>,
     sprites: Sprites,
     open: Vec<Open>,
@@ -399,6 +410,7 @@ impl Sheets {
     pub fn new(dir: &Path, format: ll_render::wgpu::TextureFormat) -> Sheets {
         Sheets {
             art: Art::load(dir),
+            badges: damage::Art::load(dir),
             font: Font::load(dir),
             sprites: Sprites::new(dir),
             open: Vec::new(),
@@ -663,11 +675,33 @@ impl Sheets {
             show_xp: self.show_xp,
             scroll: first,
             blink: self.clock >= BLINK,
+            hand: (0, 0),
+            health: None,
         };
         if self.compact {
             d.sheet_compact(world, m, input, hovered, dimmed, spells);
         } else {
             d.sheet(world, m, input, hovered, dimmed);
+        }
+        // the damage numbers: dealt over the hand (where the player panel puts its badge
+        // by its hand icon), taken just before the health bar (its picture's right edge
+        // at the bar's start), over the label, so the HP figure on the bar stays readable
+        let pal = world.data.levels[world.level.index].palette;
+        let shown = input.damage.get(m).copied().unwrap_or_default();
+        if let Some(art) = self.badges.as_mut() {
+            if let Some(b) = shown.dealt
+                && let Some(c) = art.badge(false, b.amount, pal)
+            {
+                let (x, y) = d.hand;
+                damage::blend(&mut d.c, &c, x, y - DEALT_ABOVE, b.opacity());
+            }
+            if let Some(b) = shown.taken
+                && let Some((x, y, _, h)) = d.health
+                && let Some(c) = art.badge(true, b.amount, pal)
+            {
+                let right = damage::opaque_columns(&c).map_or(c.w, |(_, r)| r + 1);
+                damage::blend(&mut d.c, &c, x - right, y + (h - c.h) / 2, b.opacity());
+            }
         }
         let Draw { c, zones, .. } = d;
         self.art = art;
@@ -722,6 +756,10 @@ struct Draw<'a> {
     scroll: usize,
     /// The blinking's off phase.
     blink: bool,
+    /// Where the hand's box and the health bar were drawn (canvas pixels: the box's
+    /// top-left; the bar's x, y, w, h), for the damage numbers.
+    hand: (i32, i32),
+    health: Option<Rect4>,
 }
 
 impl Draw<'_> {
@@ -786,6 +824,7 @@ impl Draw<'_> {
             );
         }
         let hand = self.p(HAND_AT);
+        self.hand = hand;
         self.slot(
             world,
             m,
@@ -1072,6 +1111,7 @@ impl Draw<'_> {
             here,
         );
         let hand = self.p(C_HAND);
+        self.hand = hand;
         let (on, link) = (lit(Target::Slot(HAND)), linked_slot == Some(HAND));
         self.slot_linked(world, m, HAND, hand, "slot_frame", held, on, link, here);
         let force = match input.force {
@@ -1598,6 +1638,9 @@ impl Draw<'_> {
             let len = (bw * v.clamp(0, max) / max.max(1)).max(i32::from(v > 0));
             // a full row high: the glyphs' 5 rows plus the gap, so the bars touch
             self.c.fill(bx, yy - 1, len, row, ink);
+            if l == "HEALTH" {
+                self.health = Some((bx, yy - 1, bw, row));
+            }
             // the number centred on the bar, with a dark drop shadow so it reads on any bar
             // colour and on the empty part
             let w = self.font.map_or(0, |f| f.width(&n));

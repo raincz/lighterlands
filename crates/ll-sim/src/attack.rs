@@ -562,7 +562,7 @@ impl World {
             Sound::MeleeHitBare
         };
         self.sound(hit, at);
-        self.damage_monster(i, d as u32);
+        self.damage_monster_by(i, d as u32, Some(m));
     }
 
     // ------------------------------------------------------------------------------------
@@ -706,6 +706,7 @@ impl World {
                 wait: 0,
                 ..Flight::default()
             }),
+            by: Some(m),
             ..Object::blank()
         };
         if let Some(Some(st)) = self.data.sprites.get(&fires)
@@ -725,6 +726,7 @@ impl World {
             return;
         };
         let (from, to) = ((o.x, o.y), (o.x + f.vx, o.y + f.vy));
+        let by = o.by;
         let half = collision::half_extents(o);
         let mover = collision::Mover::Other {
             me: Some(i),
@@ -747,7 +749,7 @@ impl World {
                 if let Some(def) = defence {
                     let d = self.rules.arrow_cut(f.power, def);
                     if d > 0 {
-                        self.damage_monster(j, d as u32);
+                        self.damage_monster_by(j, d as u32, by);
                     }
                 }
             }
@@ -755,7 +757,7 @@ impl World {
                 if self.party[k].alive() {
                     let d = self.rules.arrow_cut(f.power, self.armour(k));
                     if d > 0 {
-                        self.damage_member(k, d as u32);
+                        self.damage_member_by(k, d as u32, by);
                     }
                 }
             }

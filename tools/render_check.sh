@@ -82,6 +82,17 @@ game game-cast-fireball --game sl --wizard --level 3 --at 22.5,49.5 --cast FIREB
 game game-cast-book --game sl --wizard --level 3 --at 22.5,49.5 --cast FIREBALL:22.5,54.5 --inventory --ticks 30
 game game-cast-burst --game sl --wizard --level 3 --at 22.5,49.5 --cast FIREBALL:22.5,54.5 --ticks 40
 game game-shoot --game sl --wizard --level 3 --at 22.5,49.5 --shoot 19.5,49.5 --ticks 8
+# damage shown where it happens (design.md; D-V21): an arrow hits a spawned crow (green over
+# it, on the wizard's panel by the hand), member 1 hurt (red over it, on its panel); the same
+# on the compact and the retail sheets (dealt over the hand box, taken by the HEALTH bar); in
+# Shadoworlds a pistol shot over the view and the strip, and on the inventory screen
+dmg="--wizard --level 1 --at 12.5,17.5 --companions --spawn monster5:15.5,17.5 --shoot 15.5,17.5 --size 1280x720 --ticks 17"
+game game-damage --game sl $dmg --hurt 1:7
+game game-damage-sheets --game sl $dmg --hurt 0:7 --hurt 1:12 --open 0 --open 1
+game game-damage-sheets-retail --game sl $dmg --hurt 0:7 --hurt 1:12 --open 0 --open 1 --set chest_storage=off
+swdmg="--wizard --level 1 --at 31.5,31.5 --companions --spawn monster6:31.5,34.5 --shoot 31.5,34.5 --hurt 1:7 --size 1280x720 --ticks 16"
+game game-sw-damage --game sw $swdmg
+game game-sw-damage-inventory --game sw $swdmg --inventory
 # the main menu over the title picture (both games), and the saves' pages over fixed saves:
 # only a save's first line is read for a list, so the fixtures are first lines alone (names,
 # levels, dates, shown in UTC in a shot; one of another save format, greyed; one file that

@@ -607,6 +607,7 @@ impl World {
                     missile_facing(vx, vy),
                     None,
                     Some(flight),
+                    m,
                 ) else {
                     return false;
                 };
@@ -629,12 +630,13 @@ impl World {
                     missile_facing(vx, vy),
                     Some(obj(power, RATE_FREEZE)),
                     None,
+                    m,
                 )
                 .is_some()
             }
             Effect::Mine => {
                 let at = (snap(c.order.point.0), snap(c.order.point.1));
-                self.spawn_effect(sp.effect, at, 0, Some(obj(damage, RATE_MINE)), None)
+                self.spawn_effect(sp.effect, at, 0, Some(obj(damage, RATE_MINE)), None, m)
                     .is_some()
             }
             Effect::Lightning => {
@@ -644,6 +646,7 @@ impl World {
                     0,
                     Some(obj(damage, RATE_LIGHTNING)),
                     None,
+                    m,
                 ) else {
                     return false;
                 };
@@ -660,7 +663,7 @@ impl World {
                 let mut s = obj(p * r.magic.poison_life_mul, RATE_CLOUD);
                 s.decay = decay;
                 s.fly = octlen(x - c.order.point.0, y - c.order.point.1) >> 6;
-                self.spawn_effect(sp.effect, (x, y), 0, Some(s), None)
+                self.spawn_effect(sp.effect, (x, y), 0, Some(s), None, m)
                     .is_some()
             }
             Effect::Unlock => self
@@ -670,6 +673,7 @@ impl World {
                     missile_facing(vx, vy),
                     Some(obj(0, RATE_EVERY_TICK)),
                     None,
+                    m,
                 )
                 .is_some(),
             Effect::UndeadBolt => {
@@ -679,6 +683,7 @@ impl World {
                     missile_facing(vx, vy),
                     Some(obj(damage, RATE_EVERY_TICK)),
                     None,
+                    m,
                 ) else {
                     return false;
                 };
@@ -697,8 +702,8 @@ impl World {
         }
     }
 
-    /// A new effect object of the type whose `spell_effect` is `effect`, at `at`; its index.
-    /// None if the game has no such type.
+    /// A new effect object of the type whose `spell_effect` is `effect`, at `at`, cast by
+    /// member `by`; its index. None if the game has no such type.
     fn spawn_effect(
         &mut self,
         effect: Effect,
@@ -706,6 +711,7 @@ impl World {
         facing: u8,
         spell: Option<SpellObj>,
         flight: Option<Flight>,
+        by: usize,
     ) -> Option<usize> {
         let mut names: Vec<&String> = self
             .data
@@ -727,6 +733,7 @@ impl World {
             facing,
             spell,
             flight,
+            by: Some(by),
             ..Object::blank()
         };
         if effect == Effect::Fireball {
@@ -913,7 +920,8 @@ impl World {
         o.frame = FREEZE_BURST;
         let cell = o.cell();
         self.set_rate(i, RATE_FREEZE);
-        self.area_effect(cell, s.power, Area::Freeze);
+        let by = self.level.objects[i].by;
+        self.area_effect(cell, s.power, Area::Freeze, by);
     }
 
     /// `mine+$BC`: arming frames 0→3 (one per 5 game ticks), then every tick a look for a
@@ -950,7 +958,8 @@ impl World {
         if member || creature {
             self.set_rate(i, (2, 0));
             self.level.objects[i].frame = MINE_BURST;
-            self.area_effect(cell, power, Area::Mine);
+            let by = self.level.objects[i].by;
+            self.area_effect(cell, power, Area::Mine, by);
         }
     }
 
@@ -983,9 +992,9 @@ impl World {
         let (frame, cell, power) = (o.frame, o.cell(), o.spell.map_or(0, |s| s.power));
         if frame == LIGHTNING_STRIKE {
             let o = &self.level.objects[i];
-            let at = (o.x, o.y);
+            let (at, by) = ((o.x, o.y), o.by);
             self.sound(Sound::LightningStrike, at); // `tlightin+$DA`
-            self.area_effect(cell, power, Area::Fire);
+            self.area_effect(cell, power, Area::Fire, by);
         }
         if frame >= LIGHTNING_END {
             self.remove(i);
@@ -1044,8 +1053,9 @@ impl World {
                 mb.level == here && !mb.body.hidden && near(mb.body.x, mb.body.y)
             })
             .collect();
+        let by = self.level.objects[i].by;
         for m in members {
-            self.damage_member(m, d as u32);
+            self.damage_member_by(m, d as u32, by);
         }
         let creatures: Vec<usize> = (0..self.level.objects.len())
             .filter(|&j| {
@@ -1054,7 +1064,7 @@ impl World {
             })
             .collect();
         for j in creatures {
-            self.damage_monster(j, d as u32);
+            self.damage_monster_by(j, d as u32, by);
         }
     }
 
@@ -1184,7 +1194,8 @@ impl World {
                 let c = &self.level.objects[j];
                 if c.beh.sentient && c.monster.is_some() {
                     if c.beh.undead {
-                        self.damage_monster(j, d.max(0) as u32);
+                        let by = self.level.objects[i].by;
+                        self.damage_monster_by(j, d.max(0) as u32, by);
                     } else if let Some(a) = self.level.objects[j].monster.as_mut() {
                         let cap = a.max_hp.max(a.hp) as i32;
                         a.hp = (a.hp as i32 + d.max(0)).min(cap) as u16;

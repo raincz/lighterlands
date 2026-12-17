@@ -24,6 +24,7 @@
 //! Not drawn: the head lamp's lens and lit face (the sim has no head lamp yet).
 
 use crate::cursor::Held;
+use crate::damage::{self, Badge, Badges};
 use crate::player_panel::{MARGIN, PULSE_LOW, PULSE_STEPS, Rect4, backdrop};
 use crate::sw_art::{Pt, Sheet, Zone, in_zone, silhouette};
 use anyhow::Result;
@@ -122,8 +123,9 @@ struct RingSpec {
     action: String,
 }
 
+/// A damage display: its mask (in its colours), where it goes, its number (`damage_badge`).
 #[derive(Deserialize)]
-struct DamageSpec {
+pub(crate) struct DamageSpec {
     mask: String,
     at: Pt,
     text: Pt,
@@ -220,12 +222,14 @@ pub enum Pointer {
 }
 
 /// What the strip shows besides the world: the leader's cursor mode and held ring arrow, the
-/// implied part's pulse (`Control::implied`), the item on the cursor.
+/// implied part's pulse (`Control::implied`), the item on the cursor, each member's damage
+/// numbers (`crate::damage`).
 pub struct Input {
     pub mode: Option<Mode>,
     pub ring: Option<Button>,
     pub implied: Option<(Mode, u8)>,
     pub held: Held,
+    pub damage: Vec<Badges>,
 }
 
 /// The strip on the window.
@@ -509,7 +513,7 @@ impl Strip {
         if dead {
             return;
         }
-        let (taken, dealt) = mb.damage_shown();
+        let Badges { taken, dealt } = input.damage.get(m).copied().unwrap_or_default();
         if !away {
             // the box frames: for the leader and the members in its sight
             let framed = m == world.leader || picture != Portrait::Face;
@@ -563,22 +567,19 @@ impl Strip {
         }
     }
 
-    /// A damage display: its mask, then up to three digits, each leading zero dropped and
-    /// the text moved right by `zero_skip` (`$147B2`, `$1472E`).
-    fn damage(&mut self, c: &mut Canvas, taken: bool, v: u32, o: (i32, i32)) {
+    /// A damage display (`damage_badge`) at its place on the face panel at `o`, at its
+    /// fade.
+    fn damage(&mut self, c: &mut Canvas, taken: bool, b: Badge, o: (i32, i32)) {
         let p = &self.spec.panel;
         let d = if taken {
             &p.damage_taken
         } else {
             &p.damage_dealt
         };
-        let (mask, at, text, colour) = (d.mask.clone(), d.at, d.text, d.colour.clone());
-        let digits = format!("{:03}", v.min(d.max));
-        let s = digits.trim_start_matches('0').to_string();
-        let x = text[0] + d.zero_skip * (digits.len() - s.len()) as i32;
-        self.put(c, &mask, 0, o, at);
-        let ink = self.sheet.colour(&colour, 0);
-        self.sheet.text(c, &s, o.0 + x, o.1 + text[1], ink);
+        let at = d.at;
+        if let Some(badge) = damage_badge(&mut self.sheet, d, b.amount) {
+            damage::blend(c, &badge, o.0 + at[0], o.1 + at[1], b.opacity());
+        }
     }
 
     /// The shared figure at `o` (`panel_figure_draw` `$13FD2`): in the leader's colours,
@@ -622,6 +623,23 @@ impl Strip {
         let part = f.parts.iter().find(|p| p.name == button.part)?;
         Some((part.image.clone(), part.at))
     }
+}
+
+/// A damage display as a canvas the mask's size: the mask, then up to three digits, each
+/// leading zero dropped and the text moved right by `zero_skip` (`$147B2`, `$1472E`), where
+/// the face panel puts them relative to the mask. The strip, the inventory screen and the
+/// view draw the same (`crate::damage`).
+pub(crate) fn damage_badge(sheet: &mut Sheet, d: &DamageSpec, v: u32) -> Option<Canvas> {
+    let digits = format!("{:03}", v.min(d.max));
+    let s = digits.trim_start_matches('0').to_string();
+    let x = d.text[0] - d.at[0] + d.zero_skip * (digits.len() - s.len()) as i32;
+    let y = d.text[1] - d.at[1];
+    let img = sheet.image(&d.mask, 0)?;
+    let mut c = Canvas::new(img.w, img.h);
+    c.image(img, 0, 0);
+    let ink = sheet.colour(&d.colour, 0);
+    sheet.text(&mut c, &s, x, y, ink);
+    Some(c)
 }
 
 /// What the figure's part for button `b` does, for its hover hint (the head's examine; its

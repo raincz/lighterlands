@@ -27,6 +27,7 @@
 //! corner formation (D-C19, D-W13).
 
 use crate::cursor::Held;
+use crate::damage::{self, Badges};
 use crate::sw_art::{Pt, Sheet, Zone, in_zone};
 use anyhow::Result;
 use ll_render::Gpu;
@@ -39,6 +40,10 @@ use std::path::Path;
 
 /// The view around the screen is dimmed to this alpha of black.
 pub const DIM: f32 = 0.6;
+
+/// The damage-dealt block stands this far below the hand box's top: the strip's block
+/// (0, 39) by its hand box (0, 38).
+const DEALT_BELOW: i32 = 1;
 
 /// How long a member's injector shows its second frame after a use: retail's 10 passes of
 /// the screen's loop, each 3 vblanks (`$105D8`), at 50 Hz.
@@ -277,6 +282,8 @@ pub struct Screen {
     spec: Spec,
     overlay: Overlay,
     sprites: Sprites,
+    /// The damage displays' art (the strip's, `crate::damage`).
+    badges: Option<damage::Art>,
 }
 
 impl Screen {
@@ -296,17 +303,20 @@ impl Screen {
             spec,
             overlay,
             sprites: Sprites::new(dir),
+            badges: damage::Art::load(dir),
         }))
     }
 
     /// Compose the screen for `open` at `scale` (shrunk to fit the window), the view around
-    /// it dimmed; None hides it.
+    /// it dimmed, each member's damage numbers `damage[m]` (`crate::damage`); None hides it.
+    #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
         gpu: &Gpu,
         world: &World,
         open: Option<&Open>,
         held: Held,
+        damage: &[Badges],
         size: (u32, u32),
         scale: u32,
     ) {
@@ -315,7 +325,7 @@ impl Screen {
             return;
         };
         self.overlay.scale = Some(scale as f32);
-        let c = self.compose(world, open, held);
+        let c = self.compose(world, open, held, damage);
         self.overlay.set_canvas(gpu, Some(&c));
         let (w, h) = (size.0 as f32, size.1 as f32);
         self.overlay.backdrop = Some(Backdrop {
@@ -394,7 +404,7 @@ impl Screen {
     }
 
     /// The screen in retail pixels, in retail's drawing order (`inv_draw_all` `$10F7E`).
-    fn compose(&mut self, world: &World, open: &Open, held: Held) -> Canvas {
+    fn compose(&mut self, world: &World, open: &Open, held: Held, damage: &[Badges]) -> Canvas {
         let [w, h] = self.spec.screen;
         let mut c = Canvas::new(w as u32, h as u32);
         self.put(&mut c, "background", 0, (0, 0), [0, 0]);
@@ -408,6 +418,8 @@ impl Screen {
         }
         for m in 0..world.party.len().min(4) {
             self.member(&mut c, world, open, held, m);
+            let d = damage.get(m).copied().unwrap_or_default();
+            self.damage(&mut c, world, m, d);
         }
         let (img, at) = (self.spec.disk.image.clone(), self.spec.disk.at);
         self.put(&mut c, &img, 0, (0, 0), at);
@@ -502,6 +514,42 @@ impl Screen {
                     self.icon(c, world, i, o.0 + q[0], o.1 + q[1]);
                 }
             }
+        }
+    }
+
+    /// Member `m`'s damage numbers (ours: retail shows them on the face, `$147B2`): the
+    /// damage it dealt on the strip's block over its hand and slot-1 boxes, where the strip
+    /// puts it by them; the damage it took in the strip's reticle, the ring just left of the
+    /// HP bar (over the face's edge: the red number reads there, not on the bars), centred
+    /// on the bar's height. Not for a dead member, as on the strip.
+    fn damage(&mut self, c: &mut Canvas, world: &World, m: usize, d: Badges) {
+        if world.party[m].life == ll_sim::sheet::Life::Dead {
+            return;
+        }
+        let [sx, sy] = self.spec.member_panel.step;
+        let o = (sx * m as i32, sy * m as i32);
+        let s = &self.spec.member;
+        let hand = s.slots.first().copied().unwrap_or([0, 0]);
+        let hp = s.bars.iter().find(|b| b.name == "hp");
+        let hp_x = hp.map_or(0, |b| b.x);
+        let (top, rows) = (s.bar_top, s.bar_rows);
+        let pal = world.data.levels[world.level.index].palette;
+        let Some(art) = self.badges.as_mut() else {
+            return;
+        };
+        if let Some(b) = d.dealt
+            && let Some(img) = art.badge(false, b.amount, pal)
+        {
+            let (x, y) = (o.0 + hand[0], o.1 + hand[1] + DEALT_BELOW);
+            damage::blend(c, &img, x, y, b.opacity());
+        }
+        if let Some(b) = d.taken
+            && let Some(img) = art.badge(true, b.amount, pal)
+        {
+            let right = damage::opaque_columns(&img).map_or(img.w, |(_, r)| r + 1);
+            let x = o.0 + hp_x - right;
+            let y = o.1 + top + (rows - img.h) / 2;
+            damage::blend(c, &img, x, y, b.opacity());
         }
     }
 

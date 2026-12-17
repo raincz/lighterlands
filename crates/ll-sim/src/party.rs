@@ -300,6 +300,8 @@ impl Member {
     /// The damage numbers its panel shows: taken and dealt (`portrait_dmg_display` `$12274`,
     /// `$121D8`; ui.md, Overlays). Each is this tick's if any, else the last tick's, so a
     /// hit shows for two ticks (retail: two redraws, one per main-loop pass), then goes.
+    /// Retail's rule; the game shows the hits longer and in more places, from the damage
+    /// marks (`crate::damage`, D-V21).
     pub fn damage_shown(&self) -> (Option<u32>, Option<u32>) {
         let shown = |r: [u32; 2]| Some(if r[0] != 0 { r[0] } else { r[1] }).filter(|&v| v != 0);
         (shown(self.recent_taken), shown(self.recent_dealt))

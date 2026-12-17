@@ -345,6 +345,7 @@ impl World {
                 late,
                 struck: None,
             }),
+            by: Some(m),
             ..Object::blank()
         };
         p.prev = (p.x, p.y);
@@ -480,7 +481,8 @@ impl World {
             o.frame = s.hit - 1;
             let (at, cell) = ((o.x, o.y), o.cell());
             self.sound(Sound::ShotBurst, at);
-            self.area_effect(cell, f.power, Area::Mine);
+            let by = self.level.objects[i].by;
+            self.area_effect(cell, f.power, Area::Mine, by);
             let o = &mut self.level.objects[i];
             Self::shot_light(o, &s);
             o.frame = s.hit;
@@ -493,7 +495,8 @@ impl World {
         };
         // D-W6: a stream that hits again never hurts the same blocker twice
         if struck.is_none() || struck != f.struck {
-            self.shot_hit(b, f.power, s.min_one);
+            let by = self.level.objects[i].by;
+            self.shot_hit(b, f.power, s.min_one, by);
         }
         let o = &mut self.level.objects[i];
         if s.stream {
@@ -524,8 +527,8 @@ impl World {
 
     /// A direct hit on what blocked the projectile: a creature (`sentient`) or member with HP
     /// loses `power − T[defence / 10]` (T the arrow table; at least 1 with `min_one`, else
-    /// nothing when ≤ 0). No roll, XP or alert.
-    fn shot_hit(&mut self, b: Blocker, power: i32, min_one: bool) {
+    /// nothing when ≤ 0). No roll, XP or alert. `by`: who fired it (`crate::damage`).
+    fn shot_hit(&mut self, b: Blocker, power: i32, min_one: bool, by: Option<usize>) {
         let cut = |w: &World, def: i32| {
             let d = power - w.rules.rules().bow.armour.at(def / 10);
             if min_one { d.max(1) } else { d }
@@ -543,14 +546,14 @@ impl World {
                 };
                 let d = cut(self, def);
                 if d > 0 {
-                    self.damage_monster(j, d as u32);
+                    self.damage_monster_by(j, d as u32, by);
                 }
             }
             Blocker::Member(k) => {
                 if self.party[k].alive() {
                     let d = cut(self, self.armour(k));
                     if d > 0 {
-                        self.damage_member(k, d as u32);
+                        self.damage_member_by(k, d as u32, by);
                     }
                 }
             }

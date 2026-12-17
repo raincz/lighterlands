@@ -164,6 +164,11 @@ pub struct Object {
     /// A spell's effect object (freeze ball, mine, lightning, poison cloud, UNLOCK and
     /// UNDEAD bolts): its rate, power and flight (`crate::magic`).
     pub spell: Option<crate::magic::SpellObj>,
+    /// The party member it acts for: who shot the arrow or the gun's projectile, or cast
+    /// the spell that made it. Display only: the damage it deals is shown as that member's
+    /// (`crate::damage`).
+    #[serde(default)]
+    pub by: Option<usize>,
 }
 
 impl Object {
@@ -286,6 +291,7 @@ impl Object {
             request: None,
             page: 0,
             spell: None,
+            by: None,
         }
     }
 
@@ -455,6 +461,8 @@ pub struct World {
     pub day: crate::light::DayClock,
     /// Effects requested since the front end last took them (`crate::sound`).
     pub(crate) sounds: Vec<crate::sound::Cue>,
+    /// Hits since the front end last took them (`crate::damage`; not saved).
+    pub(crate) marks: Vec<crate::damage::Mark>,
     /// Ticks left of the settling mute after a level entry (`crate::sound`).
     pub(crate) sound_mute: u8,
     /// A gun shot's sound waiting to play (`crate::guns`; not saved: at most 4 ticks).
@@ -501,6 +509,7 @@ impl World {
             follow: false,
             day,
             sounds: Vec::new(),
+            marks: Vec::new(),
             sound_mute: SETTLE_MUTE,
             gun_sound: None,
             footsteps: true,

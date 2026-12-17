@@ -27,6 +27,7 @@
 //! through a little, and a soft backdrop of the same black fades out from the panel's sides
 //! that face the view (`backdrop`). The composed colours stay retail's.
 
+use crate::damage::{self, Badge, Badges};
 use anyhow::Result;
 use ll_render::Gpu;
 use ll_render::assets::{Image, load_png};
@@ -452,9 +453,10 @@ pub struct Shown {
     /// The hand item: the object (of the current level), and what its look depends on
     /// (its icon by the bake's rule, its frame), so a torch lit in the hand redraws.
     pub hand: Option<(usize, Option<usize>, u16)>,
-    /// The damage numbers: taken, dealt.
-    pub taken: Option<u32>,
-    pub dealt: Option<u32>,
+    /// The damage numbers, taken and dealt, at their fade: the front end's flashes
+    /// (`crate::damage`; `Panels::update` sets them, `of` leaves them out).
+    pub taken: Option<Badge>,
+    pub dealt: Option<Badge>,
     /// HP and max; the bar shows above 0.
     pub hp: (i32, i32),
     /// Out of the leader's sight or away: only the damage taken and the HP bar overlay.
@@ -472,7 +474,6 @@ impl Shown {
         let away = mb.level != world.level.index;
         let leader = picture == Portrait::Leader;
         let unavailable = away || matches!(picture, Portrait::Away | Portrait::Face);
-        let (taken, dealt) = mb.damage_shown();
         let name: String = mb.sheet.name.to_uppercase().chars().take(8).collect();
         Shown {
             art,
@@ -490,8 +491,8 @@ impl Shown {
                 .then(|| world.slot(m, HAND))
                 .flatten()
                 .map(|i| (i, world.item_icon(i, None), world.level.objects[i].frame)),
-            taken,
-            dealt,
+            taken: None,
+            dealt: None,
             hp: (mb.sheet.hp, mb.sheet.max_hp),
             unavailable,
         }
@@ -671,11 +672,11 @@ fn compose(art: &mut Art, sprites: &mut Sprites, world: &World, s: &Shown, p: u1
             hand_icon(&mut c, sprites, world, i, r);
         }
     }
-    if let Some(v) = s.taken {
-        number(art, &mut c, "badge_taken", true, v, m, p);
+    if let Some(b) = s.taken {
+        number(art, &mut c, true, b, p);
     }
-    if let Some(v) = s.dealt.filter(|_| !s.unavailable) {
-        number(art, &mut c, "badge_dealt", false, v, m, p);
+    if let Some(b) = s.dealt.filter(|_| !s.unavailable) {
+        number(art, &mut c, false, b, p);
     }
     let (hp, max) = s.hp;
     if hp > 0 {
@@ -843,25 +844,50 @@ fn text(art: &mut Art, c: &mut Canvas, s: &str, x: i32, y: i32, ink: [u8; 3]) {
     }
 }
 
-/// A damage number on its badge: capped, three digits, each leading zero dropped and the
-/// text moved right by `zero_skip` (`$F98A`).
-fn number(art: &mut Art, c: &mut Canvas, badge: &str, taken: bool, v: u32, m: usize, p: u16) {
-    let spec = if taken {
-        &art.spec.damage_taken
-    } else {
-        &art.spec.damage_dealt
-    };
-    let (bx, by) = (spec.badge.x, spec.badge.y);
-    let (mut x, y, skip) = (spec.text.x, spec.text.y, spec.zero_skip);
-    let digits = format!("{:03}", v.min(spec.max));
-    let colour = spec.text.colour.clone();
-    if let Some(img) = art.named(badge, m, p) {
-        c.image(img, bx, by);
+impl Art {
+    /// A damage number on its badge, as a canvas the badge's size: the badge (`taken`: the
+    /// damage-taken one, else the damage-dealt one) in level palette `level_palette`'s
+    /// colours, the number capped, three digits, each leading zero dropped and the text
+    /// moved right by `zero_skip` (`$F98A`), where the panel puts it relative to the badge.
+    /// The player panel, the sheets and the view draw the same (`crate::damage`).
+    pub fn badge(&mut self, taken: bool, v: u32, level_palette: u16) -> Option<Canvas> {
+        let p = self.palette(level_palette);
+        let spec = if taken {
+            &self.spec.damage_taken
+        } else {
+            &self.spec.damage_dealt
+        };
+        let (bx, by) = (spec.badge.x, spec.badge.y);
+        let (mut x, y, skip) = (spec.text.x - bx, spec.text.y - by, spec.zero_skip);
+        let digits = format!("{:03}", v.min(spec.max));
+        let colour = spec.text.colour.clone();
+        let img = self.named(if taken { "badge_taken" } else { "badge_dealt" }, 0, p)?;
+        let mut c = Canvas::new(img.w, img.h);
+        c.image(img, 0, 0);
+        let s = digits.trim_start_matches('0');
+        x += skip * (digits.len() - s.len()) as i32;
+        let ink = self.colour(&colour, 0, p);
+        text(self, &mut c, s, x, y, ink);
+        Some(c)
     }
-    let s = digits.trim_start_matches('0');
-    x += skip * (digits.len() - s.len()) as i32;
-    let ink = art.colour(&colour, m, p);
-    text(art, c, s, x, y, ink);
+
+    /// Where a badge goes on the panel (`badge`).
+    fn badge_at(&self, taken: bool) -> (i32, i32) {
+        let b = if taken {
+            self.spec.damage_taken.badge
+        } else {
+            self.spec.damage_dealt.badge
+        };
+        (b.x, b.y)
+    }
+}
+
+/// A damage badge (`Art::badge`) at its place on the panel, at its fade.
+fn number(art: &mut Art, c: &mut Canvas, taken: bool, b: Badge, p: u16) {
+    if let Some(badge) = art.badge(taken, b.amount, p) {
+        let (x, y) = art.badge_at(taken);
+        damage::blend(c, &badge, x, y, b.opacity());
+    }
 }
 
 /// The hand item in its box: its inventory icon (in the inventory palette, D-V10), or, for
@@ -1145,13 +1171,15 @@ impl Panels {
     }
 
     /// Compose the panels for this frame, each member's picture the world's
-    /// (`World::portraits`; the leader's parts light for its control's mode); `flipped(m)`: member `m`'s corner shows its inventory sheet instead
-    /// (`sheets.rs`), so its panel is neither drawn nor hit.
+    /// (`World::portraits`; the leader's parts light for its control's mode), its damage
+    /// numbers `damage[m]` (`crate::damage`); `flipped(m)`: member `m`'s corner shows its
+    /// inventory sheet instead (`sheets.rs`), so its panel is neither drawn nor hit.
     pub fn update(
         &mut self,
         gpu: &Gpu,
         world: &World,
         controls: &[Control],
+        damage: &[Badges],
         size: (u32, u32),
         flipped: &dyn Fn(usize) -> bool,
     ) {
@@ -1166,7 +1194,12 @@ impl Panels {
                 panel.hide(gpu);
                 continue;
             }
-            let s = Shown::of(world, seat.member, seat.art, pictures[seat.member], c);
+            let d = damage.get(seat.member).copied().unwrap_or_default();
+            let s = Shown {
+                taken: d.taken,
+                dealt: d.dealt,
+                ..Shown::of(world, seat.member, seat.art, pictures[seat.member], c)
+            };
             let sc = self.scale;
             let art = &mut self.art;
             panel.update(gpu, art, &mut self.sprites, world, &s, at, sc, size);
@@ -1295,8 +1328,8 @@ mod tests {
         };
         let mut sprites = Sprites::new(&a.dir.clone());
         let mut s = Shown::of(&w, 0, 1, Portrait::Leader, &Control::default());
-        s.taken = Some(123);
-        s.dealt = Some(45);
+        s.taken = Some(Badge::solid(123));
+        s.dealt = Some(Badge::solid(45));
         s.hp = (10, 20);
         let p = a.palette(0);
         let num = a.colour("number", 1, p);

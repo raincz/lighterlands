@@ -132,8 +132,15 @@ impl World {
     /// Member `m` takes `amount` damage: added to its pending damage (ctrl `+0x44`) and
     /// counted whole in `damage_taken`, before FORCE soaks its share. The pending damage is
     /// applied at the end of the tick (`apply_damage`), so the hits of one tick are soaked
-    /// together, as retail does.
+    /// together, as retail does. Not dealt by a party member (`damage_member_by`).
     pub fn damage_member(&mut self, m: usize, amount: u32) {
+        self.damage_member_by(m, amount, None);
+    }
+
+    /// `damage_member`, dealt by party member `by` (friendly fire), marked as such
+    /// (`crate::damage`).
+    pub fn damage_member_by(&mut self, m: usize, amount: u32, by: Option<usize>) {
+        self.mark(crate::damage::Struck::Member(m), amount, by);
         if let Some(mb) = self.party.get_mut(m) {
             mb.damage_taken += amount as u64;
             mb.recent_taken[0] = mb.recent_taken[0].saturating_add(amount);

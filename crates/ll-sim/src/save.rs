@@ -11,7 +11,8 @@
 //! - the bake (`World::data`): the caller's, checked against the save's game and bake format;
 //! - the rules (`World::rules`): rebuilt for the game, so a front end's overrides of them
 //!   (ITEM PASSING REACH) are its own to apply again;
-//! - the effects not yet taken (`World::take_sounds`): dropped.
+//! - the effects and hits not yet taken (`World::take_sounds`, `World::take_marks`):
+//!   dropped.
 //!
 //! Everything else is saved as it is, every level visited included: the current one, the
 //! ones left (`World::stored`) and every object's fields, its behaviour (`Object::beh`) too,
@@ -244,6 +245,7 @@ impl World {
             follow: s.follow,
             day: s.day,
             sounds: Vec::new(),
+            marks: Vec::new(),
             sound_mute: s.sound_mute,
             gun_sound: None,
             footsteps: s.footsteps,

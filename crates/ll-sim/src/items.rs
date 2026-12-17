@@ -1507,7 +1507,7 @@ impl World {
                         o.y = to.1;
                     }
                     Some(b) => {
-                        self.thrown_hit(i, b);
+                        self.thrown_hit(i, b, f.thrower);
                         f.vx = 0;
                         f.vy = 0;
                         f.ticks = f.ticks.min(self.rules.rules().thrown.hit_ticks);
@@ -1530,8 +1530,9 @@ impl World {
     }
 
     /// What a thrown item's blocked step hits: a creature with HP loses 1–4, a member takes
-    /// 1–4 into its pending damage (1 for a light item).
-    fn thrown_hit(&mut self, i: usize, b: Blocker) {
+    /// 1–4 into its pending damage (1 for a light item). `by`: the thrower
+    /// (`crate::damage`).
+    fn thrown_hit(&mut self, i: usize, b: Blocker, by: Option<usize>) {
         let t = self.rules.rules().thrown.clone();
         let units = self.rules.rules().party.weight_units_per_kg as f32;
         let light = (self.level.objects[i].weight as f32) < t.light_under_kg * units;
@@ -1554,9 +1555,9 @@ impl World {
         };
         match b {
             Blocker::Object(j) => {
-                self.damage_monster(j, d.max(0) as u32);
+                self.damage_monster_by(j, d.max(0) as u32, by);
             }
-            Blocker::Member(k) => self.damage_member(k, d.max(0) as u32),
+            Blocker::Member(k) => self.damage_member_by(k, d.max(0) as u32, by),
             Blocker::Wall => {}
         }
     }

@@ -149,8 +149,9 @@
 //! usage: lighterlands [--game shadowlands|shadoworlds] [--data <BAKE_DIR>] [--level N]
 //!                     [--wizard [--at X,Y] [--tool N] [--inventory] [--press B]
 //!                     [--magic N] [--cast SPELL:X,Y] [--shoot X,Y [--gun B:R]] [--companions]
-//!                     [--place M:X,Y]... [--chest]] [--open M]... [--hold M:S]
-//!                     [--walk X,Y] [--route X,Y] [--hint X,Y] [--picker LIST] [--kill M]... [--sleep M]... [--time PHASE] [--torch]
+//!                     [--place M:X,Y]... [--spawn TYPE:X,Y]... [--chest]] [--open M]...
+//!                     [--hold M:S] [--walk X,Y] [--route X,Y] [--hint X,Y] [--picker LIST]
+//!                     [--kill M]... [--hurt M:D]... [--sleep M]... [--time PHASE] [--torch]
 //!                     [--size WxH]
 //!                     [--set KEY=VALUE]... [--menu PAGE] [--music ID]
 //!                     [--title] [--saves DIR] [--save-name NAME]
@@ -168,7 +169,8 @@
 //!             idle members beside the wizard (a dev aid for the sheets and giving);
 //!             --open M opens member M's sheet (repeatable; Shadoworlds: the screen on the
 //!             first one); --place M:X,Y puts member M
-//!             at X,Y (cells); --chest puts a new chest into the wizard's hand holding its
+//!             at X,Y (cells); --spawn TYPE:X,Y spawns a monster of TYPE at X,Y (cells), as
+//!             the SPAWN tool does (repeatable; before --cast and --shoot, which can hit it); --chest puts a new chest into the wizard's hand holding its
 //!             spare torch and ration; --hold M:S puts member M's slot S on the cursor
 //!             (shots: the sheets dim by its owner's reach); --magic N sets the
 //!             wizard's magic level (default the rules', 4: every spell); --cast SPELL:X,Y
@@ -187,6 +189,8 @@
 //!             walks there, the party following; in wizard mode the leader alone)
 //!   --kill M: member M dies at start, as from a blow (repeatable; a shot of the skull,
 //!             --kill 0..3 of the game over)
+//!   --hurt M:D: member M takes D damage at start, as from a blow (repeatable; a shot of the
+//!             damage numbers: deviations.md D-V21)
 //!   --sleep M: member M is put to sleep at start (repeatable; a shot of the sleep pose)
 //!   --time PHASE: the day clock at the start of PHASE (dawn, day, dusk, night; default
 //!             day, as a new game); outdoor levels show it
@@ -207,6 +211,7 @@
 //!             unless --title
 
 mod cursor;
+mod damage;
 mod hud;
 mod menu;
 mod party_screen;
@@ -294,6 +299,10 @@ struct Args {
     route: Option<(f32, f32)>,
     /// Members killed at start (they die as from a blow).
     kill: Vec<usize>,
+    /// Members hurt at start, as from a blow: member, damage (`--hurt M:D`).
+    hurt: Vec<(usize, u32)>,
+    /// Monsters spawned at start, as by the SPAWN tool: type, x, y (cells; `--spawn`).
+    spawn: Vec<(String, f32, f32)>,
     /// Members asleep at start (`--sleep M`).
     sleep: Vec<usize>,
     /// The window's size (else the settings').
@@ -332,6 +341,7 @@ impl Args {
             || self.picker.is_some()
             || self.route.is_some()
             || !self.kill.is_empty()
+            || !self.hurt.is_empty()
             || self.time.is_some()
             || (self.menu.is_some() && !self.title)
     }
@@ -459,6 +469,17 @@ fn parse_args() -> Result<Args> {
                 a.route = Some((x.parse()?, y.parse()?));
             }
             "--kill" => a.kill.push(v()?.parse()?),
+            "--hurt" => {
+                let s = v()?;
+                let (m, d) = s.split_once(':').context("--hurt M:D")?;
+                a.hurt.push((m.parse()?, d.parse()?));
+            }
+            "--spawn" => {
+                let s = v()?;
+                let (ty, at) = s.rsplit_once(':').context("--spawn TYPE:X,Y")?;
+                let (x, y) = at.split_once(',').context("--spawn TYPE:X,Y")?;
+                a.spawn.push((ty.to_string(), x.parse()?, y.parse()?));
+            }
             "--sleep" => a.sleep.push(v()?.parse()?),
             "--tool" => {
                 let n: usize = v()?.parse()?;
@@ -591,6 +612,14 @@ fn main() -> Result<()> {
             chest_at_start(&mut world)?;
         }
         chests_at_start(&mut world, args.chests)?;
+        for (ty, x, y) in &args.spawn {
+            let sp = world
+                .spawnable_monsters()
+                .into_iter()
+                .find(|s| s.type_name == *ty)
+                .with_context(|| format!("--spawn: no monster type {ty}"))?;
+            world.spawn(&sp, at_cells(*x), at_cells(*y));
+        }
         if let Some((spell, x, y)) = &args.cast {
             cast_at_start(&mut world, spell, (*x, *y))?;
         }
@@ -612,6 +641,10 @@ fn main() -> Result<()> {
     for &m in &args.kill {
         anyhow::ensure!(m < world.party.len(), "--kill: no member {m}");
         world.damage_member(m, KILL_DAMAGE);
+    }
+    for &(m, d) in &args.hurt {
+        anyhow::ensure!(m < world.party.len(), "--hurt: no member {m}");
+        world.damage_member(m, d);
     }
     for &m in &args.sleep {
         anyhow::ensure!(m < world.party.len(), "--sleep: no member {m}");
@@ -674,6 +707,10 @@ fn main() -> Result<()> {
             world.step();
         }
         let game_over = over(&world).then(|| game_over_lines(&world));
+        // the hits of the run, as old as the ticks since them (`damage`)
+        let mut flashes = damage::Flashes::default();
+        let hz = world.rules.rules().ticks_per_second * session.tick_scale();
+        flashes.add(&world.take_marks(), world.tick, hz);
         let gpu = ll_render::headless_gpu()?;
         let mut r = Renderer::new(&gpu, &args.data, ll_render::COLOR_FORMAT)?;
         let mut cam = initial_camera(&world);
@@ -716,6 +753,10 @@ fn main() -> Result<()> {
                 return Ok(());
             }
             r.render(&gpu, &world, &cam, view, w, h, 0.0)?;
+            let mut layer = damage::Layer::new(&args.data, fmt);
+            layer.update(&gpu, &world, &cam, &mut flashes, size, sc.panel);
+            layer.draw(&gpu, view, w, h);
+            let shown = flashes.members(world.party.len());
             if let Some((x, y)) = args.route {
                 let goal = (at_cells(x), at_cells(y));
                 let pts = world.preview_route(world.leader, goal.0, goal.1);
@@ -775,6 +816,7 @@ fn main() -> Result<()> {
                     force: None,
                     ring: None,
                     glow: controls.iter().map(|c| c.glow).collect(),
+                    damage: shown.clone(),
                 };
                 let panel_of = |m| panels.as_ref().and_then(|p| p.rect_of(m, size));
                 sheets.update(&gpu, &world, &input, size, &panel_of, sc.panel, 0.0);
@@ -785,7 +827,7 @@ fn main() -> Result<()> {
                 sheets.draw(&gpu, view, w, h);
                 if let Some(p) = &mut panels {
                     let flipped = |m| sheets.is_open(m);
-                    p.update(&gpu, &world, &controls, size, &flipped);
+                    p.update(&gpu, &world, &controls, &shown, size, &flipped);
                     p.draw(&gpu, view, w, h);
                 }
                 if let Some(q) = &mut strip
@@ -797,12 +839,14 @@ fn main() -> Result<()> {
                         ring: None,
                         implied: None,
                         held,
+                        damage: shown.clone(),
                     };
                     q.update(&gpu, &world, &si, size, sc.panel, 0.0);
                     q.draw(&gpu, view, w, h);
                 }
                 if let Some(q) = &mut screen {
-                    q.update(&gpu, &world, party_open.as_ref(), held, size, sc.panel);
+                    let open = party_open.as_ref();
+                    q.update(&gpu, &world, open, held, &shown, size, sc.panel);
                     q.draw(&gpu, view, w, h);
                 }
                 let hint = args.hint.and_then(|c| {
@@ -913,6 +957,7 @@ fn main() -> Result<()> {
         saved,
         settings_path: path,
         audio,
+        flashes: damage::Flashes::default(),
         volumes: None,
         route_preview: None,
         still: None,
@@ -1107,6 +1152,8 @@ struct App {
     settings_path: Option<PathBuf>,
     /// The sound output (None: no device, or nothing baked).
     audio: Option<ll_audio::Audio>,
+    /// The damage numbers on their way (`damage`).
+    flashes: damage::Flashes,
     /// The volume settings last given to `audio`.
     volumes: Option<(usize, usize)>,
     /// The route preview last planned: for whom, from where, to where, on which tick and
@@ -1230,6 +1277,8 @@ struct WindowState {
     menu: MenuLayer,
     /// The route preview's line.
     lines: ll_render::lines::Lines,
+    /// The damage badges over the creatures and members in the view (`damage`).
+    damage: damage::Layer,
 }
 
 /// The window's pointer.
@@ -1508,6 +1557,7 @@ impl App {
             }
         }
         let lines = ll_render::lines::Lines::new(&win.gpu, win.format());
+        let damage = damage::Layer::new(&self.args.data, win.format());
         self.state = Some(WindowState {
             win,
             renderer,
@@ -1518,6 +1568,7 @@ impl App {
             screen,
             menu,
             lines,
+            damage,
         });
         if self.settings.fullscreen() {
             self.apply_window();
@@ -1811,6 +1862,13 @@ impl App {
         }
         self.sound_settings();
         self.play_sounds();
+        // the hits since the last frame flash in the view, on the panels and the sheets
+        // (`damage`); the flashes age while the world runs
+        if !paused {
+            self.flashes.tick(dt);
+        }
+        let marks = self.world.take_marks();
+        self.flashes.add(&marks, self.world.tick, self.tick_hz());
         // the view entered another level (the leader's): the AUTOSAVE, between ticks; not
         // once the game is lost, nor in wizard mode (a dev tool: its warps would overwrite
         // the player's AUTOSAVE)
@@ -2083,6 +2141,7 @@ impl App {
     /// the settings the world carries are set again, the title tune stops.
     fn start_game(&mut self, world: World, wizard: bool) {
         self.world = world;
+        self.flashes.clear();
         self.wizard = wizard;
         self.title = false;
         self.menu.close();
@@ -3724,6 +3783,7 @@ impl ApplicationHandler for App {
                         _ => None,
                     }),
                     glow: self.panel_input.iter().map(|c| c.glow).collect(),
+                    damage: self.flashes.members(self.world.party.len()),
                 };
                 let size = self.state.as_ref().map_or((1, 1), |s| s.win.size());
                 self.track_still();
@@ -3793,11 +3853,18 @@ impl ApplicationHandler for App {
                     route_alpha,
                     Some(ROUTE_DASH),
                 );
+                let flashes = &mut self.flashes;
+                let gpu = &s.win.gpu;
+                s.damage
+                    .update(gpu, &self.world, &self.cam, flashes, (w, h), sc.panel);
+                s.damage.draw(&s.win.gpu, &view, w, h);
                 s.sheets.draw(&s.win.gpu, &view, w, h);
+                let damage = input.damage;
                 if let Some(p) = &mut s.panels {
                     let sheets = &s.sheets;
                     let flipped = |m| sheets.is_open(m);
-                    p.update(&s.win.gpu, &self.world, &self.panel_input, (w, h), &flipped);
+                    let ctl = &self.panel_input;
+                    p.update(&s.win.gpu, &self.world, ctl, &damage, (w, h), &flipped);
                     p.draw(&s.win.gpu, &view, w, h);
                 }
                 // Shadoworlds: the strip, or the inventory screen over the dimmed view
@@ -3807,6 +3874,7 @@ impl ApplicationHandler for App {
                     ring: lead.and_then(|c| c.ring_held()),
                     implied: lead.and_then(|c| c.implied),
                     held: self.held,
+                    damage: damage.clone(),
                 };
                 if let Some(q) = &mut s.strip {
                     if self.party_screen.is_none() && !self.world.party.is_empty() {
@@ -3818,7 +3886,8 @@ impl ApplicationHandler for App {
                 }
                 if let Some(q) = &mut s.screen {
                     let open = self.party_screen.as_ref();
-                    q.update(&s.win.gpu, &self.world, open, self.held, (w, h), sc.panel);
+                    let (world, held) = (&self.world, self.held);
+                    q.update(&s.win.gpu, world, open, held, &damage, (w, h), sc.panel);
                     q.draw(&s.win.gpu, &view, w, h);
                 }
                 s.hud
