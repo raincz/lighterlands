@@ -42,6 +42,11 @@ game game-final-day --game sl --wizard --level 13 --at 43.5,30.5 --size 1280x720
 game game-final-night --game sl --wizard --level 13 --at 43.5,30.5 --time night --size 1280x720 --ticks 5
 game game-final-night-pitch --game sl --wizard --level 13 --at 43.5,30.5 --time night --set darkness=pitch --size 1280x720 --ticks 5
 game game-party-walk --game sl --walk 12.5,13.5 --size 1280x720 --ticks 16
+# walking through walls (design.md; D-C30, D-V17): the wizard walking down a corridor of level 7's
+# hedge maze, the cut taken down ahead along its way; standing there, the pointer on a hedge
+# it stands beyond, and the outline of where a walk would go through it
+game game-walk-ahead --game sl --wizard --level 7 --at 17.5,16.5 --walk 17.5,30.5 --size 1280x720 --ticks 4
+game game-walk-through --game sl --wizard --level 7 --at 17.5,16.5 --hint 700,560 --size 1280x720 --ticks 4
 game game-party-assemble --game sl --press 5 --size 1280x720 --ticks 40
 game game-party-skull --game sl --kill 2 --size 1280x720 --ticks 20
 game game-over --game sl --kill 0 --kill 1 --kill 2 --kill 3 --size 1280x720 --ticks 80

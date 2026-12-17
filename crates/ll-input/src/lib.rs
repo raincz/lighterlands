@@ -182,11 +182,28 @@ pub fn view_pick(
     size: (u32, u32),
     cursor: (f32, f32),
 ) -> (Vec2, bool) {
+    match wall_hit(world, cam, size, cursor) {
+        Some(hit) => (hit.front, true),
+        None => (ground_point(cam, size, cursor), false),
+    }
+}
+
+/// The first wall face (not cut) the ray through window pixel `cursor` meets (`view_pick`).
+struct WallHit {
+    /// Just in front of the wall, on the viewer's side (cells).
+    front: Vec2,
+    /// Where the ray meets the wall's line on the floor plane (cells).
+    at: Vec2,
+    /// The wall: the cell whose west (`west`) or north edge it stands on.
+    cell: (i32, i32),
+    west: bool,
+}
+
+fn wall_hit(world: &World, cam: &Camera, size: (u32, u32), cursor: (f32, f32)) -> Option<WallHit> {
     let (a, b) = cursor_ray(cam, size, cursor);
-    let floor = ground_point(cam, size, cursor);
     let top = ll_render::wall_height(WALL_ROWS);
     if (a.y - b.y).abs() < 1e-6 {
-        return (floor, false);
+        return None;
     }
     // the ray from wall-top height down to the floor, in the floor plane
     let at = |hgt: f32| {
@@ -199,7 +216,7 @@ pub fn view_pick(
         (v, v.length())
     };
     if len < 1e-6 {
-        return (floor, false);
+        return None;
     }
     // the edge crossings along it, nearest the viewer first: x = X lines (west walls) and
     // z = Z lines (north walls)
@@ -240,14 +257,19 @@ pub fn view_pick(
         }
         // just in front of the wall, on the side the ray comes from
         let back = if west { d.x.signum() } else { d.y.signum() } * FRONT;
-        let p = if west {
+        let front = if west {
             Vec2::new(x - back, z)
         } else {
             Vec2::new(x, z - back)
         };
-        return (p, true);
+        return Some(WallHit {
+            front,
+            at: Vec2::new(x, z),
+            cell: (cx, cy),
+            west,
+        });
     }
-    (floor, false)
+    None
 }
 
 /// What leader `m` can see (party.md, Visibility; magic.md, Only visible cells): retail's
@@ -325,24 +347,115 @@ pub fn floor_click(
     sight.floor(p, wall)
 }
 
-/// Where a walk click goes: any floor point of the map, seen or not, lit or dark (user,
-/// 2026-12-07: moving must work in the dark and towards places out of sight; D-C11). A
-/// click on a wall face walks to the floor in front of it. None off the map, or where there
-/// is no floor (outside the level, sky).
+/// Where member `m`'s walk click goes: any floor point of the map, seen or not, lit or dark
+/// (user, 2026-12-07: moving must work in the dark and towards places out of sight; D-C11).
+/// A click on a wall face walks to the floor in front of it, but through the wall when `m`
+/// stands beyond it (`walk_target`). None off the map, or where there is no floor (outside
+/// the level, sky).
 pub fn walk_click(
     world: &World,
     cam: &Camera,
     size: (u32, u32),
     cursor: (f32, f32),
+    m: usize,
 ) -> Option<(i32, i32)> {
-    let (p, _) = view_pick(world, cam, size, cursor);
-    let point = ((p.x * CELL as f32) as i32, (p.y * CELL as f32) as i32);
-    world
-        .level
-        .tile(point.0.div_euclid(CELL), point.1.div_euclid(CELL))
-        .is_some_and(|t| t.floor.is_some())
-        .then_some(point)
+    walk_target(world, cam, size, cursor, m).map(|t| t.point)
 }
+
+/// Where a walk click goes (`walk_target`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WalkTarget {
+    /// The floor point, in position units.
+    pub point: (i32, i32),
+    /// It lies behind the wall face clicked: the click went through the wall (the front end
+    /// outlines its cell before the click).
+    pub through: bool,
+}
+
+/// Where member `m`'s walk click at window pixel `cursor` goes (`walk_click`): the floor under
+/// it; on a wall face (no usable object picked there, `pick`: those keep their meaning) the
+/// floor in front of the wall, unless `m` stands beyond the wall, on the side away from the
+/// camera (`ll_render::cut::between`, the cut rule's side test: a wall the cut would take
+/// down were `m` near enough; design.md, Walking through walls). Then the walk goes through:
+/// to the floor under the cursor as if walls weren't there, or, where that is no floor `m`
+/// can get to (rock, sky, off the map, a place walled off: `ll_sim::path::Reach`), the first
+/// that is, back along the ray toward the camera; with none before the wall, in front of it
+/// after all. So a click on the face of a wall `m` walks along never sends it round to the
+/// other side.
+pub fn walk_target(
+    world: &World,
+    cam: &Camera,
+    size: (u32, u32),
+    cursor: (f32, f32),
+    m: usize,
+) -> Option<WalkTarget> {
+    let to_point = |p: Vec2| ((p.x * CELL as f32) as i32, (p.y * CELL as f32) as i32);
+    let floor = |p: (i32, i32)| {
+        world
+            .level
+            .tile(p.0.div_euclid(CELL), p.1.div_euclid(CELL))
+            .is_some_and(|t| t.floor.is_some())
+    };
+    let Some(hit) = wall_hit(world, cam, size, cursor) else {
+        let point = to_point(ground_point(cam, size, cursor));
+        return floor(point).then_some(WalkTarget {
+            point,
+            through: false,
+        });
+    };
+    let front = WalkTarget {
+        point: to_point(hit.front),
+        through: false,
+    };
+    let near = floor(front.point).then_some(front);
+    let Some(mb) = world
+        .party
+        .get(m)
+        .filter(|mb| mb.level == world.level.index)
+    else {
+        return near;
+    };
+    let from = (mb.body.x.div_euclid(CELL), mb.body.y.div_euclid(CELL));
+    let back = cam.back();
+    // anything a click could act on under the pointer keeps it in front: operable objects,
+    // transports and signs, and items and creatures (seen or not: a click by an unseen one
+    // in front of the wall walks to it, not behind the wall)
+    let actable = pick_where(world, cam, size, cursor, |i, o| {
+        o.beh.operable()
+            || o.beh.transport
+            || world.message(i).is_some()
+            || o.beh.item.is_some()
+            || o.beh.creature
+    });
+    if !ll_render::cut::between(from, (back.x, back.z), hit.cell, hit.west) || actable.is_some() {
+        return near;
+    }
+    // through the wall: from the floor under the cursor back toward the wall
+    let reach = ll_sim::path::Reach::new(&world.level, from);
+    let ground = ground_point(cam, size, cursor);
+    let span = hit.at - ground;
+    let steps = (span.length() / XRAY_STEP).ceil() as i32;
+    let dir = span.normalize_or_zero();
+    let cell = |p: Vec2| (p.x.floor() as i32, p.y.floor() as i32);
+    for i in 0..steps {
+        let p = ground + dir * (i as f32 * XRAY_STEP);
+        let c = cell(p);
+        if !reach.has(c) {
+            continue;
+        }
+        // stepped back into the cell: a little further in, clear of the edge it came over
+        let inner = p + dir * FRONT;
+        let p = if i > 0 && cell(inner) == c { inner } else { p };
+        return Some(WalkTarget {
+            point: to_point(p),
+            through: true,
+        });
+    }
+    near
+}
+
+/// The step `walk_target` takes back along a ray through a wall, in cells.
+const XRAY_STEP: f32 = 1.0 / 16.0;
 
 /// A wall's height for `view_point`, in retail rows (the tallest wall image).
 const WALL_ROWS: u32 = 48;

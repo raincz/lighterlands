@@ -157,6 +157,80 @@ pub fn walk_line(from: (i32, i32), to: (i32, i32)) -> Vec<(i32, i32)> {
     out
 }
 
+/// Can a walk step from cell `c` to its neighbour `dx`, `dy` (each −1..=1) on `lvl`, by the
+/// walls: an edge step through an open edge, a diagonal one only with every edge around the
+/// corner open (as the planner's, without its look at where a member stands).
+pub fn open_step(lvl: &Level, c: (i32, i32), dx: i32, dy: i32) -> bool {
+    let east = |c: (i32, i32)| lvl.tile(c.0 + 1, c.1).is_some_and(|t| !t.block_west);
+    let south = |c: (i32, i32)| lvl.tile(c.0, c.1 + 1).is_some_and(|t| !t.block_north);
+    let edge = |a: (i32, i32), dx: i32, dy: i32| match (dx, dy) {
+        (1, 0) => east(a),
+        (-1, 0) => east((a.0 - 1, a.1)),
+        (0, 1) => south(a),
+        (0, -1) => south((a.0, a.1 - 1)),
+        _ => false,
+    };
+    match (dx, dy) {
+        (0, 0) => true,
+        (_, 0) | (0, _) => edge(c, dx, dy),
+        _ => {
+            edge(c, dx, 0)
+                && edge((c.0 + dx, c.1), 0, dy)
+                && edge(c, 0, dy)
+                && edge((c.0, c.1 + dy), dx, 0)
+        }
+    }
+}
+
+/// The cells of a level a walk from one cell can get to by the walls (`open_step` along the
+/// cells' edges), each with a floor: a flood fill, cheap enough to make for a click. Objects
+/// (closed doors, furniture, pits) aren't looked at: the route planned for the walk does
+/// that.
+#[derive(Debug, Clone)]
+pub struct Reach {
+    w: i32,
+    h: i32,
+    cells: Vec<bool>,
+}
+
+impl Reach {
+    /// What can be reached from cell `from` (none when it is off the map or has no floor).
+    pub fn new(lvl: &Level, from: (i32, i32)) -> Reach {
+        let (w, h) = (lvl.width.max(0), lvl.height.max(0));
+        let mut r = Reach {
+            w,
+            h,
+            cells: vec![false; (w * h) as usize],
+        };
+        let floor = |c: (i32, i32)| lvl.tile(c.0, c.1).is_some_and(|t| t.floor.is_some());
+        if !r.inside(from) || !floor(from) {
+            return r;
+        }
+        let mut todo = vec![from];
+        r.cells[(from.1 * w + from.0) as usize] = true;
+        while let Some(c) = todo.pop() {
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let d = (c.0 + dx, c.1 + dy);
+                if !r.inside(d) || r.has(d) || !floor(d) || !open_step(lvl, c, dx, dy) {
+                    continue;
+                }
+                r.cells[(d.1 * w + d.0) as usize] = true;
+                todo.push(d);
+            }
+        }
+        r
+    }
+
+    fn inside(&self, (x, y): (i32, i32)) -> bool {
+        x >= 0 && y >= 0 && x < self.w && y < self.h
+    }
+
+    /// Can cell `c` be reached?
+    pub fn has(&self, c: (i32, i32)) -> bool {
+        self.inside(c) && self.cells[(c.1 * self.w + c.0) as usize]
+    }
+}
+
 /// Where in a cell a member's box is tried, the centre first.
 const CELL_SPOTS: [(i32, i32); 9] = [
     (0x80, 0x80),
@@ -204,16 +278,6 @@ pub(crate) fn plan(
                 .find(|&p| obs.free(lvl, p, half))
         })
     };
-    // open edges: east of (x, y) and south of (x, y)
-    let east = |c: (i32, i32)| lvl.tile(c.0 + 1, c.1).is_some_and(|t| !t.block_west);
-    let south = |c: (i32, i32)| lvl.tile(c.0, c.1 + 1).is_some_and(|t| !t.block_north);
-    let open = |a: (i32, i32), dx: i32, dy: i32| match (dx, dy) {
-        (1, 0) => east(a),
-        (-1, 0) => east((a.0 - 1, a.1)),
-        (0, 1) => south(a),
-        (0, -1) => south((a.0, a.1 - 1)),
-        _ => false,
-    };
     // A*: 10 a straight cell, 14 a diagonal one; octile distance to go
     let hcost = |c: (i32, i32)| {
         let (dx, dy) = ((c.0 - end.0).abs(), (c.1 - end.1).abs());
@@ -249,19 +313,10 @@ pub(crate) fn plan(
             if !inside(d) {
                 continue;
             }
-            let ok = if dx == 0 || dy == 0 {
-                open(c, dx, dy)
-            } else {
-                // no cutting past a corner: both cells beside the diagonal can be stood on
-                // and every edge around the corner is open
-                let (a, b) = ((d.0, c.1), (c.0, d.1));
-                open(c, dx, 0)
-                    && open(a, 0, dy)
-                    && open(c, 0, dy)
-                    && open(b, dx, 0)
-                    && spot(a).is_some()
-                    && spot(b).is_some()
-            };
+            // no cutting past a corner: every edge around it is open (`open_step`) and both
+            // cells beside the diagonal can be stood on
+            let ok = open_step(lvl, c, dx, dy)
+                && (dx == 0 || dy == 0 || spot((d.0, c.1)).is_some() && spot((c.0, d.1)).is_some());
             // and the walk from this cell's spot to the next one's gets there (the start's
             // spot is the member's position, which may be anywhere in its cell)
             if !ok {
@@ -491,6 +546,27 @@ mod tests {
 
     fn at(cx: i32, cy: i32) -> (i32, i32) {
         (cx * CELL + 0x80, cy * CELL + 0x80)
+    }
+
+    /// `Reach`: the cells a walk gets to by the walls, with a floor: not past a wall, not
+    /// into a walled-off pocket.
+    #[test]
+    fn reach_floods_by_the_walls() {
+        let rows = ["..#..", "..#.#", "..###", "....."];
+        let mut lvl = level(&rows);
+        // floor wherever the map isn't rock, but none in the bottom-right cell (sky)
+        for (y, r) in rows.iter().enumerate() {
+            for (x, ch) in r.bytes().enumerate() {
+                lvl.tiles[y * 5 + x].floor = (ch == b'.' && (x, y) != (4, 3)).then_some(0);
+            }
+        }
+        let r = Reach::new(&lvl, (0, 0));
+        assert!(r.has((1, 2)) && r.has((3, 3)));
+        assert!(!r.has((2, 0)), "rock");
+        assert!(!r.has((3, 0)) && !r.has((3, 1)), "beyond the rock");
+        assert!(!r.has((4, 3)), "no floor");
+        assert!(!r.has((-1, 0)), "off the map");
+        assert!(!Reach::new(&lvl, (2, 0)).has((2, 0)), "from rock: nothing");
     }
 
     #[test]

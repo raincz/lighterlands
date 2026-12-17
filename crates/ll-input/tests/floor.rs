@@ -150,14 +150,14 @@ fn walks_go_anywhere_on_the_map() {
     let cam = camera(Vec2::new(5.5, 8.5));
     // floor south-east, in no wall's way
     let far = pixel(&cam, Vec3::new(10.5, 0.0, 11.5));
-    let walk = ll_input::walk_click(&w, &cam, SIZE, far).expect("far floor walks");
+    let walk = ll_input::walk_click(&w, &cam, SIZE, far, 0).expect("far floor walks");
     assert_eq!(walk.0.div_euclid(ll_sim::CELL), 10);
     assert_eq!(walk.1.div_euclid(ll_sim::CELL), 11);
     // floor the leader doesn't see (behind the wall row, cutaway off: the click lands on
     // the wall face, i.e. the floor in front of it) still walks
     let behind = pixel(&cam, Vec3::new(5.5, 0.0, 3.5));
-    assert!(ll_input::walk_click(&w, &cam, SIZE, behind).is_some());
+    assert!(ll_input::walk_click(&w, &cam, SIZE, behind, 0).is_some());
     // off the map: nothing
     let off = pixel(&cam, Vec3::new(30.5, 0.0, 30.5));
-    assert_eq!(ll_input::walk_click(&w, &cam, SIZE, off), None);
+    assert_eq!(ll_input::walk_click(&w, &cam, SIZE, off, 0), None);
 }

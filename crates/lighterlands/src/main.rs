@@ -46,7 +46,9 @@
 //!       an item: walk there and take it into the hand; a lever or brick: pull it;
 //!       a lock, slot, fountain or altar the hand item fits: use the hand item on it;
 //!       a fountain otherwise: drink; anywhere else: walk there (straight, stops at the first
-//!       obstacle); with a scroll or book in the hand (nothing on the cursor): a party
+//!       obstacle; on the face of a wall the walker stands beyond, through it to the floor
+//!       under the pointer, its cell outlined faintly before the click); with a scroll or
+//!       book in the hand (nothing on the cursor): a party
 //!       member (the wizard itself) gets a member spell (LIGHT, ARMOUR, STRENGTH, HEAL,
 //!       DARKNESS), a monster any other spell, and a book page that can't be cast turns
 //!     the player panels (one per member, in the window's corners; the wizard's top left):
@@ -183,7 +185,8 @@
 //!   --picker LIST[:PAGE]: the shot shows the WIZARD panel's SPAWN picker (with --wizard):
 //!             LIST is monsters, items or an item type (its variants); PAGE from 1
 //!   --hint X,Y: the shot puts the pointer at window pixel X,Y: its hint (a right click's
-//!             in the view, a hover's on a player panel) and what the sheets light under it
+//!             in the view, a hover's on a player panel), what the sheets light under it,
+//!             and on a wall the leader's walk would go through, the outline of its target
 //!   --route X,Y: the shot shows the route preview of a walk by the leader to X,Y (cells)
 //!   --walk X,Y: a formation walk to X,Y (cells) at start, as a left-leg click (the leader
 //!             walks there, the party following; in wizard mode the leader alone)
@@ -289,7 +292,8 @@ struct Args {
     /// A formation walk ordered at start: the leader walks here (cells), the party
     /// following.
     walk: Option<(f32, f32)>,
-    /// A shot shows the hint a right click at this window pixel would open.
+    /// A shot shows the hint a right click at this window pixel would open (and the outline
+    /// of a walk through a wall there, `App::through_wall`).
     hint: Option<(f32, f32)>,
     /// A shot shows the WIZARD panel's SPAWN picker: `monsters`, `items` or an item type's
     /// variants (its type name), at a page (from 1).
@@ -720,6 +724,7 @@ fn main() -> Result<()> {
         cam.residual = session.residual_light(world.data.game);
         cam.show_hidden = session.show_hidden();
         cam.cut_from = cut_cell(&world);
+        cam.cut_ahead = cut_way(&world);
         let reach = session.give_reach();
         world.rules.rules_mut().items.give_reach = [reach, reach];
         world.pathfinding = session.pathfinding();
@@ -773,6 +778,29 @@ fn main() -> Result<()> {
                     ROUTE_COLOUR,
                     ROUTE_ALPHA,
                     Some(ROUTE_DASH),
+                );
+            }
+            // the pointer on a wall a walk would go through: the outline of where it goes
+            // (as `App::through_wall`, for the leader's walk)
+            let through = args
+                .hint
+                .filter(|_| !world.party.is_empty())
+                .and_then(|c| ll_input::walk_target(&world, &cam, size, c, world.leader))
+                .filter(|t| t.through);
+            if let Some(t) = through {
+                let c = (t.point.0.div_euclid(CELL), t.point.1.div_euclid(CELL));
+                let l = ll_render::lines::Lines::new(&gpu, fmt);
+                let line = cell_outline(&cam, size, c);
+                l.draw(
+                    &gpu,
+                    view,
+                    w,
+                    h,
+                    &line,
+                    THROUGH_WIDTH,
+                    THROUGH_COLOUR,
+                    THROUGH_ALPHA,
+                    Some(THROUGH_DASH),
                 );
             }
             let mut panels = panels;
@@ -1029,13 +1057,21 @@ const FOOTSTEP_GAIN: f32 = 0.35;
 /// (`$C6FC` from the leader's cell); a member here if the leader is elsewhere; else the
 /// view's focus.
 pub fn cut_cell(world: &World) -> Option<(i32, i32)> {
-    let here = |m: &&ll_sim::party::Member| m.level == world.level.index && m.alive();
-    let m = world
-        .party
-        .get(world.leader)
-        .filter(here)
-        .or_else(|| world.party.iter().find(here))?;
+    let m = &world.party[cut_member(world)?];
     Some((m.body.x.div_euclid(CELL), m.body.y.div_euclid(CELL)))
+}
+
+/// The member the cutaway cuts around (`cut_cell`), if any.
+fn cut_member(world: &World) -> Option<usize> {
+    let here = |m: &ll_sim::party::Member| m.level == world.level.index && m.alive();
+    let lead = world.party.get(world.leader).filter(|m| here(m));
+    lead.map(|_| world.leader)
+        .or_else(|| world.party.iter().position(here))
+}
+
+/// The way ahead of the member the cutaway cuts around: along its facing (`cut::way_ahead`).
+fn cut_way(world: &World) -> ll_render::cut::Ahead {
+    cut_member(world).map_or_else(Default::default, |m| ll_render::cut::way_ahead(world, m))
 }
 
 /// The softest an effect plays (far outside the view, or on another level).
@@ -1376,6 +1412,16 @@ const ROUTE_ALPHA: f32 = 0.6;
 const ROUTE_DWELL: f32 = 0.2;
 const ROUTE_FADE: f32 = 0.1;
 
+/// The outline of the cell a walk click through a wall goes to (`App::through_wall`;
+/// design.md, Walking through walls): a faint dashed line this wide (window pixels), in
+/// dashes and gaps this long, this colour and opacity, this far (cells) inside the cell's
+/// edges. Shown at once while the pointer is on such a wall.
+const THROUGH_WIDTH: f32 = 1.0;
+const THROUGH_DASH: (f32, f32) = (4.0, 3.0);
+const THROUGH_COLOUR: [u8; 3] = [0xE8, 0xE0, 0xC8];
+const THROUGH_ALPHA: f32 = 0.4;
+const THROUGH_INSET: f32 = 0.1;
+
 /// The pointer is at rest while it stays within this many window pixels (`App::still`).
 const STILL: f32 = 3.0;
 
@@ -1457,6 +1503,24 @@ fn button_hint(world: &World, m: usize, b: Button, mode: Option<Mode>) -> &'stat
         }
         Button::Head => "READ, EAT OR DRINK",
     }
+}
+
+/// The outline of cell `c` on the floor in window pixels (`THROUGH_INSET` inside its edges), a
+/// closed line.
+fn cell_outline(cam: &Camera, (w, h): (u32, u32), c: (i32, i32)) -> Vec<(f32, f32)> {
+    let vp = cam.view_proj(w, h);
+    let (lo, hi) = (THROUGH_INSET, 1.0 - THROUGH_INSET);
+    [(lo, lo), (hi, lo), (hi, hi), (lo, hi), (lo, lo)]
+        .iter()
+        .map(|&(dx, dy)| {
+            let q = vp.project_point3(ll_render::glam::Vec3::new(
+                c.0 as f32 + dx,
+                0.0,
+                c.1 as f32 + dy,
+            ));
+            ((q.x + 1.0) * 0.5 * w as f32, (1.0 - q.y) * 0.5 * h as f32)
+        })
+        .collect()
 }
 
 /// The walker's figure the route line keeps off: half its width and its height above the
@@ -1927,6 +1991,7 @@ impl App {
         self.cam.residual = self.settings.residual_light(self.world.data.game);
         self.cam.show_hidden = self.settings.show_hidden();
         self.cam.cut_from = cut_cell(&self.world);
+        self.cam.cut_ahead = cut_way(&self.world);
         self.cam.tick_alpha = if self.settings.smooth_motion() {
             (self.acc * self.tick_hz()).clamp(0.0, 1.0)
         } else {
@@ -2640,13 +2705,32 @@ impl App {
         }
     }
 
+    /// The cell a left click now would walk to through a wall (`ll_input::walk_target`;
+    /// design.md, Walking through walls), for its outline: only for a walk or the
+    /// formation's walk that goes through.
+    fn through_wall(&self) -> Option<(i32, i32)> {
+        if self.menu.is_open() || self.paused() {
+            return None;
+        }
+        let (walker, p) = match self.planned_click()? {
+            WorldClick::Walk(p) => (self.actor(), p),
+            WorldClick::Formation(p) => (self.world.leader, p),
+            _ => return None,
+        };
+        let (size, c) = self.world_cursor()?;
+        ll_input::walk_target(&self.world, &self.cam, size, c, walker)
+            .filter(|t| t.through && t.point == p)
+            .map(|t| (t.point.0.div_euclid(CELL), t.point.1.div_euclid(CELL)))
+    }
+
     /// What a left click on the world would do now, for the wizard's normal cursor: the
     /// pointer is the gauntlet exactly when there is something (`pointer_target`). Retail
     /// takes a click only on a cell the leader sees (`ll_input::Sight`: objects by the point
     /// a click on them stands for, the floor by its cell; a click on a wall face means the
     /// floor in front of it, `ll_input::floor_click`); a refused click does nothing. Walking
     /// is the exception (D-C11): it goes to any floor point of the map, seen or not, a wall
-    /// face meaning the floor in front of it (`ll_input::walk_click`).
+    /// face meaning the floor in front of it, or behind it when the walker stands beyond the
+    /// wall (`ll_input::walk_click`; design.md, Walking through walls).
     /// - An item on the cursor acts only with ITEMS AS CURSOR (D-C21).
     /// - A forced cursor mode (party.md, Commands and the leader; interaction.md, From click
     ///   to action), only that mode's own action: walk and formation walk to any floor point; take takes an item or pulls a lever; attack/use with a scroll
@@ -2671,8 +2755,9 @@ impl App {
         let me = self.actor();
         let sight = ll_input::Sight::of(&self.world, me);
         let floor = ll_input::floor_click(&self.world, &self.cam, size, c, &sight);
-        // walking goes anywhere on the map, seen or not (unlike retail's visible cells)
-        let walk = ll_input::walk_click(&self.world, &self.cam, size, c);
+        // walking goes anywhere on the map, seen or not (unlike retail's visible cells), and
+        // through a wall the walker stands beyond (`ll_input::walk_target`)
+        let walk = |m| ll_input::walk_click(&self.world, &self.cam, size, c, m);
         let item = self.held.is_some() || self.world.slot(me, HAND).is_some();
         let Some(mode) = self.mode() else {
             // no part selected: nothing in retail; ACTION CONTEXT AWARENESS acts by what is
@@ -2696,7 +2781,7 @@ impl App {
             }
             // the floor: the leader walks there alone (the right leg's walk; the party
             // follows with the left leg's: D-C19)
-            return walk.map(WorldClick::Walk);
+            return walk(me).map(WorldClick::Walk);
         };
         // command 8: the attack/use cursor with a scroll or book casts (magic.md, The click)
         if mode == Mode::AttackUse && self.spell_item().is_some() {
@@ -2709,8 +2794,10 @@ impl App {
         match (mode, intent) {
             // the left leg: the leader, the party following (D-C19); in wizard mode a walk (the
             // leader walks, any companions keep their places)
-            (Mode::Formation, _) if self.party_game() => walk.map(WorldClick::Formation),
-            (Mode::Walk | Mode::Formation, _) => walk.map(WorldClick::Walk),
+            (Mode::Formation, _) if self.party_game() => {
+                walk(self.world.leader).map(WorldClick::Formation)
+            }
+            (Mode::Walk | Mode::Formation, _) => walk(me).map(WorldClick::Walk),
             (Mode::Take, Some(i @ (Intent::Take(_) | Intent::Operate(_))))
             | (Mode::AttackUse, Some(i @ (Intent::Attack(_) | Intent::Use(_))))
             | (Mode::Examine, Some(i @ (Intent::Read(_) | Intent::Drink(_)))) => {
@@ -3790,6 +3877,10 @@ impl ApplicationHandler for App {
                 let size = self.state.as_ref().map_or((1, 1), |s| s.win.size());
                 self.track_still();
                 let (route, route_alpha) = self.route_line(size);
+                let through = self
+                    .through_wall()
+                    .map(|c| cell_outline(&self.cam, size, c))
+                    .unwrap_or_default();
                 let hover = self.panel_hover();
                 let hint = (self.hint.as_ref())
                     .map(|(t, p)| (t.as_str(), *p))
@@ -3854,6 +3945,17 @@ impl ApplicationHandler for App {
                     ROUTE_COLOUR,
                     route_alpha,
                     Some(ROUTE_DASH),
+                );
+                s.lines.draw(
+                    &s.win.gpu,
+                    &view,
+                    w,
+                    h,
+                    &through,
+                    THROUGH_WIDTH,
+                    THROUGH_COLOUR,
+                    THROUGH_ALPHA,
+                    Some(THROUGH_DASH),
                 );
                 let flashes = &mut self.flashes;
                 let gpu = &s.win.gpu;
