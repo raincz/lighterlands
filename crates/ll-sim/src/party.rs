@@ -136,6 +136,14 @@ pub struct Member {
     pub gun_burst: bool,
     #[serde(default)]
     pub gun_reload: u8,
+    /// It shows the sleep pose: sleep script `$13` looping (combat.md, Sleep; set and ended by
+    /// `World::sleep_tick` as `asleep` changes).
+    #[serde(default)]
+    pub sleep_pose: bool,
+    /// It is playing the wake (script `$13` past its loop) and does nothing else until its
+    /// end.
+    #[serde(default)]
+    pub waking: bool,
 }
 
 /// A fall in progress (movement.md, Landing).
@@ -260,6 +268,8 @@ impl Member {
             face_leader: false,
             gun_burst: false,
             gun_reload: 0,
+            sleep_pose: false,
+            waking: false,
         }
     }
 
@@ -502,7 +512,10 @@ impl World {
                 self.fall_tick(m);
                 continue;
             }
-            if !matches!(self.party[m].life, Life::Alive) || self.party[m].asleep {
+            if !matches!(self.party[m].life, Life::Alive) {
+                continue;
+            }
+            if self.sleep_tick(m) {
                 continue;
             }
             if self.cast_tick(m) {
@@ -538,6 +551,44 @@ impl World {
             }
         }
         self.follow_face();
+    }
+
+    /// Member `m`'s sleep pose (combat.md, Sleep: script `$13`, the tick period `$22`): put to
+    /// sleep it turns to facing 0 and loops the script's sleep frames (Shadowlands 101–102,
+    /// lying; Shadoworlds 74, sitting), a step every 35 game ticks; woken (by damage, an
+    /// order, a button) it plays the bytes after the loop (entry 6: Shadowlands 103–104,
+    /// Shadoworlds 74, 7) to its event 0, then stands. True while either holds it.
+    fn sleep_tick(&mut self, m: usize) -> bool {
+        const SLEEP: u8 = 0x13;
+        const WAKE_ENTRY: u16 = 6;
+        const PERIOD: u64 = 0x22 + 1;
+        let (asleep, pose) = (self.party[m].asleep, self.party[m].sleep_pose);
+        if asleep && !pose {
+            self.party[m].sleep_pose = true;
+            self.party[m].waking = false;
+            self.start_member_script_at(m, SLEEP, 0);
+            self.member_script_step(m);
+            return true;
+        }
+        if asleep {
+            if self.tick.is_multiple_of(PERIOD) {
+                self.member_script_step(m);
+            }
+            return true;
+        }
+        if pose {
+            self.party[m].sleep_pose = false;
+            self.party[m].waking = true;
+            self.start_member_script_at(m, SLEEP, WAKE_ENTRY);
+        }
+        if self.party[m].waking {
+            self.member_script_step(m);
+            if self.party[m].body.anim.events & 1 != 0 {
+                self.party[m].waking = false;
+            }
+            return true;
+        }
+        false
     }
 
     /// One step of member `m`'s animation script: its frame, and its facing ops (`83 f`,

@@ -293,3 +293,38 @@ fn landing_clear_of_walls() {
         );
     }
 }
+
+/// Sleep shows retail's pose (combat.md, Sleep: script `$13`): asleep at facing 0 in the
+/// sleep frames (Shadowlands 101–102, collapsed; Shadoworlds 74, sitting), stepping every 35
+/// ticks; woken it plays the rest of the script and stands, then walks again.
+#[test]
+fn sleep_pose_and_wake() {
+    for (game, sleep_frames) in [
+        (ll_sim::Game::Shadowlands, &[101u16, 102][..]),
+        (ll_sim::Game::Shadoworlds, &[74][..]),
+    ] {
+        let Some(d) = common::data(game) else {
+            continue;
+        };
+        let level = d.start_level;
+        let mut w = World::new(d, level);
+        let (x, y) = open_row(&w, 2);
+        w.spawn_wizard(level, x, y);
+        w.set_asleep(0, true);
+        for _ in 0..80 {
+            w.step();
+            let b = &w.party[0].body;
+            assert!(
+                sleep_frames.contains(&b.frame),
+                "{game:?}: frame {}",
+                b.frame
+            );
+            assert_eq!(b.facing, 0, "{game:?}");
+        }
+        w.set_asleep(0, false);
+        common::run_until(&mut w, 40, |w| !w.party[0].waking).expect("wakes");
+        assert_eq!(w.party[0].body.frame, 0, "{game:?}: stands");
+        w.order_walk(0, x + 2 * CELL, y);
+        common::run_until(&mut w, 60, |w| w.party[0].body.x != x).expect("walks again");
+    }
+}

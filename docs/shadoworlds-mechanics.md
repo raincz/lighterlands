@@ -305,6 +305,7 @@ DOS keeps the roster faces and the squad screen in `G.BLK` 0 ([shadoworlds.md](s
   - a tech level-up would give max HP + rand(3..10).
 
   **The tech level never rises:** only `add_magic_xp` `$1922A`, called only from the unreachable spell code, adds tech XP (ctrl `+0x38`). A burst gun earns 20 XP at every shot event, every 2nd tick, the skipped ones too (above): 300 XP in 30 ticks of firing, so gunners level fast **[static]**.
+- **Sleep pose:** the party's script `$13` (module `+$45A` table) is `[face0] 74 74 [jmp −4]` asleep (frame 74, sitting), then the wake `74 74 7 7 [ev0] [face4] 0`; the same structure as Shadowlands' (combat.md, Party animation scripts).
 - **Bones** (the DNA POD) weigh 1. The **altar** (41, "REGENESIS ROOM") only revives dead members from their pods (see Death, game over, saving).
 - **Weapons in the data:**
 

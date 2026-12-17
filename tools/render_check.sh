@@ -68,6 +68,9 @@ game game-sw-wizard --game sw --wizard --level 1 --ticks 5
 # weight's place); the strip at 1920x1080
 game game-sw-inventory --game sw --inventory --size 1280x720 --ticks 5
 game game-sw-strip --game sw --wizard --level 1 --companions --press 3 --hold 0:0 --kill 2 --size 1280x720 --ticks 20
+# the sleep pose (script $13): Shadowlands' collapsed members, Shadoworlds' sitting ones
+game game-sleep --game sl --wizard --level 1 --at 12.5,17.5 --companions --place 1:14.5,17.5 --place 2:12.5,19.5 --place 3:14.5,19.5 --sleep 1 --sleep 3 --size 1280x720 --ticks 3
+game game-sw-sleep --game sw --wizard --level 12 --at 5.5,2.5 --companions --place 1:7.5,2.5 --place 2:5.5,3.5 --place 3:7.5,3.5 --sleep 1 --sleep 3 --size 1280x720 --ticks 3
 game game-sw-inventory-held --game sw --wizard --level 1 --companions --chest --hold 0:5 --inventory --size 1280x720 --ticks 5
 game game-sw-hd --game sw --size 1920x1080 --ticks 5
 game game-menu --game sl --wizard --level 3 --at 22.5,49.5 --menu main --ticks 5

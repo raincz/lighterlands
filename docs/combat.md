@@ -446,7 +446,7 @@ HP = max(0, HP − d); wake if asleep
 | `$10` | pit fall | `[face0] 71 72 72 72 72 [ev0] 71` |
 | `$11` | bow shot | four entries, each `[face0] a a+1 [ev1] a+1 a+2 a+2 a+2 a+2 [face 2q+1] 0 [face 2q] [ev0] 0`: north a = 73 (q = 0), east 76 (1), south 79 (2), west 82 (3) |
 | `$12` | punch | four entries, each `[face7] jmp` to `[face0] a [ev1] a+1 a+1 a a+2 a+2 [face d] [ev0] 0`: north a = 86 (d = 0), east 90 (2), south 94 (4), west 98 (6) |
-| `$13` | sleep / wake | — |
+| `$13` | sleep / wake | `[face0] 101 102 [jmp −4]` (asleep: frames 101–102, collapsed on the floor, looping at the sleeping member's tick period `$22`), then the wake: `103 103 104 104 [ev0] [face5] 0`. Entering the wake at byte 6 is read from the script's shape **[inferred]** (`leader_wake` `$100DC` sets it) |
 
 Scripts with four directional entries start with four `83 f 84 d` jumps, and the tick picks one with `+0x1D` = 0/4/8/12.
 - **The punch is entered like the swing** **[static]**: the arrival (`$10560`–`$10572`) sets `+0x1D` = (facing & 6)·2 before choosing script 2 or, with an empty hand, `$12` (`$1057C`–`$10582`), and the punch has an entry per quarter as the swing has (above), its poses at facing 0 (frames 86–100, four a quarter, three used). An earlier reading of this page listed only the north entry's body and took the punch for single-entry, so the entry looked like a retail bug (D-F6, struck 2026-12-15: the user saw the four punches in DOSBox).

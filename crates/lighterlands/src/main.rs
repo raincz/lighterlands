@@ -150,7 +150,7 @@
 //!                     [--wizard [--at X,Y] [--tool N] [--inventory] [--press B]
 //!                     [--magic N] [--cast SPELL:X,Y] [--shoot X,Y [--gun B:R]] [--companions]
 //!                     [--place M:X,Y]... [--chest]] [--open M]... [--hold M:S]
-//!                     [--walk X,Y] [--route X,Y] [--hint X,Y] [--picker LIST] [--kill M]... [--time PHASE] [--torch]
+//!                     [--walk X,Y] [--route X,Y] [--hint X,Y] [--picker LIST] [--kill M]... [--sleep M]... [--time PHASE] [--torch]
 //!                     [--size WxH]
 //!                     [--set KEY=VALUE]... [--menu PAGE] [--music ID]
 //!                     [--title] [--saves DIR] [--save-name NAME]
@@ -187,6 +187,7 @@
 //!             walks there, the party following; in wizard mode the leader alone)
 //!   --kill M: member M dies at start, as from a blow (repeatable; a shot of the skull,
 //!             --kill 0..3 of the game over)
+//!   --sleep M: member M is put to sleep at start (repeatable; a shot of the sleep pose)
 //!   --time PHASE: the day clock at the start of PHASE (dawn, day, dusk, night; default
 //!             day, as a new game); outdoor levels show it
 //!   --torch: a new full torch, lit, into the leader's hand
@@ -293,6 +294,8 @@ struct Args {
     route: Option<(f32, f32)>,
     /// Members killed at start (they die as from a blow).
     kill: Vec<usize>,
+    /// Members asleep at start (`--sleep M`).
+    sleep: Vec<usize>,
     /// The window's size (else the settings').
     size: Option<(u32, u32)>,
     /// Settings for this run only (`--set`), as (key, value).
@@ -456,6 +459,7 @@ fn parse_args() -> Result<Args> {
                 a.route = Some((x.parse()?, y.parse()?));
             }
             "--kill" => a.kill.push(v()?.parse()?),
+            "--sleep" => a.sleep.push(v()?.parse()?),
             "--tool" => {
                 let n: usize = v()?.parse()?;
                 anyhow::ensure!((1..=TOOLS.len()).contains(&n), "--tool 1-{}", TOOLS.len());
@@ -608,6 +612,10 @@ fn main() -> Result<()> {
     for &m in &args.kill {
         anyhow::ensure!(m < world.party.len(), "--kill: no member {m}");
         world.damage_member(m, KILL_DAMAGE);
+    }
+    for &m in &args.sleep {
+        anyhow::ensure!(m < world.party.len(), "--sleep: no member {m}");
+        world.set_asleep(m, true);
     }
     if let Some((x, y)) = args.walk {
         let (x, y) = ((x * CELL as f32) as i32, (y * CELL as f32) as i32);

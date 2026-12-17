@@ -1813,7 +1813,9 @@ fn build_sprites(
         };
         // a fixed pose of a turn set (the party's swing and bow) is the set for its quarter as
         // the turned view sees it: the original drew each quarter's pose for its own view
-        let mut frame = if fixed && o.beh.creature {
+        // (not the sleep script's poses, `$13`: Shadowlands' sleep frames 101–104 lie past the
+        // punch set's used frames but inside its span, so they would turn into punch frames)
+        let mut frame = if fixed && o.beh.creature && o.anim.script != 0x13 {
             st.turned_frame(o.frame as usize, cam.quarters())
         } else {
             o.frame as usize
