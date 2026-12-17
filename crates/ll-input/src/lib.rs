@@ -43,7 +43,8 @@ pub fn pick_where(
 ) -> Option<usize> {
     let mut best: Option<(usize, f32)> = None;
     for (i, o) in world.level.objects.iter().enumerate() {
-        let shown = !(o.hidden || o.invisible || o.carried) || cam.show_hidden;
+        // carried items never, even with "show hidden" (they travel with their carrier)
+        let shown = !o.carried && (!(o.hidden || o.invisible) || cam.show_hidden);
         if !shown || o.gone || !keep(i, o) {
             continue;
         }

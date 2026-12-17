@@ -1578,10 +1578,17 @@ impl World {
                 "home",
                 "range",
             ];
+            // a plate's weights in kg, as the items' (retail counts quarter kilograms)
+            let per_kg = self.rules.rules().party.weight_units_per_kg.max(1) as f64;
             let rest: Vec<String> = p
                 .iter()
                 .filter(|(k, v)| !skip.contains(&k.as_str()) && !v.is_null())
-                .map(|(k, v)| format!("{k} {v}").to_uppercase())
+                .map(|(k, v)| match v.as_f64() {
+                    Some(n) if k.starts_with("weight_") => {
+                        format!("{k} {:.2} KG", n / per_kg).to_uppercase()
+                    }
+                    _ => format!("{k} {v}").to_uppercase(),
+                })
                 .collect();
             for chunk in rest.chunks(3) {
                 out.push(chunk.join("  "));

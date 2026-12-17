@@ -1783,10 +1783,11 @@ fn build_sprites(
             o.hidden as u32 as f32
         };
         // Objects the original doesn't draw (state bit 3, see `Object::invisible`): destroyable
-        // walls and exits (editor markers), teleporters until shown, invisible pressure plates;
-        // nor carried items (state bit 0). With "show hidden" they show tinted.
-        let invisible = o.invisible || o.carried;
-        if o.gone || ((o.hidden || invisible) && !cam.show_hidden) {
+        // walls and exits (editor markers), teleporters until shown, invisible pressure plates.
+        // With "show hidden" they show tinted. Carried items (state bit 0) never: they travel
+        // with their carrier and aren't scenery to discover.
+        let invisible = o.invisible;
+        if o.gone || o.carried || ((o.hidden || invisible) && !cam.show_hidden) {
             continue;
         }
         // with "show hidden", also tint wall bricks: secret switches drawn to blend into the wall

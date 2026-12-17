@@ -718,6 +718,7 @@ fn main() -> Result<()> {
             cam.tick_alpha = 1.0;
         }
         cam.residual = session.residual_light(world.data.game);
+        cam.show_hidden = session.show_hidden();
         cam.cut_from = cut_cell(&world);
         let reach = session.give_reach();
         world.rules.rules_mut().items.give_reach = [reach, reach];
@@ -1924,6 +1925,7 @@ impl App {
         // there at once
         // (the improvement can be turned off: retail draws them at their tick positions)
         self.cam.residual = self.settings.residual_light(self.world.data.game);
+        self.cam.show_hidden = self.settings.show_hidden();
         self.cam.cut_from = cut_cell(&self.world);
         self.cam.tick_alpha = if self.settings.smooth_motion() {
             (self.acc * self.tick_hz()).clamp(0.0, 1.0)

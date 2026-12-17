@@ -85,6 +85,7 @@ pub enum Id {
     ChestStorage,
     RoutePreview,
     TickRate,
+    ShowHidden,
 }
 
 /// One setting: how it is stored, shown and offered.
@@ -131,7 +132,7 @@ const VOLUMES: &[(&str, &str)] = &[
 ];
 
 /// Every setting, in menu order within its page.
-pub const SETTINGS: [Setting; 17] = [
+pub const SETTINGS: [Setting; 18] = [
     // read by main.rs (`App::apply_window`): at start and when changed
     Setting {
         id: Id::WindowMode,
@@ -366,6 +367,17 @@ pub const SETTINGS: [Setting; 17] = [
         help: "THE GAME'S SPEED, AS A MULTIPLE OF RETAIL'S",
         inert: false,
     },
+    // read every frame by main.rs (`Camera::show_hidden`: drawn and picked); the editor's H
+    Setting {
+        id: Id::ShowHidden,
+        key: "show_hidden",
+        label: "SHOW HIDDEN",
+        group: Group::Debug,
+        choices: &[("off", "OFF"), ("on", "ON")],
+        default: 0,
+        help: "DRAW AND INSPECT HIDDEN OBJECTS, TINTED",
+        inert: false,
+    },
 ];
 
 impl Id {
@@ -477,6 +489,12 @@ impl Settings {
     /// PATHFINDING: the party's walks find their way (D-C3).
     pub fn pathfinding(&self) -> bool {
         self.get(Id::Pathfinding) == 0
+    }
+
+    /// SHOW HIDDEN (DEBUG): hidden and never-drawn objects (invisible plates, hidden
+    /// teleporters, secret passages) drawn tinted and pickable, so INSPECT reaches them.
+    pub fn show_hidden(&self) -> bool {
+        self.get(Id::ShowHidden) == 1
     }
 
     /// TICK RATE: the multiple of the game's retail tick rate the game runs at.
