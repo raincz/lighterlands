@@ -188,6 +188,30 @@ pub fn view_pick(
     }
 }
 
+/// The point a torch would hang at for a click at window pixel `cursor` on a wall face (not
+/// cut): on the face the pointer is on, where it points along the wall
+/// (`ll_sim::items::mount_point`; retail's put on a wall face, `$B50A`, D-C32 for the faces
+/// retail never shows). None off a wall face.
+pub fn mount_click(
+    world: &World,
+    cam: &Camera,
+    size: (u32, u32),
+    cursor: (f32, f32),
+) -> Option<(i32, i32)> {
+    let hit = wall_hit(world, cam, size, cursor)?;
+    let (from_low, along) = if hit.west {
+        (hit.front.x < hit.at.x, hit.at.y)
+    } else {
+        (hit.front.y < hit.at.y, hit.at.x)
+    };
+    Some(ll_sim::items::mount_point(
+        hit.cell,
+        hit.west,
+        from_low,
+        (along * CELL as f32) as i32,
+    ))
+}
+
 /// The first wall face (not cut) the ray through window pixel `cursor` meets (`view_pick`).
 struct WallHit {
     /// Just in front of the wall, on the viewer's side (cells).

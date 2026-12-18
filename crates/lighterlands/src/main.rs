@@ -200,6 +200,10 @@
 //!   --time PHASE: the day clock at the start of PHASE (dawn, day, dusk, night; default
 //!             day, as a new game); outdoor levels show it
 //!   --torch: a new full torch, lit, into the leader's hand
+//!   --yaw DEG: the shot's view turned DEG degrees (as Q/E turn it)
+//!   --mount X,Y: as --torch, then the leader hangs it on the wall at X,Y (cells: a torch
+//!             point, `ll_sim::items::mount_point`) during the setup and is put back at its
+//!             start
 //!   --size WxH: a window of this size for this run (over the settings' mode and size)
 //!   --set KEY=VALUE: a setting for this run only, as the settings file writes it
 //!             (e.g. --set player_panel_scale=3, --set plaque_scale=auto)
@@ -281,6 +285,10 @@ struct Args {
     spells_tab: bool,
     /// A new lit torch into the leader's hand.
     torch: bool,
+    /// The shot's view turned this far (radians).
+    yaw: Option<f32>,
+    /// The leader hangs a new lit torch on the wall here (cells).
+    mount: Option<(f32, f32)>,
     /// The item on the cursor at start: member, slot.
     hold: Option<(usize, usize)>,
     /// The wizard's magic level (else the rules' `wizard.magic_level`).
@@ -344,6 +352,7 @@ impl Args {
             || !self.open.is_empty()
             || self.hold.is_some()
             || self.torch
+            || self.mount.is_some()
             || self.walk.is_some()
             || self.hint.is_some()
             || self.picker.is_some()
@@ -433,6 +442,12 @@ fn parse_args() -> Result<Args> {
                 a.spells_tab = t == "spells";
             }
             "--torch" => a.torch = true,
+            "--yaw" => a.yaw = Some(v()?.parse::<f32>()?.to_radians()),
+            "--mount" => {
+                let s = v()?;
+                let (x, y) = s.split_once(',').context("--mount X,Y")?;
+                a.mount = Some((x.parse()?, y.parse()?));
+            }
             "--hold" => {
                 let s = v()?;
                 let (m, k) = s.split_once(':').context("--hold M:S")?;
@@ -649,8 +664,28 @@ fn main() -> Result<()> {
     if let Some(p) = args.time {
         world.set_time(p);
     }
-    if args.torch {
+    if args.torch || args.mount.is_some() {
         torch_at_start(&mut world)?;
+    }
+    if let Some((x, y)) = args.mount {
+        let m = world.leader;
+        let (lv, back) = (
+            world.party[m].level,
+            (world.party[m].body.x, world.party[m].body.y),
+        );
+        anyhow::ensure!(
+            world.order_mount(m, at_cells(x), at_cells(y)),
+            "--mount: no torch can hang at {x},{y}"
+        );
+        // hung during the setup, the leader then back where it stood, out of the way
+        for _ in 0..600 {
+            let mb = &world.party[m];
+            if mb.order.is_none() && mb.acting.is_none() && mb.target.is_none() {
+                break;
+            }
+            world.step();
+        }
+        world.move_member_to(m, lv, back.0, back.1);
     }
     for &m in &args.kill {
         anyhow::ensure!(m < world.party.len(), "--kill: no member {m}");
@@ -728,6 +763,9 @@ fn main() -> Result<()> {
         let gpu = ll_render::headless_gpu()?;
         let mut r = Renderer::new(&gpu, &args.data, ll_render::COLOR_FORMAT)?;
         let mut cam = initial_camera(&world);
+        if let Some(y) = args.yaw {
+            cam.yaw = y;
+        }
         if !session.smooth_motion() {
             cam.tick_alpha = 1.0;
         }
@@ -1402,6 +1440,8 @@ enum WorldClick {
     PutOrThrow((i32, i32)),
     /// The attack/use cursor at a floor point: a bow shoots there, else a walk.
     ShootOrWalk((i32, i32)),
+    /// Hang the torch (on the cursor or in the hand) on the wall there (`World::order_mount`).
+    Mount((i32, i32)),
 }
 
 /// What a click would launch, for the aiming line (design.md, Aiming): `who` launches
@@ -2902,6 +2942,9 @@ impl App {
             if let Some(i) = self.intent() {
                 return Some(WorldClick::Intent(i));
             }
+            if let Some(p) = self.mount_here(&sight, self.settings.walk_to_drop()) {
+                return Some(WorldClick::Mount(p));
+            }
             if self.held.is_some() {
                 // put it down there: walking there with WALK TO DROP (D-C22), else only
                 // within reach of where the member stands (retail's put, `$B4E4`)
@@ -2942,6 +2985,10 @@ impl App {
             (Mode::AttackUse, _) => floor.map(|f| WorldClick::ShootOrWalk(f.point)),
             // a put on the floor near, else a throw toward any point (D-C31)
             (Mode::PutThrow, _) if item => {
+                // a torch on a wall face within reach hangs there (`$B50A`)
+                if let Some(p) = self.mount_here(&sight, false) {
+                    return Some(WorldClick::Mount(p));
+                }
                 let p = self.free_aim(me)?;
                 if self.world.put_near(me, p.0, p.1) {
                     floor
@@ -3049,6 +3096,7 @@ impl App {
                 return (!self.world.can_shoot(me)).then_some((me, p));
             }
             WorldClick::Put(p) => Act::Put(p.0, p.1),
+            WorldClick::Mount(p) => Act::Mount(p.0, p.1),
             WorldClick::Intent(i) => match i {
                 Intent::Read(i) => Act::Read(i),
                 Intent::Attack(i) => Act::Attack(i),
@@ -3117,7 +3165,10 @@ impl App {
             WorldClick::Intent(Intent::Read(_) | Intent::Drink(_)) => Some(Mode::Examine),
             WorldClick::Walk(_) => Some(Mode::Walk),
             WorldClick::Formation(_) => Some(Mode::Formation),
-            WorldClick::Put(_) | WorldClick::PutOrThrow(_) | WorldClick::ShootOrWalk(_) => None,
+            WorldClick::Put(_)
+            | WorldClick::PutOrThrow(_)
+            | WorldClick::ShootOrWalk(_)
+            | WorldClick::Mount(_) => None,
         }
     }
 
@@ -3135,7 +3186,7 @@ impl App {
             Act::Take(_) | Act::Operate(_) => Some(Mode::Take),
             Act::Use(_) | Act::Attack(_) | Act::Shoot(..) | Act::Cast(_) => Some(Mode::AttackUse),
             Act::Examine(_) | Act::Read(_) => Some(Mode::Examine),
-            Act::Put(..) | Act::Throw(..) => None,
+            Act::Put(..) | Act::Throw(..) | Act::Mount(..) => None,
         };
         if let Some((a, _)) = mb.acting {
             return Some(of(a));
@@ -3185,6 +3236,7 @@ impl App {
                 true
             }
             WorldClick::Put((x, y)) => self.bring_to_hand() && self.world.order_put(me, x, y),
+            WorldClick::Mount((x, y)) => self.bring_to_hand() && self.world.order_mount(me, x, y),
             WorldClick::PutOrThrow((x, y)) => {
                 self.bring_to_hand() && self.world.order_put_or_throw(me, x, y)
             }
@@ -3431,6 +3483,27 @@ impl App {
         };
         let kind = self.world.level.objects[item].item_kind();
         matches!(kind, Some(ItemKind::Scroll | ItemKind::Book)).then_some(item)
+    }
+
+    /// Where the torch a click would hang is to go (`WorldClick::Mount`; interaction.md, Put
+    /// or throw; D-C32): with the pointer on a wall face whose point in front the leader sees
+    /// (`ll_input::mount_click`), the torch on the cursor, else in the hand (the context
+    /// cursor: only one on the cursor, with ITEMS AS CURSOR), where `World::can_mount` lets
+    /// it hang, within put reach (retail's near, `World::put_near`) unless `anywhere` (WALK
+    /// TO DROP, D-C22).
+    fn mount_here(&self, sight: &ll_input::Sight, anywhere: bool) -> Option<(i32, i32)> {
+        let me = self.actor();
+        let item = match self.held {
+            Some((m, p)) => self.world.item_at(m, p)?,
+            None if self.mode().is_some() => self.world.slot(me, HAND)?,
+            None => return None,
+        };
+        let (size, c) = self.world_cursor()?;
+        let p = ll_input::mount_click(&self.world, &self.cam, size, c)?;
+        (sight.sees(p.0, p.1)
+            && self.world.can_mount(item, p.0, p.1)
+            && (anywhere || self.world.put_near(me, p.0, p.1)))
+        .then_some(p)
     }
 
     /// The point a ranged click at the cursor aims at for member `m` (design.md, Aiming;

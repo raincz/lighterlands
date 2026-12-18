@@ -1087,3 +1087,79 @@ fn storage_boxes_of_every_carried_container() {
     assert_eq!(w.content(theirs, 0), Some(key));
     assert!(!w.move_item((0, In(b, 3)), (1, In(a, 0))), "not theirs");
 }
+
+/// interaction.md, Put or throw (`$B50A`, `$13B62`, `$13CA2`); D-C32: a torch hangs on any
+/// wall face, at the point given: the member walks `$60` in front of it and mounts it, lit;
+/// there it never burns, and a take gets it back. Retail's two faces (south, west) and the
+/// two the turning view adds (north, east), each drawn with its wall's frames. Nothing hangs
+/// where a wall object already hangs, off a wall, or if it isn't a torch.
+#[test]
+fn a_torch_hangs_on_any_wall_face() {
+    use ll_sim::items::{WallFace, mount_point};
+    let faces = [
+        // the room's north wall seen from the south, its south wall from the north, its west
+        // wall from the east, its east wall from the west
+        (
+            mount_point((5, 1), false, false, at(5.5)),
+            WallFace::South,
+            0,
+        ),
+        (
+            mount_point((7, 7), false, true, at(7.25)),
+            WallFace::North,
+            0,
+        ),
+        (mount_point((1, 3), true, false, at(3.5)), WallFace::East, 4),
+        (
+            mount_point((25, 4), true, true, at(4.75)),
+            WallFace::West,
+            4,
+        ),
+    ];
+    for (p, face, frames) in faces {
+        let Some(mut w) = common::kitted_wizard_in(ROOM, 12.5, 3.5) else {
+            return;
+        };
+        w.rotate_ring(0, 1);
+        let torch = w.slot(0, HAND).unwrap();
+        assert!(w.toggle_torch(0));
+        assert_eq!(WallFace::of(p.0, p.1), Some(face), "{face:?}");
+        assert!(w.order_mount(0, p.0, p.1), "{face:?}");
+        run_order(&mut w, 0, 400);
+        let o = &w.level.objects[torch];
+        assert!(!o.carried && o.on_wall(), "{face:?}: hung");
+        assert_eq!(obj(&w, torch), p);
+        assert!(o.lit);
+        assert_eq!(o.frame & !3, frames, "{face:?}: its wall's frames");
+        assert_ne!(w.slot(0, HAND), Some(torch));
+        let fuel = o.charges;
+        for _ in 0..1000 {
+            w.step();
+        }
+        assert_eq!(
+            w.level.objects[torch].charges, fuel,
+            "{face:?}: never burns"
+        );
+        // the cell in front is lit by it (the light field: party.md, Light)
+        let c = (p.0 >> 8, p.1 >> 8);
+        assert!(w.level.light(c.0, c.1) > 0, "{face:?}: lights its cell");
+        // another torch can't hang at the same point; a take gets it back
+        let spare = give(&mut w, 0, "ttorch", 5, json!({"charges": 30}));
+        assert!(!w.can_mount(spare, p.0, p.1));
+        assert!(w.order_take(0, torch));
+        run_order(&mut w, 0, 400);
+        assert!(w.level.objects[torch].carried, "{face:?}: taken back");
+    }
+    let Some(mut w) = common::kitted_wizard_in(ROOM, 12.5, 3.5) else {
+        return;
+    };
+    let scroll = give(&mut w, 0, "tscroll", 6, json!({"spell": 0, "charges": 50}));
+    let p = mount_point((5, 1), false, false, at(5.5));
+    assert!(!w.can_mount(scroll, p.0, p.1), "a scroll doesn't hang");
+    let torch = give(&mut w, 0, "ttorch", 7, json!({"charges": 30}));
+    let mid = mount_point((9, 4), false, false, at(9.5));
+    assert!(!w.can_mount(torch, mid.0, mid.1), "no wall in mid-room");
+    // the point keeps off the corners
+    let q = mount_point((5, 1), false, false, at(5.99));
+    assert_eq!(q.0 & 0xff, 0xc0);
+}

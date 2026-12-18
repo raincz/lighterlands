@@ -126,6 +126,88 @@ pub enum Act {
     Shoot(i32, i32),
     /// Cast a spell (command 8, `crate::magic`): at once, no walk.
     Cast(crate::magic::CastOrder),
+    /// Hang the hand torch on a wall at this point (command 2 on a wall face, `$13CA2`):
+    /// walk to `$60` in front of the face, then mount it (`WallFace`).
+    Mount(i32, i32),
+}
+
+/// The wall face a wall torch hangs on, read from its position as retail places them
+/// (engine.md, Torches): on an east-west wall's south face its point lies on the wall's line
+/// (y fraction 0), on a north-south wall's west face just short of it (x fraction 0.875):
+/// either way in the cell in front of the face, which its light falls on. Retail's fixed view
+/// shows only those two faces; the turning view shows the other two, which mirror them
+/// (D-C32): the north face at y fraction 0.875, the east face at x fraction 0. Along the wall a
+/// mounted point keeps 1/8 cell off the corners (`mount_point`), so the four never collide.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WallFace {
+    South,
+    West,
+    North,
+    East,
+}
+
+impl WallFace {
+    /// The face a torch at (x, y) hangs on (retail's two tested first, as their data has
+    /// torches anywhere along the wall).
+    pub fn of(x: i32, y: i32) -> Option<WallFace> {
+        let (fx, fy) = (x & 0xff, y & 0xff);
+        let inner = |f: i32| (0x20..=0xc0).contains(&f);
+        if fy == 0 {
+            Some(WallFace::South)
+        } else if fx == 0xe0 {
+            Some(WallFace::West)
+        } else if fy == 0xe0 && inner(fx) {
+            Some(WallFace::North)
+        } else if fx == 0 && inner(fy) {
+            Some(WallFace::East)
+        } else {
+            None
+        }
+    }
+
+    /// On an east-west wall (drawn with a torch's x-edge frames), else north-south.
+    pub fn along_x(self) -> bool {
+        matches!(self, WallFace::South | WallFace::North)
+    }
+
+    /// The way out of the face, into the room in front of it.
+    fn outward(self) -> (i32, i32) {
+        match self {
+            WallFace::South => (0, 1),
+            WallFace::North => (0, -1),
+            WallFace::West => (-1, 0),
+            WallFace::East => (1, 0),
+        }
+    }
+
+    /// The cell in front of the face and the wall's edge: the cell whose west (`true`) or
+    /// north edge the wall stands on.
+    fn wall_of(self, x: i32, y: i32) -> ((i32, i32), (i32, i32), bool) {
+        let (cx, cy) = (x >> 8, y >> 8);
+        match self {
+            WallFace::South => ((cx, cy), (cx, cy), false),
+            WallFace::North => ((cx, cy), (cx, cy + 1), false),
+            WallFace::West => ((cx, cy), (cx + 1, cy), true),
+            WallFace::East => ((cx, cy), (cx, cy), true),
+        }
+    }
+}
+
+/// The point a torch hung on wall edge `cell` (its west edge when `west`, else its north
+/// edge) hangs at, on the face toward `from_low` (seen from the low-x or low-y side, else the
+/// high side), at `along` (position units along the wall's line, kept on the 1/8 lattice and
+/// 1/8 cell off the corners).
+pub fn mount_point(cell: (i32, i32), west: bool, from_low: bool, along: i32) -> (i32, i32) {
+    let base = if west { cell.1 } else { cell.0 } * crate::CELL;
+    let along = base + snap(along - base).clamp(0x20, 0xc0);
+    match (west, from_low) {
+        // the west face, just short of the line; the east face, on it
+        (true, true) => (cell.0 * crate::CELL - 0x20, along),
+        (true, false) => (cell.0 * crate::CELL, along),
+        // the north face, just short of the line; the south face, on it
+        (false, true) => (along, cell.1 * crate::CELL - 0x20),
+        (false, false) => (along, cell.1 * crate::CELL),
+    }
 }
 
 /// An order on its way: walking to `at`, then `act`.
@@ -154,9 +236,10 @@ impl Object {
         self.thrown.is_some()
     }
 
-    /// On a north wall (its position on a cell's north edge), else a west wall.
+    /// On an east-west wall (`WallFace::along_x`; retail: its position on a cell's north
+    /// edge), else a north-south wall.
     fn north_wall(&self) -> bool {
-        self.y & 0xff == 0
+        WallFace::of(self.x, self.y).map_or(self.y & 0xff == 0, WallFace::along_x)
     }
 }
 
@@ -499,6 +582,48 @@ impl World {
         self.slot(m, HAND).is_some() && self.order(m, Act::Put(snap(x), snap(y)))
     }
 
+    /// Can `item` hang on a wall at (x, y) (`mount_point`)? Retail's put on a wall face
+    /// (`ui_mode_put_throw` `$B50A`–`$B52C`): only a wall-mountable item (module `+0x24`
+    /// bit 3: the torch), and not where another wall object hangs at exactly that point
+    /// (`find_wall_item_at` `$13B62`). Also: a wall stands there and the cell in front is
+    /// floor (retail's click guarantees both).
+    pub fn can_mount(&self, item: usize, x: i32, y: i32) -> bool {
+        let Some(o) = self.level.objects.get(item) else {
+            return false;
+        };
+        if o.item_kind() != Some(ItemKind::Torch) {
+            return false;
+        }
+        let Some(face) = WallFace::of(x, y) else {
+            return false;
+        };
+        let (front, wall, west) = face.wall_of(x, y);
+        let lvl = &self.level;
+        let walled = lvl.tile(wall.0, wall.1).is_some_and(|t| {
+            if west {
+                t.west.is_some() || t.block_west
+            } else {
+                t.north.is_some() || t.block_north
+            }
+        });
+        let floor = lvl
+            .tile(front.0, front.1)
+            .is_some_and(|t| t.floor.is_some());
+        let taken = lvl.objects.iter().enumerate().any(|(j, p)| {
+            j != item && p.on_wall() && !p.gone && !p.carried && (p.x, p.y) == (x, y)
+        });
+        walled && floor && !taken
+    }
+
+    /// Hang the hand torch on a wall at (x, y) (`mount_point`; command 2 on a wall face,
+    /// `party_put_down` `$13CA2` with ctrl `+0x2A` bit 1 or 2): the member walks to `$60` in
+    /// front of the face, then mounts it, lit or not; there it never burns. Refused unless
+    /// `can_mount`.
+    pub fn order_mount(&mut self, m: usize, x: i32, y: i32) -> bool {
+        self.slot(m, HAND).is_some_and(|i| self.can_mount(i, x, y))
+            && self.order(m, Act::Mount(x, y))
+    }
+
     /// Pull lever or brick `i` (command 3).
     pub fn order_operate(&mut self, m: usize, i: usize) -> bool {
         self.can_operate(i) && self.order(m, Act::Operate(i))
@@ -596,6 +721,10 @@ impl World {
                 self.approach(i)?
             }
             Act::Put(x, y) | Act::Throw(x, y) | Act::Shoot(x, y) => ((x, y), false),
+            Act::Mount(x, y) => {
+                let (dx, dy) = WallFace::of(x, y)?.outward();
+                ((x + dx * 0x60, y + dy * 0x60), true)
+            }
             Act::Cast(c) => (c.point, false),
             // a creature that died or went meanwhile drops the order that waited for it
             Act::Attack(i) => {
@@ -623,6 +752,13 @@ impl World {
             return Some(((snap(o.x), snap(o.y)), false));
         }
         let d = o.beh.approach.unwrap_or(0x60) as i32;
+        // a wall torch: out of its face, whichever of the four (D-C32)
+        if o.mount == Mount::WallUpright
+            && let Some(face) = WallFace::of(o.x, o.y)
+        {
+            let (dx, dy) = face.outward();
+            return Some(((snap(o.x + dx * d), snap(o.y + dy * d)), true));
+        }
         let at = if o.north_wall() {
             (snap(o.x), snap(o.y + d))
         } else {
@@ -768,6 +904,11 @@ impl World {
             }
             _ => None,
         };
+        // a mount: by the face's wall (D-C32's two new faces take the same two poses)
+        let side = match o.act {
+            Act::Mount(x, y) => WallFace::of(x, y).map(|f| !f.along_x()),
+            _ => side,
+        };
         let script = match (side, o.act) {
             (Some(false), _) => 7,
             (Some(true), _) => 8,
@@ -797,6 +938,7 @@ impl World {
             Act::Examine(i) => self.examine(m, i),
             Act::Read(i) => self.read = Some(i),
             Act::Throw(x, y) => self.throw_hand(m, x, y),
+            Act::Mount(x, y) => self.mount_hand(m, x, y),
             // attacks and casts run in their own ticks, never as an item action
             Act::Attack(_) | Act::Shoot(..) | Act::Cast(_) => {}
         }
@@ -898,6 +1040,27 @@ impl World {
                 p.touched = true;
             }
         }
+        self.carry_sync();
+    }
+
+    /// Hang member `m`'s hand item on the wall at (x, y) (`Act::Mount`), if it still can
+    /// (`can_mount`, things as they are now); else nothing.
+    fn mount_hand(&mut self, m: usize, x: i32, y: i32) {
+        match self.slot(m, HAND) {
+            Some(i) if self.can_mount(i, x, y) => {}
+            _ => return,
+        }
+        let Some(i) = self.shift_out(m) else {
+            return;
+        };
+        let o = &mut self.level.objects[i];
+        o.carried = false;
+        o.thrown = None;
+        o.x = x;
+        o.y = y;
+        o.mount = Mount::WallUpright;
+        o.burn = 0;
+        o.frame = torch_frame(o);
         self.carry_sync();
     }
 

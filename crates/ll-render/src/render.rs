@@ -2386,12 +2386,16 @@ fn placement(o: &ll_sim::Object, lies_flat: bool) -> (u32, [f32; 3], f32) {
     let near = |a: f32, b: f32| (a - b).abs() < 0.07;
     // Torches are upright objects: an imposter at the wall line, with its depth taken from a
     // plane just off the wall on the room side (modes 6/7), so it never cuts into the wall.
+    // The face is read from the position as the sim reads it (`ll_sim::items::WallFace`):
+    // retail's south and west faces, and the north and east faces the turning view adds.
     if o.mount == Mount::WallUpright {
-        if near(fy, 0.0) {
-            return (6, [x, 0.0, y.round()], 0.03);
-        }
-        if near(fx, 0.875) {
-            return (7, [x.ceil(), 0.0, y], -0.03);
+        use ll_sim::items::WallFace;
+        match WallFace::of(o.x, o.y) {
+            Some(WallFace::South) => return (6, [x, 0.0, y.round()], 0.03),
+            Some(WallFace::West) => return (7, [x.ceil(), 0.0, y], -0.03),
+            Some(WallFace::North) => return (6, [x, 0.0, y.ceil()], -0.03),
+            Some(WallFace::East) => return (7, [x.floor(), 0.0, y], 0.03),
+            None => {}
         }
     }
     let edge = o.mount == Mount::Edge;
