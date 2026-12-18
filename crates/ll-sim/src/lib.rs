@@ -5,6 +5,7 @@
 //!
 //! Positions are in the original's units: 1/256 of a map cell.
 
+pub mod aim;
 pub mod anim;
 pub mod attack;
 pub mod behaviour;

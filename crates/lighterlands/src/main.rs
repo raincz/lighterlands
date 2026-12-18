@@ -188,6 +188,8 @@
 //!             in the view, a hover's on a player panel), what the sheets light under it,
 //!             and on a wall the leader's walk would go through, the outline of its target
 //!   --route X,Y: the shot shows the route preview of a walk by the leader to X,Y (cells)
+//!   --aim X,Y: the shot shows the aiming line of an arrow the leader would shoot toward
+//!             X,Y (cells; locked onto the eight ways as a click's), whatever it holds
 //!   --walk X,Y: a formation walk to X,Y (cells) at start, as a left-leg click (the leader
 //!             walks there, the party following; in wizard mode the leader alone)
 //!   --kill M: member M dies at start, as from a blow (repeatable; a shot of the skull,
@@ -301,6 +303,8 @@ struct Args {
     /// A shot shows the route preview the leader would walk to here (cells), whatever the
     /// ROUTE PREVIEW setting.
     route: Option<(f32, f32)>,
+    /// A shot shows the aiming line of an arrow from the leader toward here (cells).
+    aim: Option<(f32, f32)>,
     /// Members killed at start (they die as from a blow).
     kill: Vec<usize>,
     /// Members hurt at start, as from a blow: member, damage (`--hurt M:D`).
@@ -344,6 +348,7 @@ impl Args {
             || self.hint.is_some()
             || self.picker.is_some()
             || self.route.is_some()
+            || self.aim.is_some()
             || !self.kill.is_empty()
             || !self.hurt.is_empty()
             || self.time.is_some()
@@ -471,6 +476,11 @@ fn parse_args() -> Result<Args> {
                 let s = v()?;
                 let (x, y) = s.split_once(',').context("--route X,Y")?;
                 a.route = Some((x.parse()?, y.parse()?));
+            }
+            "--aim" => {
+                let s = v()?;
+                let (x, y) = s.split_once(',').context("--aim X,Y")?;
+                a.aim = Some((x.parse()?, y.parse()?));
             }
             "--kill" => a.kill.push(v()?.parse()?),
             "--hurt" => {
@@ -779,6 +789,20 @@ fn main() -> Result<()> {
                     ROUTE_ALPHA,
                     Some(ROUTE_DASH),
                 );
+            }
+            if let Some((x, y)) = args.aim
+                && let Some(mb) = world.party.get(world.leader)
+            {
+                let at = ll_sim::aim::snap_aim((mb.body.x, mb.body.y), (at_cells(x), at_cells(y)));
+                let shot = AimShot {
+                    who: world.leader,
+                    launch: ll_sim::aim::Launch::Bow,
+                    at,
+                };
+                if let Some(a) = aim_line(&world, &cam, size, shot) {
+                    let l = ll_render::lines::Lines::new(&gpu, fmt);
+                    draw_aim(&l, &gpu, view, size, &a);
+                }
             }
             // the pointer on a wall a walk would go through: the outline of where it goes
             // (as `App::through_wall`, for the leader's walk)
@@ -1380,6 +1404,15 @@ enum WorldClick {
     ShootOrWalk((i32, i32)),
 }
 
+/// What a click would launch, for the aiming line (design.md, Aiming): `who` launches
+/// `launch` toward `at` (position units).
+#[derive(Clone, Copy, Debug)]
+struct AimShot {
+    who: usize,
+    launch: ll_sim::aim::Launch,
+    at: (i32, i32),
+}
+
 /// The wizard's cursor tools, in panel order (key = position + 1).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Tool {
@@ -1569,6 +1602,104 @@ fn route_screen(cam: &Camera, (w, h): (u32, u32), pts: &[(i32, i32)]) -> Vec<(f3
     }
     corners.push(prev);
     corners.into_iter().map(screen).collect()
+}
+
+/// The aiming line (design.md, Aiming): a dashed stroke thicker than the route preview's, in
+/// red (all but absent from the ambient colours), ending in a filled arrowhead: a direction,
+/// not a destination.
+const AIM_WIDTH: f32 = 2.4;
+const AIM_DASH: (f32, f32) = (8.0, 5.0);
+const AIM_COLOUR: [u8; 3] = [0xE8, 0x1E, 0x1E];
+const AIM_ALPHA: f32 = 0.9;
+/// The arrowhead's length and half width, in window pixels.
+const AIM_HEAD: (f32, f32) = (13.0, 6.0);
+
+/// An aiming line in window pixels (`aim_line`).
+struct AimLine {
+    stroke: Vec<(f32, f32)>,
+    head: [(f32, f32); 3],
+}
+
+/// The aiming line for `shot`: from where it leaves the shooter's figure on the floor
+/// (`ROUTE_FIGURE`) along its exact flight (`World::trace_launch`) to where it would stop,
+/// counting only what the player can see stop it: walls, members, furniture, stairs and
+/// teleporters, and creatures in lit cells (a creature in the dark doesn't end the line, as
+/// the hints don't name it).
+fn aim_line(world: &World, cam: &Camera, (w, h): (u32, u32), shot: AimShot) -> Option<AimLine> {
+    let counts = |_: usize, o: &ll_sim::world::Object| {
+        !o.beh.monster
+            || world
+                .level
+                .light(o.x.div_euclid(CELL), o.y.div_euclid(CELL))
+                > 0
+    };
+    let t = world.trace_launch(shot.who, shot.launch, shot.at, counts)?;
+    let body = world.party.get(shot.who)?.body.clone();
+    let vp = cam.view_proj(w, h);
+    let screen = |p: (i32, i32)| {
+        let q = vp.project_point3(ll_render::glam::Vec3::new(
+            p.0 as f32 / CELL as f32,
+            0.0,
+            p.1 as f32 / CELL as f32,
+        ));
+        ((q.x + 1.0) * 0.5 * w as f32, (1.0 - q.y) * 0.5 * h as f32)
+    };
+    let feet = screen((body.x, body.y));
+    let (a, tip) = (screen(t.from), screen(t.to));
+    // the direction on screen: the velocity's, so a line stopped at once still points
+    let ahead = screen((body.x + t.v.0 * 16, body.y + t.v.1 * 16));
+    let (dx, dy) = (ahead.0 - feet.0, ahead.1 - feet.1);
+    let len = dx.hypot(dy);
+    if len < 1e-3 {
+        return None;
+    }
+    let (ux, uy) = (dx / len, dy / len);
+    let (hl, hw) = AIM_HEAD;
+    let base = (tip.0 - ux * hl, tip.1 - uy * hl);
+    let head = [
+        tip,
+        (base.0 - uy * hw, base.1 + ux * hw),
+        (base.0 + uy * hw, base.1 - ux * hw),
+    ];
+    // the stroke leaves the figure first (it is drawn over everything)
+    let (fw, fh) = (ROUTE_FIGURE.0 * cam.zoom, ROUTE_FIGURE.1 * cam.zoom);
+    let on_figure =
+        |q: (f32, f32)| (q.0 - feet.0).abs() < fw && q.1 > feet.1 - fh && q.1 < feet.1 + fw / 2.0;
+    let span = (base.0 - a.0) * ux + (base.1 - a.1) * uy;
+    let mut start = a;
+    let mut k = 0.0;
+    while k < span && on_figure(start) {
+        k += 1.0;
+        start = (a.0 + ux * k, a.1 + uy * k);
+    }
+    let stroke = if k < span {
+        vec![start, base]
+    } else {
+        Vec::new()
+    };
+    Some(AimLine { stroke, head })
+}
+
+/// Draw an aiming line (`aim_line`).
+fn draw_aim(
+    lines: &ll_render::lines::Lines,
+    gpu: &ll_render::Gpu,
+    view: &ll_render::wgpu::TextureView,
+    (w, h): (u32, u32),
+    a: &AimLine,
+) {
+    lines.draw(
+        gpu,
+        view,
+        w,
+        h,
+        &a.stroke,
+        AIM_WIDTH,
+        AIM_COLOUR,
+        AIM_ALPHA,
+        Some(AIM_DASH),
+    );
+    lines.triangle(gpu, view, w, h, a.head, AIM_COLOUR, AIM_ALPHA);
 }
 
 /// Cells to position units.
@@ -2803,10 +2934,23 @@ impl App {
             | (Mode::Examine, Some(i @ (Intent::Read(_) | Intent::Drink(_)))) => {
                 Some(WorldClick::Intent(i))
             }
+            // a bow or gun that can fire shoots at any point: the click sets only a
+            // direction (D-C31); else retail's walk to a visible floor point
+            (Mode::AttackUse, _) if self.world.can_shoot(me) => {
+                self.free_aim(me).map(WorldClick::ShootOrWalk)
+            }
             (Mode::AttackUse, _) => floor.map(|f| WorldClick::ShootOrWalk(f.point)),
-            (Mode::PutThrow, _) => floor
-                .filter(|f| item && (f.puts() || !self.world.put_near(me, f.point.0, f.point.1)))
-                .map(|f| WorldClick::PutOrThrow(f.point)),
+            // a put on the floor near, else a throw toward any point (D-C31)
+            (Mode::PutThrow, _) if item => {
+                let p = self.free_aim(me)?;
+                if self.world.put_near(me, p.0, p.1) {
+                    floor
+                        .filter(|f| f.puts())
+                        .map(|f| WorldClick::PutOrThrow(f.point))
+                } else {
+                    Some(WorldClick::PutOrThrow(p))
+                }
+            }
             _ => None,
         }
     }
@@ -3289,12 +3433,78 @@ impl App {
         matches!(kind, Some(ItemKind::Scroll | ItemKind::Book)).then_some(item)
     }
 
+    /// The point a ranged click at the cursor aims at for member `m` (design.md, Aiming;
+    /// D-C31): the floor under the pointer anywhere on the map, seen or not, in front of a
+    /// wall face clicked (`ll_input::view_point`), then on the lattice and locked onto the
+    /// eight ways (`aim_from`).
+    fn free_aim(&self, m: usize) -> Option<(i32, i32)> {
+        let (size, c) = self.world_cursor()?;
+        let p = ll_input::view_point(&self.world, &self.cam, size, c);
+        Some(self.aim_from(m, (at_cells(p.x), at_cells(p.y))))
+    }
+
+    /// Point `p` as an aim from where member `m` stands (`ll_sim::aim::snap_aim`).
+    fn aim_from(&self, m: usize, p: (i32, i32)) -> (i32, i32) {
+        match self.world.party.get(m) {
+            Some(mb) => ll_sim::aim::snap_aim((mb.body.x, mb.body.y), p),
+            None => p,
+        }
+    }
+
+    /// What a left click now would launch (`planned_click`), for the aiming line: a flying
+    /// spell cast, a shot at a creature or a point, a throw. None for anything else.
+    fn aim_shot(&self) -> Option<AimShot> {
+        use ll_sim::aim::Launch;
+        let me = self.actor();
+        let (launch, at) = match self.planned_click()? {
+            WorldClick::Cast(aim) => {
+                let item = self.spell_item()?;
+                (Launch::Spell(self.world.flying_spell(me, item)?), aim.point)
+            }
+            WorldClick::ShootOrWalk(p) => (self.world.hand_launch(me)?, p),
+            WorldClick::PutOrThrow(p) if !self.world.put_near(me, p.0, p.1) => (Launch::Throw, p),
+            WorldClick::Intent(Intent::Attack(i)) => {
+                let launch = self.world.hand_launch(me)?;
+                if !matches!(launch, Launch::Bow | Launch::Gun) {
+                    return None;
+                }
+                let o = self.world.level.objects.get(i)?;
+                (launch, (o.x, o.y))
+            }
+            _ => return None,
+        };
+        Some(AimShot {
+            who: me,
+            launch,
+            at,
+        })
+    }
+
+    /// The aiming line for what a click now would launch (`aim_shot`): its stroke and
+    /// arrowhead in window pixels.
+    fn aim_line(&self, size: (u32, u32)) -> Option<AimLine> {
+        if self.menu.is_open() || self.paused() {
+            return None;
+        }
+        let shot = self.aim_shot()?;
+        aim_line(&self.world, &self.cam, size, shot)
+    }
+
     /// Where a cast click at the cursor aims, and what it would do (`World::cast_click`).
     fn cast_preview(&self) -> Option<(ll_input::CastAim, CastClick)> {
         let item = self.spell_item()?;
         let (size, c) = self.world_cursor()?;
         let me = self.actor();
-        let aim = ll_input::cast_aim(&self.world, &self.cam, size, c, me);
+        let mut aim = ll_input::cast_aim(&self.world, &self.cam, size, c, me);
+        if !aim.on_figure {
+            // on the 1/8-cell lattice as retail's click; a spell that flies also locks onto
+            // the eight ways (`ll_sim::aim::snap_aim`)
+            let p = aim.point;
+            aim.point = match self.world.flying_spell(me, item) {
+                Some(_) => self.aim_from(me, p),
+                None => (ll_sim::party::snap(p.0), ll_sim::party::snap(p.1)),
+            };
+        }
         let (x, y) = aim.point;
         let click = self.world.cast_click(me, item, x, y, aim.target);
         Some((aim, click))
@@ -3877,6 +4087,7 @@ impl ApplicationHandler for App {
                 let size = self.state.as_ref().map_or((1, 1), |s| s.win.size());
                 self.track_still();
                 let (route, route_alpha) = self.route_line(size);
+                let aim = self.aim_line(size);
                 let through = self
                     .through_wall()
                     .map(|c| cell_outline(&self.cam, size, c))
@@ -3957,6 +4168,9 @@ impl ApplicationHandler for App {
                     THROUGH_ALPHA,
                     Some(THROUGH_DASH),
                 );
+                if let Some(a) = &aim {
+                    draw_aim(&s.lines, &s.win.gpu, &view, (w, h), a);
+                }
                 let flashes = &mut self.flashes;
                 let gpu = &s.win.gpu;
                 s.damage

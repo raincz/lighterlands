@@ -178,7 +178,7 @@ pub(crate) fn torch_frame(o: &Object) -> u16 {
 }
 
 /// `octlen`: max + min/4 (`$135E2-$135FA`).
-fn octlen(dx: i32, dy: i32) -> i32 {
+pub(crate) fn octlen(dx: i32, dy: i32) -> i32 {
     let (a, b) = (dx.abs(), dy.abs());
     a.max(b) + a.min(b) / 4
 }

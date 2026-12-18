@@ -47,6 +47,9 @@ game game-party-walk --game sl --walk 12.5,13.5 --size 1280x720 --ticks 16
 # it stands beyond, and the outline of where a walk would go through it
 game game-walk-ahead --game sl --wizard --level 7 --at 17.5,16.5 --walk 17.5,30.5 --size 1280x720 --ticks 4
 game game-walk-through --game sl --wizard --level 7 --at 17.5,16.5 --hint 700,560 --size 1280x720 --ticks 4
+# aiming (design.md; D-C31): level 9's sensor corridor, an arrow straight west (the aim locked
+# onto the row) over the pits to the corridor's end
+game game-aim --game sl --wizard --level 9 --at 8.5,27.5 --aim 3.5,27.6 --size 1280x720 --ticks 4
 game game-party-assemble --game sl --press 5 --size 1280x720 --ticks 40
 game game-party-skull --game sl --kill 2 --size 1280x720 --ticks 20
 game game-over --game sl --kill 0 --kill 1 --kill 2 --kill 3 --size 1280x720 --ticks 80

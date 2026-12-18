@@ -115,6 +115,53 @@ pub fn step_check(
     from: (i32, i32),
     half: (i32, i32),
 ) -> Option<Blocker> {
+    let mut touched = Vec::new();
+    let hit = scan(
+        lvl,
+        members,
+        mover,
+        to,
+        from,
+        half,
+        |_, _| true,
+        |i| touched.push(i),
+    );
+    for i in touched {
+        lvl.objects[i].touched = true;
+    }
+    hit
+}
+
+/// `step_check` without side effects (no trigger is marked), for predictions such as the
+/// front end's aiming line: only the level's objects `counts` accepts take part (members and
+/// walls always do); `touch` hears of every trigger the box overlaps, in scan order, up to
+/// the first blocker.
+#[allow(clippy::too_many_arguments)]
+pub fn probe(
+    lvl: &Level,
+    members: &[Member],
+    mover: Mover,
+    to: (i32, i32),
+    from: (i32, i32),
+    half: (i32, i32),
+    counts: impl Fn(usize, &Object) -> bool,
+    touch: impl FnMut(usize),
+) -> Option<Blocker> {
+    scan(lvl, members, mover, to, from, half, counts, touch)
+}
+
+/// The step test shared by `step_check` and `probe`.
+#[allow(clippy::too_many_arguments)]
+fn scan(
+    lvl: &Level,
+    members: &[Member],
+    mover: Mover,
+    to: (i32, i32),
+    from: (i32, i32),
+    half: (i32, i32),
+    counts: impl Fn(usize, &Object) -> bool,
+    mut touch: impl FnMut(usize),
+) -> Option<Blocker> {
     if !wall_free(lvl, to.0, to.1, half.0, half.1) {
         return Some(Blocker::Wall);
     }
@@ -150,8 +197,11 @@ pub fn step_check(
             me
         }
     };
-    for (i, o) in lvl.objects.iter_mut().enumerate() {
+    for (i, o) in lvl.objects.iter().enumerate() {
         if Some(i) == me || o.hidden || o.gone || !(o.beh.trigger || o.beh.solid) {
+            continue;
+        }
+        if !counts(i, o) {
             continue;
         }
         let oh = half_extents(o);
@@ -159,7 +209,7 @@ pub fn step_check(
             continue;
         }
         if o.beh.trigger {
-            o.touched = true;
+            touch(i);
             if let Mover::Other { avoids, .. } = mover {
                 let blocks = match o.beh.touch {
                     Some(Touch::Drop) => avoids.pits,

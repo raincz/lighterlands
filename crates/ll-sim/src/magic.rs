@@ -390,15 +390,19 @@ impl World {
         if !matches!(kind, Some(ItemKind::Book | ItemKind::Scroll)) {
             return Plan::Refused;
         }
-        if !self.point_visible(m, x, y) {
-            return Plan::Refused;
-        }
+        // retail takes only a click on a visible cell; a spell that flies needs only a
+        // direction, so it takes any point (D-C31)
+        let visible = self.point_visible(m, x, y);
         if let Some(CastTarget::Object(i)) = target
             && self.level.objects.get(i).and_then(|o| o.beh.uses) == Some(UseOn::Altar)
         {
-            return Plan::Altar(i);
+            return if visible {
+                Plan::Altar(i)
+            } else {
+                Plan::Refused
+            };
         }
-        if kind == Some(ItemKind::Book) {
+        let plan = if kind == Some(ItemKind::Book) {
             match self.book_page(hand) {
                 Some(s) if self.castable(m, s) => Plan::Cast(s),
                 Some(_) => Plan::TurnPage(hand),
@@ -409,7 +413,35 @@ impl World {
             Plan::Cast(hand)
         } else {
             Plan::Refused
+        };
+        match plan {
+            Plan::Cast(s) if !visible && self.spell_effect_of(s).is_none_or(|e| !e.flies()) => {
+                Plan::Refused
+            }
+            Plan::TurnPage(_) if !visible => Plan::Refused,
+            p => p,
         }
+    }
+
+    /// The effect of the spell on scroll `s`.
+    pub fn spell_effect_of(&self, s: usize) -> Option<Effect> {
+        let spell = self.level.objects.get(s)?.spell()?;
+        Some(self.rules.rules().magic.spells.get(spell)?.effect)
+    }
+
+    /// The flying spell a cast click with `item` in member `m`'s hand would cast now
+    /// (`cast_plan`'s cast, a spell that flies: `Effect::flies`), for the aiming line.
+    pub fn flying_spell(&self, m: usize, item: usize) -> Option<Effect> {
+        let kind = self.level.objects.get(item)?.item_kind()?;
+        let s = match kind {
+            ItemKind::Book => self.book_page(item)?,
+            ItemKind::Scroll => item,
+            _ => return None,
+        };
+        if !self.rules.rules().magic.available || !self.can_act(m) || !self.castable(m, s) {
+            return None;
+        }
+        self.spell_effect_of(s).filter(|e| e.flies())
     }
 
     /// Every scroll member `m` carries, loose or in a carried book or chest, back to its full

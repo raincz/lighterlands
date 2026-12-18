@@ -945,21 +945,28 @@ fn unlock_a_west_wall_lock_from_its_face_only() {
 
 /// `cast_click` says what a cast click would do, doing nothing: with the item that would be
 /// in the hand (the hand item, or the item on the cursor a click puts there first). It agrees
-/// with `order_cast`: out of sight, spent or an empty book is refused, a book's unusable page
-/// turns, an altar takes the item.
+/// with `order_cast`: a point spell out of sight, spent or an empty book is refused, a book's
+/// unusable page turns, an altar takes the item. A spell that flies is taken out of sight
+/// (D-C31: the click sets only its direction).
 #[test]
 fn a_cast_click_previewed() {
     let Some(mut w) = caster(10.5, 7.5, 4) else {
         return;
     };
     let fb = scroll(&mut w, 0, 1, FIREBALL);
+    let ln = scroll(&mut w, 0, 3, LIGHTENING);
     let (x, y) = (at(14.5), at(7.5));
     // on the cursor: as if in the hand; nothing happens
     assert_eq!(w.cast_click(0, fb, x, y, None), CastClick::Ordered);
     assert_eq!(
-        w.cast_click(0, fb, at(17.5), y, None),
+        w.cast_click(0, ln, at(17.5), y, None),
         CastClick::Refused,
         "7 cells: out of sight"
+    );
+    assert_eq!(
+        w.cast_click(0, fb, at(17.5), y, None),
+        CastClick::Ordered,
+        "a FIREBALL flies: any point (D-C31)"
     );
     assert!(!w.casting(0) && w.level.objects[fb].charges == 50);
     assert!(w.move_slot(0, 1, 0));

@@ -261,6 +261,19 @@ pub enum Effect {
 }
 
 impl Effect {
+    /// Flies off from the caster in the cast's direction until something stops it: the
+    /// click sets only a direction, so it may be anywhere on the map (D-C31).
+    pub fn flies(self) -> bool {
+        matches!(
+            self,
+            Effect::Fireball
+                | Effect::Waterball
+                | Effect::Freeze
+                | Effect::Unlock
+                | Effect::UndeadBolt
+        )
+    }
+
     /// Acts on a party member (the object under the cursor), making no object.
     pub fn on_member(self) -> bool {
         matches!(

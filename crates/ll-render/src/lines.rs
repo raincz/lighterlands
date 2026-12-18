@@ -1,6 +1,7 @@
 //! Thin antialiased lines drawn over the finished frame, in window pixels: the game's route
-//! preview (design.md, Pathfinding). Any width, down to below a pixel (a narrower line is
-//! drawn a pixel wide and fainter in proportion); solid or dashed.
+//! preview (design.md, Pathfinding) and aiming line (design.md, Aiming). Any width, down to
+//! below a pixel (a narrower line is drawn a pixel wide and fainter in proportion); solid or
+//! dashed; and filled triangles (the aiming line's arrowhead).
 
 use crate::render::Gpu;
 use bytemuck::{Pod, Zeroable};
@@ -13,10 +14,12 @@ struct Vertex {
     pos: [f32; 2],
     /// Linear RGB, alpha.
     col: [f32; 4],
-    /// Signed distance from the line's centre across it (window pixels), the line's width.
+    /// Signed distance from the line's centre across it (window pixels), the line's width; a
+    /// negative width marks a triangle's vertex.
     edge: [f32; 2],
     /// Distance along the polyline (window pixels), a dash's length, the dash period (0:
-    /// solid).
+    /// solid). For a triangle: the vertex's distances to the three edges (window pixels,
+    /// inside positive), linear across it.
     dash: [f32; 3],
 }
 
@@ -43,6 +46,11 @@ struct O {
 }
 @fragment fn fs(i: O) -> @location(0) vec4<f32> {
     let w = i.edge.y;
+    if (w < 0.0) {
+        // a triangle: covered by the distance to its nearest edge, soft over a pixel
+        let d = min(i.dash.x, min(i.dash.y, i.dash.z));
+        return vec4<f32>(i.col.rgb, i.col.a * clamp(d + 0.5, 0.0, 1.0));
+    }
     let half = max(w, 1.0) * 0.5;
     var cover = clamp(half + 0.5 - abs(i.edge.x), 0.0, 1.0) * min(w, 1.0);
     if (i.dash.z > 0.0) {
@@ -131,15 +139,6 @@ impl Lines {
         if points.len() < 2 {
             return;
         }
-        // the target is sRGB: blend in linear light
-        let lin = |c: u8| {
-            let c = c as f32 / 255.0;
-            if c <= 0.04045 {
-                c / 12.92
-            } else {
-                ((c + 0.055) / 1.055).powf(2.4)
-            }
-        };
         let col = [lin(rgb[0]), lin(rgb[1]), lin(rgb[2]), alpha];
         let (fw, fh) = (w as f32, h as f32);
         let clip = |x: f32, y: f32| [x / fw * 2.0 - 1.0, 1.0 - y / fh * 2.0];
@@ -166,6 +165,58 @@ impl Lines {
             let (b0, b1) = (corner(bx, by, -1.0, along), corner(bx, by, 1.0, along));
             verts.extend([a0, b0, a1, a1, b0, b1]);
         }
+        self.submit(gpu, target, &verts);
+    }
+
+    /// Fill the triangle `tri` (window pixels) in sRGB colour `rgb` at opacity `alpha`, its
+    /// edges antialiased.
+    #[allow(clippy::too_many_arguments)]
+    pub fn triangle(
+        &self,
+        gpu: &Gpu,
+        target: &wgpu::TextureView,
+        w: u32,
+        h: u32,
+        tri: [(f32, f32); 3],
+        rgb: [u8; 3],
+        alpha: f32,
+    ) {
+        let col = [lin(rgb[0]), lin(rgb[1]), lin(rgb[2]), alpha];
+        let (fw, fh) = (w as f32, h as f32);
+        let clip = |x: f32, y: f32| [x / fw * 2.0 - 1.0, 1.0 - y / fh * 2.0];
+        // signed distance of p from the edge a→b, positive on the side of `inside`
+        let dist = |a: (f32, f32), b: (f32, f32), inside: (f32, f32), p: (f32, f32)| {
+            let (ex, ey) = (b.0 - a.0, b.1 - a.1);
+            let len = ex.hypot(ey).max(1e-6);
+            let side = |q: (f32, f32)| (ex * (q.1 - a.1) - ey * (q.0 - a.0)) / len;
+            side(p) * side(inside).signum()
+        };
+        let [a, b, c] = tri;
+        let centre = ((a.0 + b.0 + c.0) / 3.0, (a.1 + b.1 + c.1) / 3.0);
+        // grown a pixel and a half outward for the soft edge
+        let grow = |p: (f32, f32)| {
+            let (dx, dy) = (p.0 - centre.0, p.1 - centre.1);
+            let l = dx.hypot(dy).max(1e-6);
+            let k = (l + 3.0) / l;
+            (centre.0 + dx * k, centre.1 + dy * k)
+        };
+        let verts: Vec<Vertex> = [a, b, c]
+            .into_iter()
+            .map(|p| {
+                let q = grow(p);
+                Vertex {
+                    pos: clip(q.0, q.1),
+                    col,
+                    edge: [0.0, -1.0],
+                    dash: [dist(b, c, a, q), dist(c, a, b, q), dist(a, b, c, q)],
+                }
+            })
+            .collect();
+        self.submit(gpu, target, &verts);
+    }
+
+    /// Draw `verts` (triangles) over `target`.
+    fn submit(&self, gpu: &Gpu, target: &wgpu::TextureView, verts: &[Vertex]) {
         if verts.is_empty() {
             return;
         }
@@ -173,7 +224,7 @@ impl Lines {
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("lines"),
-                contents: bytemuck::cast_slice(&verts),
+                contents: bytemuck::cast_slice(verts),
                 usage: wgpu::BufferUsages::VERTEX,
             });
         let mut enc = gpu.device.create_command_encoder(&Default::default());
@@ -196,5 +247,15 @@ impl Lines {
             pass.draw(0..verts.len() as u32, 0..1);
         }
         gpu.queue.submit([enc.finish()]);
+    }
+}
+
+/// An sRGB channel in linear light (the target is sRGB: blending is in linear light).
+fn lin(c: u8) -> f32 {
+    let c = c as f32 / 255.0;
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
     }
 }

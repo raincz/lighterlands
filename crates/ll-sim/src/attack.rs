@@ -583,7 +583,7 @@ impl World {
     }
 
     /// The bow in member `m`'s hand can fire: above its last charge, with an arrow type.
-    fn bow_ready(&self, m: usize) -> bool {
+    pub(crate) fn bow_ready(&self, m: usize) -> bool {
         let min = self.rules.rules().bow.min_charges;
         self.slot_object(m, HAND).is_some_and(|o| {
             o.charges > min
