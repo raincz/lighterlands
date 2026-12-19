@@ -122,6 +122,12 @@ pub fn drawn_sources(world: &World, alpha: f32) -> Vec<LightSource> {
         if let Some(m) = member.and_then(|k| world.party.get(k)) {
             let (x, y) = crate::drawn_at(m, alpha);
             s.at = (x as f32 / CELL as f32, y as f32 / CELL as f32);
+        } else if let LightOwner::Object(i) = s.owner
+            && let Some(o) = world.level.objects.get(i)
+            && let Some((x, y)) = crate::object_drawn_at(o, alpha)
+        {
+            // a shining missile or creature: its light where it is drawn
+            s.at = (x as f32 / CELL as f32, y as f32 / CELL as f32);
         }
     }
     out

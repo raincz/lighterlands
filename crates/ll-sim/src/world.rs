@@ -54,6 +54,68 @@ impl From<TileSave> for Tile {
 }
 
 /// A level's object. Every field is state, saved as it is (`crate::save`).
+/// A travelling object's last move as drawn (the renderer's `object_drawn_at`): from where
+/// it was drawn when the move came, to where it is, over `span` ticks, `age` of them gone;
+/// `since` counts the ticks since its move before. A creature moves only every
+/// `period + 1` ticks (its AI rate), so its glide lasts that long and it never stands
+/// between steps; a move after a longer rest glides over one tick, so it doesn't lag.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Glide {
+    pub from: (i32, i32),
+    pub span: u8,
+    pub age: u8,
+    pub since: u8,
+}
+
+/// The longest glide, in ticks: moves further apart than this start from a standstill.
+pub const GLIDE_MAX: u8 = 4;
+
+impl Glide {
+    /// Where an object at `to` is drawn at `alpha` (0–1) into the current tick, or None
+    /// when it isn't gliding (`span` 0, or the glide over).
+    pub fn at(&self, to: (i32, i32), alpha: f32) -> Option<(i32, i32)> {
+        if self.span == 0 {
+            return None;
+        }
+        let t = ((self.age as f32 + alpha.clamp(0.0, 1.0)) / self.span as f32).min(1.0);
+        if t >= 1.0 {
+            return None;
+        }
+        let (fx, fy) = self.from;
+        Some((
+            fx + ((to.0 - fx) as f32 * t).round() as i32,
+            fy + ((to.1 - fy) as f32 * t).round() as i32,
+        ))
+    }
+
+    /// A tick has passed (before the object acts).
+    fn tick(&mut self) {
+        self.age = self.age.saturating_add(1);
+        self.since = self.since.saturating_add(1);
+    }
+
+    /// The object moved this tick from `prev` to `to`: glide on from where it is drawn now
+    /// (a move more than a cell long, a teleport or placing, isn't smoothed).
+    fn moved(&mut self, prev: (i32, i32), to: (i32, i32)) {
+        let far = (to.0 - prev.0).abs() > crate::CELL || (to.1 - prev.1).abs() > crate::CELL;
+        let from = self.at(prev, 0.0).unwrap_or(prev);
+        *self = if far {
+            Glide::default()
+        } else {
+            Glide {
+                from,
+                span: if self.since <= GLIDE_MAX {
+                    self.since.max(1)
+                } else {
+                    1
+                },
+                age: 0,
+                since: 0,
+            }
+        };
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Object {
     /// The profile's label for it: for debugging, tests and the editor. The engine branches
@@ -73,6 +135,10 @@ pub struct Object {
     /// Its position at the start of the last tick, for drawing it in between ticks (the
     /// renderer's interpolation of monsters, missiles and thrown items; play never reads it).
     pub prev: (i32, i32),
+    /// Its last move, drawn spread over the ticks it waited for it (`Glide`; play never
+    /// reads it).
+    #[serde(default)]
+    pub glide: Glide,
     pub frame: u16,
     /// 0..7, monsters only meaningful (0 = north, clockwise in 45° steps).
     pub facing: u8,
@@ -252,6 +318,7 @@ impl Object {
             x: 0,
             y: 0,
             prev: (0, 0),
+            glide: Glide::default(),
             frame: 0,
             facing: 0,
             on: false,
@@ -886,6 +953,7 @@ impl World {
         self.relight_all();
         for o in &mut self.level.objects {
             o.prev = (o.x, o.y);
+            o.glide.tick();
         }
         self.party_life_tick();
         self.party_tick();
@@ -897,6 +965,13 @@ impl World {
         self.drain_uses();
         self.run_logic();
         self.apply_damage();
+        // what travelled this tick glides there in the picture (`Glide`)
+        for o in &mut self.level.objects {
+            let travels = o.beh.monster || o.flight.is_some() || o.thrown.is_some();
+            if travels && (o.x, o.y) != o.prev && !o.carried {
+                o.glide.moved(o.prev, (o.x, o.y));
+            }
+        }
         // a leader who left hands on the lead, or the game follows the party
         self.leader_check();
     }
@@ -1653,5 +1728,51 @@ impl World {
             ));
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod glide_tests {
+    use super::*;
+
+    /// A creature stepping every third tick glides each step over those three ticks, so it
+    /// never stands between steps; its first step after a rest takes one tick; a jump over a
+    /// cell isn't smoothed.
+    #[test]
+    fn a_glide_spans_the_wait_for_the_move() {
+        let mut g = Glide::default();
+        let mut pos = (0x100, 0x100);
+        let tick = |g: &mut Glide, pos: &mut (i32, i32), step: bool| {
+            g.tick();
+            if step {
+                let prev = *pos;
+                pos.0 += 0x20;
+                g.moved(prev, *pos);
+            }
+        };
+        // a rest, then the first step: over one tick
+        for _ in 0..10 {
+            tick(&mut g, &mut pos, false);
+        }
+        tick(&mut g, &mut pos, true);
+        assert_eq!(g.span, 1);
+        assert_eq!(g.at(pos, 0.5), Some((0x110, 0x100)));
+        // then a step every third tick: each over three ticks, drawn moving every frame
+        let mut drawn = Vec::new();
+        for k in 0..9 {
+            tick(&mut g, &mut pos, k % 3 == 2);
+            for a in [0.0, 0.5] {
+                drawn.push(g.at(pos, a).unwrap_or(pos).0);
+            }
+        }
+        assert_eq!(g.span, 3);
+        assert!(drawn.windows(2).all(|w| w[1] >= w[0]), "{drawn:x?}");
+        // (until its second step it waits as retail's creature does, once moving it glides)
+        let stands = drawn[6..].windows(2).filter(|w| w[0] == w[1]).count();
+        assert_eq!(stands, 0, "it never stands between steps: {drawn:x?}");
+        // a teleport
+        g.tick();
+        g.moved(pos, (pos.0 + 0x300, pos.1));
+        assert_eq!(g, Glide::default());
     }
 }

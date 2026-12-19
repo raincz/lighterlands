@@ -2581,8 +2581,10 @@ impl App {
         self.cam.show_hidden = self.settings.show_hidden();
         self.cam.cut_from = cut_cell(&self.world);
         self.cam.cut_ahead = cut_way(&self.world);
+        // (1.0 stands for smoothing off: a smoothed frame stays short of it, or a glide over
+        // several ticks would jump to its end)
         self.cam.tick_alpha = if self.settings.smooth_motion() {
-            (self.acc * self.tick_hz()).clamp(0.0, 1.0)
+            (self.acc * self.tick_hz()).clamp(0.0, 0.999)
         } else {
             1.0
         };

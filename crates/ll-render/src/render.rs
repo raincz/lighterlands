@@ -2446,28 +2446,20 @@ fn keep_flag(o: &ll_sim::Object) -> f32 {
     if o.beh.door().is_some() { 1.0 } else { 0.0 }
 }
 
-/// Where object `o` is drawn at `alpha` (0–1) between its last two tick positions, when it
-/// travels (a creature, a missile, a thrown item) and moved (None: where it is); a jump of
-/// more than a cell (a teleport, a newly placed object) isn't smoothed, nor anything
-/// carried.
+/// Where object `o` is drawn at `alpha` (0–1) into the current tick, when it travels (a
+/// creature, a missile, a thrown item) and is still gliding into its last move (None: where
+/// it is). The glide spreads a move over the ticks the object waited for it
+/// (`ll_sim::world::Glide`): a creature stepping every few ticks moves on steadily, not in
+/// hops. A jump of more than a cell (a teleport, a newly placed object) isn't smoothed, nor
+/// anything carried; `alpha` 1 means smoothing off (Enhancement SMOOTH MOVEMENT).
 pub fn object_drawn_at(o: &ll_sim::Object, alpha: f32) -> Option<(i32, i32)> {
     // what travels: creatures, missiles (`flight`), thrown items; not doors and the like,
     // whose position jumps with their frame
     let travels = o.beh.monster || o.flight.is_some() || o.thrown.is_some();
-    if !travels {
+    if !travels || o.carried || alpha >= 1.0 {
         return None;
     }
-    let (px, py) = o.prev;
-    let moved = (o.x, o.y) != (px, py);
-    let far = (o.x - px).abs() > CELL || (o.y - py).abs() > CELL;
-    if !moved || far || o.carried || alpha >= 1.0 {
-        return None;
-    }
-    let t = alpha.clamp(0.0, 1.0);
-    Some((
-        px + ((o.x - px) as f32 * t).round() as i32,
-        py + ((o.y - py) as f32 * t).round() as i32,
-    ))
+    o.glide.at((o.x, o.y), alpha)
 }
 
 /// Where member `m` is drawn at `alpha` (0–1) between its last two tick positions; a jump of
@@ -2494,13 +2486,28 @@ mod tests {
     fn objects_drawn_between_ticks() {
         let mut o = ll_sim::Object::blank();
         o.beh.monster = true;
-        o.prev = (0x100, 0x100);
         (o.x, o.y) = (0x120, 0x100);
-        assert_eq!(object_drawn_at(&o, 0.5), Some((0x110, 0x100)));
-        assert_eq!(object_drawn_at(&o, 1.0), None, "at the tick: where it is");
-        (o.x, o.y) = (0x300, 0x100);
-        assert_eq!(object_drawn_at(&o, 0.5), None, "a jump");
-        (o.x, o.y) = (0x120, 0x100);
+        o.glide = ll_sim::world::Glide {
+            from: (0x100, 0x100),
+            span: 2,
+            age: 0,
+            since: 0,
+        };
+        assert_eq!(
+            object_drawn_at(&o, 0.5),
+            Some((0x108, 0x100)),
+            "a quarter way"
+        );
+        o.glide.age = 1;
+        assert_eq!(
+            object_drawn_at(&o, 0.5),
+            Some((0x118, 0x100)),
+            "three quarters"
+        );
+        assert_eq!(object_drawn_at(&o, 1.0), None, "smoothing off: where it is");
+        o.glide.age = 2;
+        assert_eq!(object_drawn_at(&o, 0.5), None, "arrived");
+        o.glide.age = 0;
         o.carried = true;
         assert_eq!(object_drawn_at(&o, 0.5), None, "carried");
         o.carried = false;
