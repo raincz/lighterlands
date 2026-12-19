@@ -151,11 +151,11 @@ const C_ITEM: (i32, i32) = (130, 45);
 const C_STATS: (i32, i32) = (130, 69);
 /// The link between a container and its storage row (the pointer on either): their frames'
 /// colour.
-const LINK: [u8; 3] = [64, 208, 224];
+pub(crate) const LINK: [u8; 3] = [64, 208, 224];
 const ROW: i32 = 6;
 /// The damage-dealt badge stands this far above the hand's box: the player panel's badge
 /// (0, 19) over its hand icon (0, 21) (ui.md, Overlays).
-const DEALT_ABOVE: i32 = 2;
+pub(crate) const DEALT_ABOVE: i32 = 2;
 
 /// A sheet's zones: rects in sheet pixels and what each is.
 type Zones = Vec<(Rect4, Target)>;
@@ -384,6 +384,8 @@ struct Open {
 
 pub struct Sheets {
     art: Option<Art>,
+    /// Shadoworlds' sheet (`sw_sheet`): its art and layout, in place of Shadowlands'.
+    sw: Option<crate::sw_sheet::SwSheet>,
     /// The damage badges' art (the player panel's, `crate::damage`).
     badges: Option<damage::Art>,
     font: Option<Font>,
@@ -410,6 +412,7 @@ impl Sheets {
     pub fn new(dir: &Path, format: ll_render::wgpu::TextureFormat) -> Sheets {
         Sheets {
             art: Art::load(dir),
+            sw: crate::sw_sheet::SwSheet::load(dir),
             badges: damage::Art::load(dir),
             font: Font::load(dir),
             sprites: Sprites::new(dir),
@@ -456,7 +459,11 @@ impl Sheets {
         let over = self.open.iter().find_map(|o| {
             let ov = o.overlay.as_ref().filter(|_| o.opening)?;
             let (x, y) = ov.point_at(p, w, h, 1.0)?;
-            (x < k(C_COLUMN) && y > k(C_MID)).then_some(o.member)
+            let over = match self.sw {
+                Some(_) => crate::sw_sheet::over_storage(x, y),
+                None => x < k(C_COLUMN) && y > k(C_MID),
+            };
+            over.then_some(o.member)
         });
         let Some(m) = over else { return false };
         self.wheel += d;
@@ -483,7 +490,10 @@ impl Sheets {
 
     /// A sheet's size in retail pixels (`size`).
     pub fn size(&self) -> (i32, i32) {
-        size(self.font.as_ref())
+        match &self.sw {
+            Some(_) => crate::sw_sheet::SIZE,
+            None => size(self.font.as_ref()),
+        }
     }
 
     /// Is any sheet open?
@@ -548,6 +558,7 @@ impl Sheets {
         self.open.retain(|o| o.opening || o.t > 0.0);
         self.open.retain(|o| o.member < world.party.len());
         self.clock = (self.clock + dt) % (2.0 * BLINK);
+        let dims = self.size();
         for k in 0..self.open.len() {
             let (m, opening) = (self.open[k].member, self.open[k].opening);
             let step = dt / OPEN_TIME;
@@ -558,7 +569,6 @@ impl Sheets {
                 (o.t - step).max(0.0)
             };
             let panel = panel_of(m).unwrap_or((MARGIN, MARGIN, 0, 0));
-            let dims = self::size(self.font.as_ref());
             let (x, y, scale) = place(panel, size, max_scale, dims);
             let ease = 1.0 - (1.0 - o.t) * (1.0 - o.t);
             // it grows out of its corner: the outer edges stay, the inner ones move out
@@ -600,8 +610,11 @@ impl Sheets {
                 continue;
             };
             ov.set_canvas(gpu, Some(&c));
-            let ink = Ink::of(self.art.as_ref(), 0);
-            let fill = player_panel::ground(ink.clear, input.glow.get(m).copied().unwrap_or(0.0));
+            let clear = match &self.sw {
+                Some(sw) => sw.clear(),
+                None => Ink::of(self.art.as_ref(), 0).clear,
+            };
+            let fill = player_panel::ground(clear, input.glow.get(m).copied().unwrap_or(0.0));
             ov.backdrop = ov
                 .rect(size.0, size.1, 1.0)
                 .map(|r| player_panel::backdrop(r, scale, size, fill));
@@ -642,6 +655,48 @@ impl Sheets {
         hovered: Option<Target>,
         dimmed: bool,
     ) -> (Canvas, Zones) {
+        // Shadoworlds: its own sheet (`sw_sheet`), its storage scrolled as the compact
+        // layout's
+        if self.sw.is_some() {
+            let medi = self.spells.contains(&m);
+            let n = storage_rows(world, m, medi)
+                .len()
+                .saturating_sub(crate::sw_sheet::STORE_ROWS);
+            let first = self.scrolled(m).min(n);
+            self.set_scroll(m, first);
+            let sw = self.sw.as_mut().unwrap();
+            let (mut c, zones, marks) = sw.compose(
+                world,
+                m,
+                input,
+                hovered,
+                first,
+                medi,
+                dimmed,
+                &mut self.sprites,
+            );
+            // the damage numbers, as Shadowlands' sheet's: dealt over the hand, taken by the
+            // bars
+            let pal = world.data.levels[world.level.index].palette;
+            let shown = input.damage.get(m).copied().unwrap_or_default();
+            if let Some(art) = self.badges.as_mut() {
+                if let Some(b) = shown.dealt
+                    && let Some(img) = art.badge(false, b.amount, pal)
+                {
+                    let (x, y) = marks.hand;
+                    damage::blend(&mut c, &img, x, y - img.h - DEALT_ABOVE, b.opacity());
+                }
+                if let Some(b) = shown.taken
+                    && let Some(img) = art.badge(true, b.amount, pal)
+                {
+                    // left-aligned on its opaque columns (the art has margins)
+                    let (x, y) = marks.taken;
+                    let left = damage::opaque_columns(&img).map_or(0, |(l, _)| l);
+                    damage::blend(&mut c, &img, x - left, y - img.h / 2, b.opacity());
+                }
+            }
+            return (c, zones);
+        }
         // the compact layout's tab and scroll, kept to the rows there are
         let spells = self.spells.contains(&m);
         let first = match self.compact {
@@ -1673,7 +1728,7 @@ impl Draw<'_> {
 /// The compact layout's storage rows: the chests (`spells`: the books, those inside a chest
 /// where the chest is) member `m` carries, in ring order (the hand first), each with the
 /// ring slot it is in, directly or in its chest.
-fn storage_rows(world: &World, m: usize, spells: bool) -> Vec<(usize, usize)> {
+pub(crate) fn storage_rows(world: &World, m: usize, spells: bool) -> Vec<(usize, usize)> {
     let want = if spells {
         ItemKind::Book
     } else {
@@ -1740,14 +1795,17 @@ fn describe_scroll(world: &World, m: usize, i: usize) -> (String, String) {
 
 /// What an item (member `m`'s, shown on its sheet) is: its name and what its numbers mean
 /// for its kind. A scroll: its spell and power; a book: its current page (which of its six
-/// slots) and that page's scroll, or EMPTY for a book without pages.
+/// slots) and that page's scroll, or EMPTY for a book without pages (in a game without magic,
+/// Shadoworlds, the type is the medi kit: its name and HOLDS, as a chest).
 pub fn describe_parts(world: &World, m: usize, i: usize) -> (String, String) {
     let Some(o) = world.level.objects.get(i) else {
         return (String::new(), String::new());
     };
     match o.item_kind() {
         Some(ItemKind::Scroll) => return describe_scroll(world, m, i),
-        Some(ItemKind::Book) => {
+        // a spellbook (a game with magic); Shadoworlds' medi kit, the same type, is a
+        // container like a chest: its own name, what it holds
+        Some(ItemKind::Book) if world.rules.rules().magic.available => {
             return match world.book_page(i) {
                 Some(s) => {
                     let (n, p) = describe_scroll(world, m, s);
@@ -1825,6 +1883,25 @@ mod tests {
 
     /// The item line names a scroll by its spell (or SCROLL, beyond the member's magic
     /// level, as retail), with its power or SPENT; a book by its current page.
+    /// Shadoworlds' medi kit is Shadowlands' book type, but a container of food and flasks
+    /// in a game without magic: named by its own name (MEDI KIT) with what it holds, never
+    /// BOOK and pages.
+    #[test]
+    fn a_medi_kit_is_no_book() {
+        let Some(d) = common::data(ll_sim::Game::Shadoworlds) else {
+            return;
+        };
+        let mut w = World::new(d, 0);
+        w.spawn_wizard(0, 31 * ll_sim::CELL, 31 * ll_sim::CELL);
+        let kit = w
+            .give_new_item(0, "tbook", 15, serde_json::json!({}))
+            .expect("a medi kit");
+        assert_eq!(
+            describe_parts(&w, 0, kit),
+            ("MEDI KIT".to_string(), "HOLDS 0".to_string())
+        );
+    }
+
     #[test]
     fn scrolls_and_books_described() {
         let Some(mut w) = common::kitted_wizard_in("....\n....", 0.5, 0.5) else {

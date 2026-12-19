@@ -80,7 +80,7 @@ game game-sheets-four-hd --game sl --wizard --level 3 --at 22.5,49.5 --companion
 game game-sheets-bottom --game sl --wizard --level 3 --at 22.5,49.5 --companions --open 2 --open 3 --size 1280x720 --ticks 5
 game game-sheet-dimmed --game sl --wizard --level 3 --at 22.5,49.5 --companions --place 3:22.5,53.5 --hold 0:0 --open 0 --open 1 --open 3 --size 1280x720 --ticks 5
 game game-sheet-chest --game sl --wizard --level 3 --at 22.5,49.5 --chest --inventory --size 1280x720 --ticks 5
-game game-sw-sheet --game sw --wizard --level 1 --inventory --size 1280x720 --ticks 5
+game game-sw-sheet --game sw --wizard --level 1 --set chest_storage=off --inventory --size 1280x720 --ticks 5
 game game-sheet-retail --game sl --wizard --level 3 --at 22.5,49.5 --inventory --set chest_storage=off --size 1280x720 --ticks 5
 game game-sheet-chest-retail --game sl --wizard --level 3 --at 22.5,49.5 --chest --inventory --set chest_storage=off --size 1280x720 --ticks 5
 game game-sheet-storage --game sl --wizard --level 3 --at 22.5,49.5 --chests 4 --inventory --size 1280x720 --ticks 5
@@ -90,12 +90,20 @@ game game-sw-wizard --game sw --wizard --level 1 --ticks 5
 # its hand item picked (a white silhouette), member 2 dead; the screen with a crate in the
 # hand (its boxes over the face) and its battery on the cursor (its name and charge in the
 # weight's place); the strip at 1920x1080
-game game-sw-inventory --game sw --inventory --size 1280x720 --ticks 5
+game game-sw-inventory --game sw --set chest_storage=off --inventory --size 1280x720 --ticks 5
 game game-sw-strip --game sw --wizard --level 1 --companions --press 3 --hold 0:0 --kill 2 --size 1280x720 --ticks 20
 # the sleep pose (script $13): Shadowlands' collapsed members, Shadoworlds' sitting ones
 game game-sleep --game sl --wizard --level 1 --at 12.5,17.5 --companions --place 1:14.5,17.5 --place 2:12.5,19.5 --place 3:14.5,19.5 --sleep 1 --sleep 3 --size 1280x720 --ticks 3
 game game-sw-sleep --game sw --wizard --level 12 --at 5.5,2.5 --companions --place 1:7.5,2.5 --place 2:5.5,3.5 --place 3:7.5,3.5 --sleep 1 --sleep 3 --size 1280x720 --ticks 3
-game game-sw-inventory-held --game sw --wizard --level 1 --companions --chest --hold 0:5 --inventory --size 1280x720 --ticks 5
+game game-sw-inventory-held --game sw --wizard --level 1 --companions --chest --hold 0:5 --set chest_storage=off --inventory --size 1280x720 --ticks 5
+# the inventory screen with MERC out of reach: its panel whole, its grid included, in grey (D-W16)
+game game-sw-inventory-far --game sw --wizard --level 12 --at 5.5,2.5 --companions --place 1:7.5,2.5 --place 2:5.5,3.5 --place 3:20.5,2.5 --set chest_storage=off --inventory --size 1280x720 --ticks 3
+# with CHEST STORAGE (the default) the members' sheets in their corners instead (sw_sheet.rs)
+game game-sw-sheets --game sw --wizard --level 1 --companions --chest --open 0 --open 2 --open 3 --size 1280x720 --ticks 5
+game game-sw-sheets-storage --game sw --wizard --level 1 --companions --chests 5 --open 0 --open 2 --size 1280x720 --ticks 5
+game game-sw-sheets-lit --game sw --wizard --level 1 --chests 3 --open 0 --hold 0:2 --hint 92,64 --hurt 0:12 --size 1280x720 --ticks 5
+game game-sw-sheets-link --game sw --wizard --level 1 --chests 3 --open 0 --hint 36,166 --size 1280x720 --ticks 5
+game game-sw-sheets-medi --game sw --wizard --level 1 --chests 3 --open 0 --sheet-tab spells --size 1280x720 --ticks 5
 game game-sw-hd --game sw --size 1920x1080 --ticks 5
 game game-menu --game sl --wizard --level 3 --at 22.5,49.5 --menu main --ticks 5
 game game-menu-quit --game sl --wizard --level 3 --at 22.5,49.5 --menu quit --size 1280x720 --ticks 5
@@ -116,7 +124,7 @@ game game-damage-sheets --game sl $dmg --hurt 0:7 --hurt 1:12 --open 0 --open 1
 game game-damage-sheets-retail --game sl $dmg --hurt 0:7 --hurt 1:12 --open 0 --open 1 --set chest_storage=off
 swdmg="--wizard --level 1 --at 31.5,31.5 --companions --spawn monster6:31.5,34.5 --shoot 31.5,34.5 --hurt 1:7 --size 1280x720 --ticks 16"
 game game-sw-damage --game sw $swdmg
-game game-sw-damage-inventory --game sw $swdmg --inventory
+game game-sw-damage-inventory --game sw $swdmg --set chest_storage=off --inventory
 # the main menu over the title picture (both games), and the saves' pages over fixed saves:
 # only a save's first line is read for a list, so the fixtures are first lines alone (names,
 # levels, dates, shown in UTC in a shot; one of another save format, greyed; one file that

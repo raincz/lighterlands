@@ -1,8 +1,10 @@
 //! Shadoworlds' classic inventory screen (docs/shadoworlds-ui.md, Inventory screen), built
-//! from the bake's `ui/party_inventory.json`: retail's whole 320×200 screen, all four members
-//! at once, each panel with its name, face, four bars (HP, strength, food, battery), COMBAT
-//! and TECH levels, total weight and all 16 slots; the formation grids B1 and B2, the presets
-//! F1–F5 and the disk.
+//! from the bake's `ui/party_inventory.json`: retail's screen, all four members at once,
+//! each panel with its name, face, four bars (HP, strength, food, battery), COMBAT and TECH
+//! levels, total weight and all 16 slots. Retail's side column (the formation grids B1 and
+//! B2, the presets F1–F5, LOAD / SAVE and the disk) is cut off (the user, 2026-12-19: saving
+//! and loading are in the game menu, the formation is to be redesigned; D-W13), so the screen
+//! is the members' column alone (`MEMBERS_W`), narrower and centred.
 //!
 //! Opened by a right press on a living member's face on the strip (or I, for the leader),
 //! closed by a right press anywhere or Esc. Ours is an overlay over the running view (retail
@@ -18,8 +20,7 @@
 //! shown member's own places or to members in range (`World::move_item`; D-W11). A drop on
 //! an occupied place swaps, the old item going onto the cursor (`$10C48`). The content boxes
 //! exist only while a crate or medi kit is in the hand (D-W10). The injector of a member in
-//! range consumes the item on the cursor (`World::inject`), the eye puts to sleep or wakes,
-//! the disk opens the game menu (its SAVE GAME and LOAD GAME).
+//! range consumes the item on the cursor (`World::inject`), the eye puts to sleep or wakes.
 //!
 //! Departures: the item on the cursor stays in its place until it is put down (D-C11), so
 //! closing the screen with one puts it back instead of dropping it at its owner's feet
@@ -57,13 +58,11 @@ struct Spec {
     screen: Pt,
     member_panel: MemberPanel,
     member: MemberSpec,
-    disk: Button,
-    load_save: LoadSave,
-    formation: Formation,
 }
 
 #[derive(Deserialize)]
 struct MemberPanel {
+    size: Pt,
     step: Pt,
 }
 
@@ -145,27 +144,6 @@ struct Injector {
     used: String,
 }
 
-#[derive(Deserialize)]
-struct Button {
-    at: Pt,
-    zone: Zone,
-    image: String,
-}
-
-#[derive(Deserialize)]
-struct LoadSave {
-    at: Pt,
-    line: i32,
-    lines: Vec<String>,
-    colour: String,
-}
-
-#[derive(Deserialize)]
-struct Formation {
-    presets: Vec<Pt>,
-    preset_label: Pt,
-}
-
 // ----------------------------------------------------------------------------------------
 // The open screen's state (the App's: it is the game's, not the window's)
 
@@ -204,33 +182,21 @@ pub enum Target {
     Face(usize),
     Eye(usize),
     Injector(usize),
-    /// The disk: save and load (the game menu).
-    Disk,
     /// The screen, where nothing acts.
     Nothing,
 }
 
-/// What a click asks of the game beyond the world.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Outcome {
-    None,
-    /// Open the game menu (the disk).
-    Menu,
-}
-
 /// A left press on `t` (`inv_input` `$107A0`, by what is held). With nothing held: a place's
 /// item is lifted from a living member here, making it the shown member (`inv_pick`
-/// `$10AA2`); a living member's face here shows it; the eye toggles sleep and the disk
-/// opens the game menu (`$10936`). With an item held:
+/// `$10AA2`); a living member's face here shows it; the eye toggles sleep (`$10936`; retail's
+/// disk, opening its save and load, is cut off with the side column). With an item held:
 /// its own place puts it back; another place takes it (`World::move_item`: the shown
 /// member's own places, or a member in range; a box only what its container holds),
 /// swapping, the old item going onto the cursor (`inv_drop` `$10BBE`); the injector
 /// consumes it (`World::inject`, `inv_mode1` `$10994`): food is gone, a flask empties and
 /// stays on the cursor.
-pub fn click(world: &mut World, open: &mut Open, held: &mut Held, t: Target) -> Outcome {
+pub fn click(world: &mut World, open: &mut Open, held: &mut Held, t: Target) {
     match (t, *held) {
-        // only with nothing held, as the eye (`inv_eye_disk` `$10936`)
-        (Target::Disk, None) => return Outcome::Menu,
         (Target::Place(m, p), None) => {
             if world.can_lift(m) && world.item_at(m, p).is_some() {
                 *held = Some((m, p));
@@ -271,7 +237,6 @@ pub fn click(world: &mut World, open: &mut Open, held: &mut Held, t: Target) -> 
         },
         _ => {}
     }
-    Outcome::None
 }
 
 // ----------------------------------------------------------------------------------------
@@ -342,7 +307,7 @@ impl Screen {
 
     /// What window pixel `p` is on (None: off the screen). Zones as retail's tables, tested
     /// in its order: the slots, the content boxes (only while a crate or medi kit is in the
-    /// hand: D-W10), the faces, the eyes, the injectors, the disk.
+    /// hand: D-W10), the faces, the eyes, the injectors.
     pub fn hit(&self, world: &World, p: (f32, f32), (w, h): (u32, u32)) -> Option<Target> {
         let at = self.overlay.point_at(p, w, h, 1.0)?;
         let s = &self.spec.member;
@@ -373,9 +338,6 @@ impl Screen {
                 return Some(Target::Injector(m));
             }
         }
-        if in_zone(self.spec.disk.zone, (0, 0), at) {
-            return Some(Target::Disk);
-        }
         Some(Target::Nothing)
     }
 
@@ -405,29 +367,30 @@ impl Screen {
 
     /// The screen in retail pixels, in retail's drawing order (`inv_draw_all` `$10F7E`).
     fn compose(&mut self, world: &World, open: &Open, held: Held, damage: &[Badges]) -> Canvas {
-        let [w, h] = self.spec.screen;
-        let mut c = Canvas::new(w as u32, h as u32);
+        let [_, h] = self.spec.screen;
+        let mut c = Canvas::new(MEMBERS_W as u32, h as u32);
         self.put(&mut c, "background", 0, (0, 0), [0, 0]);
-        let f = &self.spec.formation;
-        let label = self.sheet.colour("label", 0);
-        let (presets, pl) = (f.presets.clone(), f.preset_label);
-        for (k, p) in presets.iter().enumerate() {
-            let t = format!("F{}", k + 1);
-            self.sheet
-                .text(&mut c, &t, p[0] + pl[0], p[1] + pl[1], label);
-        }
         for m in 0..world.party.len().min(4) {
             self.member(&mut c, world, open, held, m);
+            // a member the shown one can't give to (out of sight or reach): its panel in
+            // grey, so it reads as out of reach rather than broken (D-W16)
+            if matches!(
+                world.reach(open.shown, m),
+                Reach::OutOfRange | Reach::Unseen
+            ) {
+                let [sx, sy] = self.spec.member_panel.step;
+                let [pw, ph] = self.spec.member_panel.size;
+                // the eye and the injector stand right of the panel's size, its border past
+                // them
+                let s = &self.spec.member;
+                let right = (s.eye.zone[0] + s.eye.zone[2])
+                    .max(s.injector.zone[0] + s.injector.zone[2])
+                    .max(pw)
+                    + GREY_BORDER;
+                grey(&mut c, (sx * m as i32, sy * m as i32, right, ph));
+            }
             let d = damage.get(m).copied().unwrap_or_default();
             self.damage(&mut c, world, m, d);
-        }
-        let (img, at) = (self.spec.disk.image.clone(), self.spec.disk.at);
-        self.put(&mut c, &img, 0, (0, 0), at);
-        let ls = &self.spec.load_save;
-        let (lines, [x, y], line) = (ls.lines.clone(), ls.at, ls.line);
-        let ink = self.sheet.colour(&ls.colour.clone(), 0);
-        for (k, l) in lines.iter().enumerate() {
-            self.sheet.text(&mut c, l, x, y + k as i32 * line, ink);
         }
         c
     }
@@ -483,11 +446,13 @@ impl Screen {
                 None => self.weight(c, world, m, o),
             }
         }
-        // the slot frames (status 4), the icons (any member here), the held one lifted
+        // the slot frames (retail: status 4 only; ours for every member here, its panel in
+        // grey below when out of reach: D-W16), the icons (any member here), the held one
+        // lifted
         let s = &self.spec.member;
         let (slots, frames, frame) = (s.slots.clone(), s.slot_frames.clone(), s.slot_frame.clone());
         let contents = s.contents.clone();
-        let framed = status == Reach::InRange;
+        let framed = matches!(status, Reach::InRange | Reach::OutOfRange | Reach::Unseen);
         if framed {
             for (k, q) in slots.iter().enumerate() {
                 let f = frames.get(k).unwrap_or(&frame).clone();
@@ -572,12 +537,8 @@ impl Screen {
             })
             .collect();
         for (img, x, v, max) in bars {
-            if v <= 0 || max <= 0 {
-                continue;
-            }
-            let q = (((v.min(max) * 16 / max) * rows + 8) / 16).min(rows - 1);
             if let Some(img) = self.sheet.image(&img, 0) {
-                rows_of(c, img, o.0 + x, o.1 + top, rows - (q + 1), rows);
+                bar(c, img, (o.0 + x, o.1 + top), rows, v, max);
             }
         }
     }
@@ -652,18 +613,82 @@ impl Screen {
 }
 
 /// Rows `r0..r1` of `img` with its top-left at (x, y): the rows keep their place.
-fn rows_of(c: &mut Canvas, img: &Image, x: i32, y: i32, r0: i32, r1: i32) {
+/// A bar (`inv_draw_bars` `$11470`) of `rows` rows at (x, y) for `v` of `max`: retail lights
+/// q + 1 rows of the art from the bottom, q = ((v·16/max)·rows + 8)/16 capped at rows − 1, and
+/// shows nothing at v = 0, so a low bar reads as thinner lines, not a shorter bar. Ours (the
+/// user, 2026-12-19; D-W17) draws every line, the unlit ones in grey (`BAR_GREY` of their
+/// brightness), and the bottom double line, zero, always in the bar's colour.
+pub(crate) fn bar(c: &mut Canvas, img: &Image, (x, y): (i32, i32), rows: i32, v: i32, max: i32) {
+    bar_wide(c, img, (x, y), img.w as i32, rows, v, max);
+}
+
+/// `bar`, its lines stretched (or shrunk) to `width` pixels across: the art's opaque columns
+/// sampled nearest (Shadoworlds' sheet's wider bars).
+pub(crate) fn bar_wide(
+    c: &mut Canvas,
+    img: &Image,
+    (x, y): (i32, i32),
+    width: i32,
+    rows: i32,
+    v: i32,
+    max: i32,
+) {
+    let lit = if v > 0 && max > 0 {
+        (((v.min(max) * 16 / max) * rows + 8) / 16).min(rows - 1) + 1
+    } else {
+        0
+    }
+    .max(BAR_BASE);
     let w = img.w as i32;
-    for r in r0.max(0)..r1.min(img.h as i32) {
-        for px in 0..w {
-            let i = ((r * w + px) * 4) as usize;
-            if img.rgba[i + 3] >= 128 {
-                c.put(
-                    x + px,
-                    y + r,
-                    [img.rgba[i], img.rgba[i + 1], img.rgba[i + 2]],
-                );
+    // the art's drawn width (its lines start at column 0), and the column a pixel samples
+    let drawn = (0..w)
+        .rev()
+        .find(|&px| (0..img.h as i32).any(|r| img.rgba[((r * w + px) * 4 + 3) as usize] >= 128))
+        .map_or(w, |px| px + 1);
+    let (drawn, width) = if width == w { (w, w) } else { (drawn, width) };
+    for r in 0..rows.min(img.h as i32) {
+        for px in 0..width {
+            let i = ((r * w + px * drawn / width) * 4) as usize;
+            if img.rgba[i + 3] < 128 {
+                continue;
             }
+            let p = [img.rgba[i], img.rgba[i + 1], img.rgba[i + 2]];
+            let ink = if r < rows - lit {
+                let l =
+                    (0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32) * BAR_GREY;
+                let l = l.round() as u8;
+                [l, l, l]
+            } else {
+                p
+            };
+            c.put(x + px, y + r, ink);
+        }
+    }
+}
+
+/// The bars' unlit lines: this much of their brightness, grey.
+const BAR_GREY: f32 = 0.45;
+/// The bottom double line of a bar (zero), always lit.
+const BAR_BASE: i32 = 2;
+
+/// The members' column of retail's screen, its border included (x 0–258; the side column
+/// from x 263 is cut off).
+const MEMBERS_W: i32 = 259;
+
+/// How far the member panel's border reaches past its eye and injector (retail pixels).
+const GREY_BORDER: i32 = 3;
+
+/// The canvas's pixels in `(x, y, w, h)` turned to grey (their luma), alpha kept.
+fn grey(c: &mut Canvas, (x0, y0, w, h): (i32, i32, i32, i32)) {
+    for y in y0..y0 + h {
+        for x in x0..x0 + w {
+            let p = c.pixel(x, y);
+            if p[3] == 0 {
+                continue;
+            }
+            let l = (0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32).round() as u8;
+            c.put(x, y, [l, l, l]);
+            c.set_alpha(x, y, p[3]);
         }
     }
 }
@@ -711,9 +736,5 @@ mod tests {
         );
         click(&mut w, &mut open, &mut held, slot(3));
         assert_eq!(held, None, "put back");
-        assert_eq!(
-            click(&mut w, &mut open, &mut held, Target::Disk),
-            Outcome::Menu
-        );
     }
 }

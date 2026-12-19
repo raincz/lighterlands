@@ -750,7 +750,7 @@ fn outer_mask(art: &mut Art, sprites: &mut Sprites, world: &World, s: &Shown, p:
 }
 
 /// The pixels of `bg` joined to the canvas's border.
-fn outer_flood(c: &Canvas, bg: [u8; 3]) -> Vec<bool> {
+pub(crate) fn outer_flood(c: &Canvas, bg: [u8; 3]) -> Vec<bool> {
     let (w, h) = (c.w, c.h);
     let is_bg = |c: &Canvas, x: i32, y: i32| c.pixel(x, y) == [bg[0], bg[1], bg[2], 255];
     let mut seen = vec![false; (w * h) as usize];
@@ -771,7 +771,7 @@ fn outer_flood(c: &Canvas, bg: [u8; 3]) -> Vec<bool> {
 /// The outer fill (`mask`, `outer_mask`): of its pixels, those still showing the ground
 /// `bg` get `fill` at `alpha`; whatever was drawn over them (the hand item, the name's
 /// letters, the numbers, the bar) stays opaque.
-fn outer_fill(c: &mut Canvas, mask: &[bool], bg: [u8; 3], alpha: u8, fill: [u8; 3]) {
+pub(crate) fn outer_fill(c: &mut Canvas, mask: &[bool], bg: [u8; 3], alpha: u8, fill: [u8; 3]) {
     let w = c.w;
     for (k, _) in mask.iter().enumerate().filter(|(_, on)| **on) {
         let (x, y) = (k as i32 % w, k as i32 / w);

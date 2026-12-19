@@ -105,16 +105,18 @@
 //!                              only within reach of where it stands, as retail)
 //!     F eat or drink the leader's hand item   T light or put out its hand torch
 //!     [ / ] rotate its ring of slots
-//!   Shadoworlds (both modes; design.md, Shadoworlds: the classic party screens): in place
-//!   of the corner panels and sheets, retail's strip at the window's bottom (`strip.rs`) and
-//!   its classic inventory screen (`party_screen.rs`), whatever CHEST STORAGE says:
+//!   Shadoworlds (both modes; design.md, Shadoworlds: the classic party screens, The corners
+//!   replace the strip): in place of Shadowlands' panels and sheets, its members in the
+//!   corners from the strip's art (the leader its figure, the others their faces: `strip.rs`)
+//!   and its classic inventory screen (`party_screen.rs`), whatever CHEST STORAGE says:
 //!     a face          a left click makes that member the leader, the cursor mode kept (the
 //!                     formation walk becoming the walk); its two boxes (the hand, slot 1):
 //!                     pick the item onto the cursor (a world click then puts or uses it, as
 //!                     any item on the cursor), another box of the same member swaps, of
-//!                     another member in reach passes it; on the leader's face the ring
-//!                     arrows (held: again every 0.6 s); a right click opens the screen
-//!     the figure      the leader's buttons, as the corner panels' parts: head examine,
+//!                     another member in reach passes it; a right click on any corner
+//!                     opens the screen
+//!     the figure      (the leader's corner, its boxes beside the hands as above) the
+//!                     leader's buttons, as the corner panels' parts: head examine,
 //!                     screen-left arm attack/use (held with a torch: light it or put it
 //!                     out), screen-right arm take/operate (never put/throw), screen-right
 //!                     leg walk, screen-left leg walk in formation; the pointer resting on
@@ -124,8 +126,8 @@
 //!                     there (a member out of the shown member's reach takes nothing), an
 //!                     occupied one swaps, the item lifted from then on the cursor; a
 //!                     member's injector with an item on the cursor: eat or drink it; the
-//!                     eye: sleep or wake; a face: show that member; the disk: the game
-//!                     menu (save, load); a right click anywhere, Esc or I: close (the item
+//!                     eye: sleep or wake; a face: show that member (saving and loading:
+//!                     the game menu); a right click anywhere, Esc or I: close (the item
 //!                     on the cursor goes back; the shown member becomes the leader)
 //!     I               open the screen on the leader
 //!     the WIZARD panel (top right): the wizard's step size in percent of a cell per tick
@@ -238,6 +240,7 @@ mod settings;
 mod sheets;
 mod strip;
 mod sw_art;
+mod sw_sheet;
 
 /// The simulation tests' helpers (a wizard on a synthetic level, items to give), for the
 /// front end's own tests.
@@ -872,8 +875,14 @@ fn main() -> Result<()> {
             let mut strip = strip::Strip::new(&gpu, &args.data, fmt)?;
             let sc = match &strip {
                 Some(q) => {
+                    // its sheets to fit when CHEST STORAGE is on (`App::scales`)
                     let (sw, sh) = q.size();
-                    Scales::of(&session, size, (sw as u32, sh as u32), u32::MAX)
+                    let fit = if session.compact_sheets() {
+                        sheets::fit(size, sheets.size(), true)
+                    } else {
+                        u32::MAX
+                    };
+                    Scales::of(&session, size, (sw as u32, sh as u32), fit)
                 }
                 None => Scales::of(&session, size, span, fit),
             };
@@ -968,13 +977,16 @@ fn main() -> Result<()> {
                 }
                 sheets.show_xp = args.wizard;
                 sheets.compact = session.compact_sheets();
-                // Shadoworlds: the strip, and its inventory screen in the sheets' place
+                // Shadoworlds: its corners, and with CHEST STORAGE its sheets, else its
+                // inventory screen, in Shadowlands' sheets' place
                 let mut screen = party_screen::Screen::new(&gpu, &args.data, fmt)?;
+                let sw_sheets = screen.is_some() && session.compact_sheets();
                 let party_open = screen
                     .as_ref()
+                    .filter(|_| !sw_sheets)
                     .and(open.first())
                     .map(|&m| party_screen::Open::new(m));
-                for &m in open.iter().filter(|_| screen.is_none()) {
+                for &m in open.iter().filter(|_| screen.is_none() || sw_sheets) {
                     sheets.set_tab(m, args.spells_tab);
                     sheets.set(m, true, true);
                 }
@@ -987,7 +999,10 @@ fn main() -> Result<()> {
                     glow: controls.iter().map(|c| c.glow).collect(),
                     damage: shown.clone(),
                 };
-                let panel_of = |m| panels.as_ref().and_then(|p| p.rect_of(m, size));
+                let panel_of = |m| match &strip {
+                    Some(q) => Some(q.rect_of(&world, m, size, sc.panel)),
+                    None => panels.as_ref().and_then(|p| p.rect_of(m, size)),
+                };
                 sheets.update(&gpu, &world, &input, size, &panel_of, sc.panel, 0.0);
                 if args.hint.is_some() {
                     // again, now that the sheets are laid out, so the pointer lands on them
@@ -1005,12 +1020,12 @@ fn main() -> Result<()> {
                     let lead = controls.get(world.leader);
                     let si = strip::Input {
                         mode: lead.and_then(|c| c.mode),
-                        ring: None,
                         implied: None,
                         held,
                         damage: shown.clone(),
                     };
-                    q.update(&gpu, &world, &si, size, sc.panel, 0.0);
+                    let flipped = |m| sheets.is_open(m);
+                    q.update(&gpu, &world, &si, size, sc.panel, 0.0, &flipped);
                     q.draw(&gpu, view, w, h);
                 }
                 if let Some(q) = &mut screen {
@@ -1317,9 +1332,10 @@ struct App {
     /// The object on the cursor, so `held` follows it when the inventory shifts (a put or
     /// throw rotates the ring, a take replaces the hand).
     held_item: Option<usize>,
-    /// A press that picked an item up, and where: letting go over another slot (or a
-    /// member's panel) puts it there (a drag).
-    drag: Option<Spot>,
+    /// A press that picked an item up, where, when and at what pointer position: letting go
+    /// over another slot (or a member's panel) puts it there (a drag), if the press was held
+    /// and travelled far enough (`Drag::counts`).
+    drag: Option<Drag>,
     /// A sheet's button held: the FORCE scales, a ring arrow.
     sheet_hold: Option<SheetHold>,
     /// Shadoworlds' inventory screen, while open (`party_screen.rs`).
@@ -1529,6 +1545,30 @@ enum Pointer {
     Sw(strip::Pointer, u16, u32),
     /// Shadoworlds' arrow on its inventory screen (the inventory palette), at that scale.
     SwScreen(u32),
+}
+
+/// A press that picked an item up and may become a drag.
+#[derive(Clone, Copy, Debug)]
+struct Drag {
+    from: Spot,
+    at: Instant,
+    pos: (f32, f32),
+}
+
+/// A drag needs the button held this long (seconds) and the pointer moved this far (in UI
+/// art pixels, times the panel scale): a quick click that lets go while the pointer already
+/// moves on picks up only, the item staying on the cursor for the next click (the user,
+/// 2026-12-19: too sensitive before).
+const DRAG_MIN_SECS: f32 = 0.25;
+const DRAG_MIN_PX: f32 = 6.0;
+
+impl Drag {
+    fn counts(&self, pos: Option<(f32, f32)>, scale: u32) -> bool {
+        let Some((x, y)) = pos else { return false };
+        let (dx, dy) = (x - self.pos.0, y - self.pos.1);
+        self.at.elapsed().as_secs_f32() >= DRAG_MIN_SECS
+            && dx.hypot(dy) >= DRAG_MIN_PX * scale.max(1) as f32
+    }
 }
 
 /// Where the pointer is, for a drag: a sheet's target, a panel zone, a member's panel.
@@ -1956,10 +1996,17 @@ impl App {
     /// The scales in effect for the window now (`settings::Scales`).
     fn scales(&self) -> Scales {
         let size = self.state.as_ref().map_or((1280, 800), |s| s.win.size());
-        // Shadoworlds: the strip's span, no sheets to fit
-        if let Some(strip) = self.state.as_ref().and_then(|s| s.strip.as_ref()) {
+        // Shadoworlds: the corners' span; its sheets to fit when they are on
+        if let Some(st) = self.state.as_ref()
+            && let Some(strip) = st.strip.as_ref()
+        {
             let (w, h) = strip.size();
-            return Scales::of(&self.settings, size, (w as u32, h as u32), u32::MAX);
+            let fit = if self.sw_sheets() {
+                sheets::fit(size, st.sheets.size(), true)
+            } else {
+                u32::MAX
+            };
+            return Scales::of(&self.settings, size, (w as u32, h as u32), fit);
         }
         let panels = self.state.as_ref().and_then(|s| s.panels.as_ref());
         let span = panels.map_or((0, 0), |p| p.art.span());
@@ -1968,6 +2015,12 @@ impl App {
             .as_ref()
             .map_or(1, |s| sheets::fit(size, s.sheets.size(), panels.is_some()));
         Scales::of(&self.settings, size, span, fit)
+    }
+
+    /// Shadoworlds with CHEST STORAGE: its members' inventories are sheets in their corners
+    /// (`sw_sheet`), not retail's screen.
+    fn sw_sheets(&self) -> bool {
+        self.settings.compact_sheets() && self.state.as_ref().is_some_and(|s| s.screen.is_some())
     }
 
     /// Open the game menu: held keys and panel buttons let go (the world waits), the saves
@@ -2930,7 +2983,6 @@ impl App {
         use strip::{FaceZone, Hit};
         let now = self.clock;
         match hit {
-            Hit::Empty => {}
             Hit::Figure(b) => {
                 let m = self.world.leader;
                 if let (Some(b), Some(c)) = (b, self.panel_input.get_mut(m)) {
@@ -2952,14 +3004,8 @@ impl App {
                 self.make_leader(m);
                 let able = (self.world.party.get(m)).is_some_and(|mb| mb.alive() && !mb.asleep);
                 self.set_mode(mode.filter(|_| able));
-                match zone {
-                    Some(FaceZone::Ring(b)) => {
-                        if let Some(c) = self.panel_input.get_mut(m) {
-                            c.press_plain(&mut self.world, m, b, now);
-                        }
-                    }
-                    Some(FaceZone::Box(s)) => self.strip_box(m, s),
-                    None => {}
+                if let Some(FaceZone::Box(s)) = zone {
+                    self.strip_box(m, s);
                 }
             }
         }
@@ -3144,13 +3190,10 @@ impl App {
         if self.party_screen.is_some() {
             let t = st.screen.as_ref().and_then(|q| q.hit(&self.world, c, size));
             if let (Some(t), Some(open)) = (t, self.party_screen.as_mut()) {
-                let o = party_screen::click(&mut self.world, open, &mut self.held, t);
+                party_screen::click(&mut self.world, open, &mut self.held, t);
                 // a swap leaves the swapped-out item on the cursor, in the same place
                 // (`click` then learns which item that is)
                 self.held_item = None;
-                if o == party_screen::Outcome::Menu {
-                    self.open_menu();
-                }
             }
             return;
         }
@@ -3397,9 +3440,7 @@ impl App {
         let (st, c) = (self.state.as_ref()?, self.cursor?);
         // Shadoworlds' strip: the figure's parts and the leader's ring arrows
         match self.strip_hit(c) {
-            Some(
-                strip::Hit::Figure(Some(b)) | strip::Hit::Face(_, Some(strip::FaceZone::Ring(b))),
-            ) => {
+            Some(strip::Hit::Figure(Some(b))) => {
                 return Some((strip::button_hint(b).to_string(), c));
             }
             Some(_) => return None,
@@ -3685,6 +3726,14 @@ impl App {
         match t {
             Target::Slot(s) => cursor::place_click(w, &mut self.held, m, Place::Slot(s)),
             Target::Content(k) => cursor::place_click(w, &mut self.held, m, Place::Content(k)),
+            // Shadoworlds' injector: its own rule (a flask empties and stays on the cursor)
+            Target::Mouth if self.state.as_ref().is_some_and(|s| s.screen.is_some()) => {
+                if let Some(h) = self.held
+                    && w.inject(m, h) == ll_sim::items::Inject::Consumed
+                {
+                    self.held = None;
+                }
+            }
             Target::Mouth => {
                 cursor::mouth(w, &mut self.held, m);
             }
@@ -4219,7 +4268,9 @@ impl App {
             KeyCode::KeyI if playing && !repeat => {
                 if self.party_screen.is_some() {
                     self.close_screen();
-                } else if self.state.as_ref().is_some_and(|s| s.screen.is_some()) {
+                } else if self.state.as_ref().is_some_and(|s| s.screen.is_some())
+                    && !self.sw_sheets()
+                {
                     self.open_screen(self.world.leader);
                 } else {
                     self.toggle_sheet(self.world.leader);
@@ -4385,7 +4436,12 @@ impl ApplicationHandler for App {
                 let before = self.held;
                 let at = self.spot();
                 self.click();
-                self.drag = (before.is_none() && self.held.is_some()).then_some(at);
+                self.drag = (before.is_none() && self.held.is_some() && self.cursor.is_some())
+                    .then(|| Drag {
+                        from: at,
+                        at: Instant::now(),
+                        pos: self.cursor.unwrap_or_default(),
+                    });
             }
             WindowEvent::MouseInput {
                 state: ElementState::Released,
@@ -4398,7 +4454,10 @@ impl ApplicationHandler for App {
                 self.sheet_hold = None;
                 // a drag let go over another slot, box, mouth or member's panel puts the item
                 // there, as a click would
-                if let Some(from) = self.drag.take() {
+                if let Some(drag) = self.drag.take()
+                    && drag.counts(self.cursor, self.scales().panel)
+                {
+                    let from = drag.from;
                     let to = self.spot();
                     let drop = match to {
                         Spot::Sheet(_, Some(_)) | Spot::Portrait(_) => true,
@@ -4440,9 +4499,20 @@ impl ApplicationHandler for App {
                     self.close_screen();
                     return;
                 }
-                if let Some(strip::Hit::Face(m, _)) = self.cursor.and_then(|c| self.strip_hit(c)) {
+                // a right press on any member's corner opens the inventory screen on that
+                // member (on the leader's figure: the leader)
+                if let Some(h) = self.cursor.and_then(|c| self.strip_hit(c)) {
+                    let m = match h {
+                        strip::Hit::Face(m, _) => m,
+                        strip::Hit::Figure(_) => self.world.leader,
+                    };
                     self.hint = None;
-                    self.open_screen(m);
+                    // with CHEST STORAGE its sheet in its corner, else the screen
+                    if self.sw_sheets() {
+                        self.toggle_sheet(m);
+                    } else {
+                        self.open_screen(m);
+                    }
                     return;
                 }
                 if self.held.is_none() {
@@ -4643,8 +4713,12 @@ impl ApplicationHandler for App {
                 }
                 let size = s.win.size();
                 {
-                    let panels = &s.panels;
-                    let panel_of = |m| panels.as_ref().and_then(|p| p.rect_of(m, size));
+                    // Shadoworlds' sheets stand in its corners (`strip`)
+                    let (panels, strip, world) = (&s.panels, &s.strip, &self.world);
+                    let panel_of = |m| match strip {
+                        Some(q) => Some(q.rect_of(world, m, size, sc.panel)),
+                        None => panels.as_ref().and_then(|p| p.rect_of(m, size)),
+                    };
                     let gpu = &s.win.gpu;
                     s.sheets.compact = self.settings.compact_sheets();
                     s.sheets
@@ -4716,14 +4790,16 @@ impl ApplicationHandler for App {
                 let lead = self.panel_input.get(self.world.leader);
                 let si = strip::Input {
                     mode: lead.and_then(|c| c.mode),
-                    ring: lead.and_then(|c| c.ring_held()),
                     implied: lead.and_then(|c| c.implied),
                     held: self.held,
                     damage: damage.clone(),
                 };
                 if let Some(q) = &mut s.strip {
                     if self.party_screen.is_none() && !self.world.party.is_empty() {
-                        q.update(&s.win.gpu, &self.world, &si, (w, h), sc.panel, dt);
+                        let sheets = &s.sheets;
+                        let flipped = |m| sheets.is_open(m);
+                        let gpu = &s.win.gpu;
+                        q.update(gpu, &self.world, &si, (w, h), sc.panel, dt, &flipped);
                         q.draw(&s.win.gpu, &view, w, h);
                     } else {
                         q.hide(&s.win.gpu);

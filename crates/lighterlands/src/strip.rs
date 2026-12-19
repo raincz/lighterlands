@@ -1,21 +1,24 @@
-//! Shadoworlds' main-screen strip (docs/shadoworlds-ui.md, The strip, What a face panel
-//! shows, The shared figure, Clicks), built from the bake's `ui/strip.json`: four 64×54
-//! face panels (members 0–3 at x 0, 64, 192, 256 of retail's 320-pixel screen) and the one
-//! shared body figure at x 128, which always acts for the leader. Retail's single layout, as
-//! one strip centred at the window's bottom, at the player panel scale (the settings' Auto
-//! or a choice: screen pixels per retail pixel), with the player panels' soft backdrop
-//! fading into the view above it (Shadowlands' corner panels, `player_panel.rs`, are the
-//! other game's).
+//! Shadoworlds' member panels, in Shadowlands' corners (design.md, Shadoworlds needs more
+//! than faithfulness: The corners replace the strip; decided with the user 2026-12-19),
+//! built from the art of retail's main-screen strip (`ui/strip.json`; docs/shadoworlds-ui.md,
+//! The strip, What a face panel shows, The shared figure, Clicks). Retail shows the four
+//! members as a strip of 64×54 face panels along the screen's bottom with the one shared body
+//! figure in the middle, acting for the leader. Ours puts one member in each corner, as
+//! Shadowlands' panels (`player_panel.rs`: member 0 top left, 1 top right, 2 bottom left, 3
+//! bottom right), with their translucent black and soft backdrop, at the player panel scale:
 //!
-//! A face panel shows, in retail's drawing order (`$1411C`, `$14536`): the face (the skull
-//! when dead; none when away), the microphone boom (down at the mouth for the leader,
-//! swinging there and back a step at a time, `$14AEE`), the helmet (the closed-visor one
-//! when away), the shoulder in the member's colour, the name; then, unless dead or away, the
-//! two item boxes (the hand and slot 1; their frames only for the leader and members in its
-//! sight), the ring arrows (lit while held), the damage taken and dealt; and the HP bar of
-//! every member not dead. The figure is drawn in the leader's colours (the skull head for a
-//! dead leader), its part for the leader's cursor mode lit, and the context cursor's
-//! implied part pulsing as on Shadowlands' panels (D-C11).
+//! - **the leader** shows the figure in its colours (its parts the cursor-mode buttons, the
+//!   leader's mode's part lit, the implied part pulsing), centred (retail's art sits 5 px
+//!   right of its box's centre) and faded at the bottom (the art ends at the shins), its two
+//!   item boxes beside the hands (the hand, slot 0, by the attack/use arm on the screen's
+//!   left; slot 1, the barrel, by the other), its damage and its HP bar;
+//! - **every other member** shows its face panel exactly as retail's strip: in retail's
+//!   drawing order (`$1411C`, `$14536`) the face (the skull when dead; none when away), the
+//!   microphone boom (swinging up a step at a time, `$14AEE`), the helmet (the closed-visor
+//!   one when away), the shoulder in the member's colour, the name; then, unless dead or
+//!   away, the two item boxes (their frames only for members in the leader's sight), the
+//!   damage taken and dealt; and the HP bar of every member not dead. Retail's ring arrows
+//!   aren't drawn (the user: not needed for now).
 //!
 //! Item icons are baked in the inventory palette (entry 4); retail draws their palette
 //! indices, which show in the strip's own palette under its copper split, so they are
@@ -25,7 +28,9 @@
 
 use crate::cursor::Held;
 use crate::damage::{self, Badge, Badges};
-use crate::player_panel::{MARGIN, PULSE_LOW, PULSE_STEPS, Rect4, backdrop};
+use crate::player_panel::{
+    MARGIN, OUTER_ALPHA, PULSE_LOW, PULSE_STEPS, Rect4, backdrop, outer_fill, outer_flood,
+};
 use crate::sw_art::{Pt, Sheet, Zone, in_zone, silhouette};
 use anyhow::Result;
 use ll_render::Gpu;
@@ -41,14 +46,32 @@ use std::path::Path;
 /// Seconds per step of the microphone's swing (retail: a step per redraw of the panel).
 const MIC_STEP: f32 = 0.08;
 
+/// The leader's corner (ours: design.md, The corners replace the strip), in retail pixels: its
+/// size; where the figure's 64×54 picture goes (its art spans x 19–55: centred between the
+/// boxes, 2 px from each); the hand box (slot 0) left of the figure at the hands' height, the
+/// slot-1 box right of it; the HP bar centred at the bottom; the damage taken by the head,
+/// dealt over the hand box (as retail's face panel puts it over its boxes).
+const LEAD_SIZE: Pt = [73, 54];
+const LEAD_FIGURE: Pt = [-1, 0];
+const LEAD_BOXES: [(usize, Pt); 2] = [(0, [0, 26]), (1, [57, 26])];
+const LEAD_HP: (Pt, i32) = ([25, 51], 22);
+const LEAD_TAKEN: Pt = [0, 4];
+const LEAD_DEALT: Pt = [0, 27];
+/// The figure's picture fades out over its bottom rows from this one (the art stops at the
+/// shins), to this much of itself at the last row.
+const FADE_FROM: i32 = 42;
+const FADE_TO: f32 = 0.2;
+
+/// The panels' span in the corners for the player panel scale (as Shadowlands' 304×184:
+/// `Scales::of`).
+const SPAN: (i32, i32) = (320, 184);
+
 // ----------------------------------------------------------------------------------------
 // The layout (`ui/strip.json`; importer.md)
 
 #[derive(Deserialize)]
 struct Spec {
     panel_size: Pt,
-    faces_at: Vec<Pt>,
-    figure_at: Pt,
     panel: PanelSpec,
     figure: FigureSpec,
     pointer: PointerSpec,
@@ -63,7 +86,6 @@ struct PanelSpec {
     name: NameSpec,
     boxes: Vec<BoxSpec>,
     silhouette_colour: usize,
-    ring: Vec<RingSpec>,
     damage_taken: DamageSpec,
     damage_dealt: DamageSpec,
     hp_bar: BarSpec,
@@ -112,15 +134,6 @@ struct BoxSpec {
     at: Pt,
     frame: String,
     zone: Zone,
-}
-
-#[derive(Deserialize)]
-struct RingSpec {
-    at: Pt,
-    image: String,
-    lit: String,
-    zone: Zone,
-    action: String,
 }
 
 /// A damage display: its mask (in its colours), where it goes, its number (`damage_badge`).
@@ -193,22 +206,18 @@ struct IconPalette {
 /// Where a window pixel is on the strip.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Hit {
-    /// Member `m`'s face panel, and the box or (on the leader's panel) ring arrow there; a
-    /// click anywhere else on it is a plain face click.
+    /// Member `m`'s panel, and the box there; a click anywhere else on it is a plain face
+    /// click (on the leader's corner: off the figure's parts).
     Face(usize, Option<FaceZone>),
-    /// The shared figure and its part's button (none while the leader's HP is 0, `$C21E`).
+    /// The leader's figure and its part's button (none while the leader's HP is 0, `$C21E`).
     Figure(Option<Button>),
-    /// The strip, where no member's panel is (a party of fewer than four).
-    Empty,
 }
 
-/// A face panel's button (`panel_box_zones` `$152BE`).
+/// A panel's button (`panel_box_zones` `$152BE`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FaceZone {
     /// The hand box (slot 0) or the slot-1 box.
     Box(usize),
-    /// A ring arrow (the leader's panel only).
-    Ring(Button),
 }
 
 /// The pointer's look over the main screen (docs/shadoworlds-ui.md, Cursor modes and the
@@ -226,7 +235,6 @@ pub enum Pointer {
 /// numbers (`crate::damage`).
 pub struct Input {
     pub mode: Option<Mode>,
-    pub ring: Option<Button>,
     pub implied: Option<(Mode, u8)>,
     pub held: Held,
     pub damage: Vec<Badges>,
@@ -236,7 +244,8 @@ pub struct Input {
 pub struct Strip {
     sheet: Sheet,
     spec: Spec,
-    overlay: Overlay,
+    /// One per corner (member 0–3).
+    overlays: Vec<Overlay>,
     sprites: Sprites,
     /// The inventory palette (the icons'), to map an icon's colours to the strip's.
     icon_palette: Vec<[u8; 3]>,
@@ -264,7 +273,9 @@ impl Strip {
         Ok(Some(Strip {
             sheet,
             spec,
-            overlay: Overlay::new(gpu, dir, format)?,
+            overlays: (0..4)
+                .map(|_| Overlay::new(gpu, dir, format))
+                .collect::<Result<_>>()?,
             sprites: Sprites::new(dir),
             icon_palette,
             icons: HashMap::new(),
@@ -273,22 +284,37 @@ impl Strip {
         }))
     }
 
-    /// The strip's size in retail pixels: the screen's width, the panels' height.
+    /// The corners' span in retail pixels, for the player panel scale (`SPAN`).
     pub fn size(&self) -> (i32, i32) {
-        let right = (self.spec.faces_at.iter().chain([&self.spec.figure_at]))
-            .map(|a| a[0] + self.spec.panel_size[0])
-            .max()
-            .unwrap_or(0);
-        (right, self.spec.panel_size[1])
+        SPAN
     }
 
-    /// Where the strip stands on a window of `size` at `scale`: centred, its bottom
-    /// `MARGIN` above the window's.
-    pub fn rect(&self, (w, h): (u32, u32), scale: u32) -> Rect4 {
-        let (sw, sh) = self.size();
+    /// Member `m`'s panel size in retail pixels: the leader's corner, else a face panel.
+    fn panel_size(&self, world: &World, m: usize) -> Pt {
+        if m == world.leader {
+            LEAD_SIZE
+        } else {
+            self.spec.panel_size
+        }
+    }
+
+    /// Where member `m`'s panel of `ps` retail pixels stands on a window of `size` at
+    /// `scale`: its corner (member 0 top left, 1 top right, 2 bottom left, 3 bottom right),
+    /// `MARGIN` from the window's edges.
+    fn corner(m: usize, ps: Pt, (w, h): (u32, u32), scale: u32) -> Rect4 {
         let s = scale as i32;
-        let (dw, dh) = (sw * s, sh * s);
-        ((w as i32 - dw) / 2, h as i32 - MARGIN - dh, dw, dh)
+        let (dw, dh) = (ps[0] * s, ps[1] * s);
+        let x = if m.is_multiple_of(2) {
+            MARGIN
+        } else {
+            w as i32 - MARGIN - dw
+        };
+        let y = if m < 2 {
+            MARGIN
+        } else {
+            h as i32 - MARGIN - dh
+        };
+        (x, y, dw, dh)
     }
 
     /// The microphones swing a step every `MIC_STEP` seconds toward their rest: the
@@ -317,7 +343,14 @@ impl Strip {
         }
     }
 
-    /// Compose and place the strip for this frame.
+    /// Member `m`'s corner on a window of `size` at `scale` (a window rect), for its sheet
+    /// to stand in place of (`sheets::place`).
+    pub fn rect_of(&self, world: &World, m: usize, size: (u32, u32), scale: u32) -> Rect4 {
+        Self::corner(m, self.panel_size(world, m), size, scale)
+    }
+
+    /// Compose and place the members' panels for this frame; a member whose sheet stands in
+    /// its corner (`flipped`) shows none.
     #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
@@ -327,66 +360,84 @@ impl Strip {
         size: (u32, u32),
         scale: u32,
         dt: f32,
+        flipped: &dyn Fn(usize) -> bool,
     ) {
         self.swing(world, dt);
-        let (x, y, ..) = self.rect(size, scale);
-        self.overlay.anchor = Anchor::At(x, y);
-        self.overlay.scale = Some(scale as f32);
-        let c = self.compose(world, input);
-        self.overlay.set_canvas(gpu, Some(&c));
         let clear = self.sheet.colour("clear", 0);
-        self.overlay.backdrop = self
-            .overlay
-            .rect(size.0, size.1, 1.0)
-            .map(|r| backdrop(r, scale, size, clear));
+        let portraits = world.portraits();
+        for m in 0..self.overlays.len() {
+            if m >= world.party.len() || flipped(m) {
+                self.overlays[m].set_canvas(gpu, None);
+                continue;
+            }
+            let ps = self.panel_size(world, m);
+            let mut c = Canvas::new(ps[0] as u32, ps[1] as u32);
+            c.fill(0, 0, ps[0], ps[1], clear);
+            if m == world.leader {
+                self.lead_panel(&mut c, world, input);
+            } else {
+                self.face_panel(&mut c, world, m, (0, 0), portraits[m], input);
+            }
+            // the black round the pictures lets the view show through a little, as
+            // Shadowlands' panels' (`player_panel::outer_fill`)
+            let mask = outer_flood(&c, clear);
+            outer_fill(&mut c, &mask, clear, OUTER_ALPHA, clear);
+            let (x, y, ..) = Self::corner(m, ps, size, scale);
+            let o = &mut self.overlays[m];
+            o.anchor = Anchor::At(x, y);
+            o.scale = Some(scale as f32);
+            o.set_canvas(gpu, Some(&c));
+            o.backdrop = o
+                .rect(size.0, size.1, 1.0)
+                .map(|r| backdrop(r, scale, size, clear));
+        }
     }
 
     pub fn hide(&mut self, gpu: &Gpu) {
-        self.overlay.set_canvas(gpu, None);
+        for o in &mut self.overlays {
+            o.set_canvas(gpu, None);
+        }
     }
 
     pub fn draw(&self, gpu: &Gpu, view: &ll_render::wgpu::TextureView, w: u32, h: u32) {
-        self.overlay.draw(gpu, view, w, h, 1.0);
+        for o in &self.overlays {
+            o.draw(gpu, view, w, h, 1.0);
+        }
     }
 
-    /// Is window pixel `p` on the strip (as shown)?
+    /// Is window pixel `p` on a member's panel (as shown)?
     pub fn covers(&self, p: (f32, f32), (w, h): (u32, u32)) -> bool {
-        self.overlay.contains(p, w, h, 1.0)
+        self.overlays.iter().any(|o| o.contains(p, w, h, 1.0))
     }
 
-    /// What window pixel `p` is on (`portrait_hit_test` `$C1E2`; `figure_button_zones`
-    /// `$1504C`, first match wins; `panel_box_zones` `$152BE`, the ring arrows only on the
-    /// leader's panel).
+    /// What window pixel `p` is on: the leader's figure (`figure_button_zones` `$1504C`,
+    /// first match wins) or its boxes; another member's panel and its boxes
+    /// (`panel_box_zones` `$152BE`).
     pub fn hit(&self, world: &World, p: (f32, f32), (w, h): (u32, u32)) -> Option<Hit> {
-        let (x, y) = self.overlay.point_at(p, w, h, 1.0)?;
-        let [pw, ph] = self.spec.panel_size;
-        let base = self.spec.figure_at[1];
-        let [fx, fy] = self.spec.figure_at;
-        if in_zone([fx, fy - base, pw, ph], (0, 0), (x, y)) {
-            let alive = world.party.get(world.leader).is_some_and(|mb| mb.alive());
+        let (m, (x, y)) = (self.overlays.iter().enumerate())
+            .filter(|&(m, _)| m < world.party.len())
+            .find_map(|(m, o)| o.point_at(p, w, h, 1.0).map(|xy| (m, xy)))?;
+        if m == world.leader {
+            for (slot, at) in LEAD_BOXES {
+                if in_zone([at[0], at[1], 16, 16], (0, 0), (x, y)) {
+                    return Some(Hit::Face(m, Some(FaceZone::Box(slot))));
+                }
+            }
+            let alive = world.party.get(m).is_some_and(|mb| mb.alive());
             let b = (self.spec.figure.buttons.iter())
-                .find(|b| in_zone(b.zone, (fx, fy - base), (x, y)))
+                .find(|b| in_zone(b.zone, (LEAD_FIGURE[0], LEAD_FIGURE[1]), (x, y)))
                 .and_then(|b| Button::from_action(&b.action))
                 .filter(|_| alive);
-            return Some(Hit::Figure(b));
+            return Some(match b {
+                Some(b) => Hit::Figure(Some(b)),
+                None => Hit::Face(m, None),
+            });
         }
-        let Some(m) = (self.spec.faces_at.iter())
-            .position(|a| in_zone([a[0], a[1] - base, pw, ph], (0, 0), (x, y)))
-            .filter(|&m| m < world.party.len())
-        else {
-            return Some(Hit::Empty);
-        };
-        let [ox, oy] = self.spec.faces_at[m];
-        let at = (ox, oy - base);
         let panel = &self.spec.panel;
-        if let Some(b) = panel.boxes.iter().find(|b| in_zone(b.zone, at, (x, y))) {
+        if let Some(b) = panel.boxes.iter().find(|b| in_zone(b.zone, (0, 0), (x, y))) {
             return Some(Hit::Face(m, Some(FaceZone::Box(b.slot))));
         }
-        let ring = (panel.ring.iter())
-            .find(|r| in_zone(r.zone, at, (x, y)))
-            .and_then(|r| Button::from_action(&r.action))
-            .filter(|_| m == world.leader);
-        Some(Hit::Face(m, ring.map(FaceZone::Ring)))
+        Some(Hit::Face(m, None))
     }
 
     /// The pointer image `p` in level palette `pal` and its hotspot.
@@ -425,20 +476,6 @@ impl Strip {
     }
 
     /// The whole strip in retail pixels: the face panels, then the figure.
-    fn compose(&mut self, world: &World, input: &Input) -> Canvas {
-        let (w, h) = self.size();
-        let mut c = Canvas::new(w as u32, h as u32);
-        let portraits = world.portraits();
-        let base = self.spec.figure_at[1];
-        for m in 0..world.party.len().min(self.spec.faces_at.len()) {
-            let [ox, oy] = self.spec.faces_at[m];
-            self.face_panel(&mut c, world, m, (ox, oy - base), portraits[m], input);
-        }
-        let [fx, fy] = self.spec.figure_at;
-        self.figure(&mut c, world, (fx, fy - base), input);
-        c
-    }
-
     /// A piece at panel-relative `at` from `origin`.
     fn put(&mut self, c: &mut Canvas, name: &str, m: usize, origin: (i32, i32), at: Pt) {
         if let Some(img) = self.sheet.image(name, m) {
@@ -517,44 +554,28 @@ impl Strip {
         if !away {
             // the box frames: for the leader and the members in its sight
             let framed = m == world.leader || picture != Portrait::Face;
-            let n = self.spec.panel.boxes.len();
-            for k in 0..n {
+            for k in 0..self.spec.panel.boxes.len() {
                 let b = &self.spec.panel.boxes[k];
                 let (slot, at, frame) = (b.slot, b.at, b.frame.clone());
-                if framed {
-                    self.put(c, &frame, art, o, at);
-                }
-                let Some(i) = world.slot(m, slot) else {
-                    continue;
-                };
-                let Some(k) = world.item_icon(i, None) else {
-                    continue;
-                };
-                let t = world.level.objects[i].type_name.clone();
-                let picked = input.held == Some((m, Place::Slot(slot)));
-                let sil = self.sheet.rgb(self.spec.panel.silhouette_colour);
-                if let Some(img) = self.icon(&t, k) {
-                    if picked {
-                        silhouette(c, img, o.0 + at[0], o.1 + at[1], sil);
-                    } else {
-                        c.image(img, o.0 + at[0], o.1 + at[1]);
-                    }
-                }
-            }
-            for k in 0..self.spec.panel.ring.len() {
-                let r = &self.spec.panel.ring[k];
-                let lit = m == world.leader
-                    && Button::from_action(&r.action).is_some_and(|b| input.ring == Some(b));
-                let img = if lit { r.lit.clone() } else { r.image.clone() };
-                let at = r.at;
-                self.put(c, &img, art, o, at);
+                self.item_box(
+                    c,
+                    world,
+                    m,
+                    slot,
+                    &frame,
+                    (o.0 + at[0], o.1 + at[1]),
+                    framed,
+                    input,
+                );
             }
         }
         if let Some(v) = taken {
-            self.damage(c, true, v, o);
+            let at = self.spec.panel.damage_taken.at;
+            self.damage(c, true, v, (o.0 + at[0], o.1 + at[1]));
         }
         if let Some(v) = dealt.filter(|_| !away) {
-            self.damage(c, false, v, o);
+            let at = self.spec.panel.damage_dealt.at;
+            self.damage(c, false, v, (o.0 + at[0], o.1 + at[1]));
         }
         // the HP bar (`party_hp_bars` `$139F2`): every member not dead with HP left
         let b = &self.spec.panel.hp_bar;
@@ -567,18 +588,115 @@ impl Strip {
         }
     }
 
-    /// A damage display (`damage_badge`) at its place on the face panel at `o`, at its
-    /// fade.
-    fn damage(&mut self, c: &mut Canvas, taken: bool, b: Badge, o: (i32, i32)) {
+    /// A damage display (`damage_badge`) at canvas pixel `at`, at its fade.
+    fn damage(&mut self, c: &mut Canvas, taken: bool, b: Badge, at: (i32, i32)) {
         let p = &self.spec.panel;
         let d = if taken {
             &p.damage_taken
         } else {
             &p.damage_dealt
         };
-        let at = d.at;
         if let Some(badge) = damage_badge(&mut self.sheet, d, b.amount) {
-            damage::blend(c, &badge, o.0 + at[0], o.1 + at[1], b.opacity());
+            damage::blend(c, &badge, at.0, at.1, b.opacity());
+        }
+    }
+
+    /// Member `m`'s item box for `slot` at canvas pixel `at`: its frame `frame` (in the
+    /// member's colour) when `framed`, the item's icon in it (a flat silhouette while it is
+    /// on the cursor).
+    #[allow(clippy::too_many_arguments)]
+    fn item_box(
+        &mut self,
+        c: &mut Canvas,
+        world: &World,
+        m: usize,
+        slot: usize,
+        frame: &str,
+        at: (i32, i32),
+        framed: bool,
+        input: &Input,
+    ) {
+        let art = world.member_look(m).min(3);
+        if framed && let Some(img) = self.sheet.image(frame, art) {
+            c.image(img, at.0, at.1);
+        }
+        let Some(i) = world.slot(m, slot) else {
+            return;
+        };
+        let Some(k) = world.item_icon(i, None) else {
+            return;
+        };
+        let t = world.level.objects[i].type_name.clone();
+        let picked = input.held == Some((m, Place::Slot(slot)));
+        let sil = self.sheet.rgb(self.spec.panel.silhouette_colour);
+        if let Some(img) = self.icon(&t, k) {
+            if picked {
+                silhouette(c, img, at.0, at.1, sil);
+            } else {
+                c.image(img, at.0, at.1);
+            }
+        }
+    }
+
+    /// The leader's corner (`LEAD_SIZE`): the figure centred (`figure`), its bottom rows
+    /// fading into the black (`FADE_FROM`), the hand box by the attack/use arm and the
+    /// slot-1 box by the other (`LEAD_BOXES`, framed in the leader's colour), the damage
+    /// taken and dealt, the HP bar.
+    fn lead_panel(&mut self, c: &mut Canvas, world: &World, input: &Input) {
+        let m = world.leader;
+        let Some(mb) = world.party.get(m) else {
+            return;
+        };
+        let clear = self.sheet.colour("clear", 0);
+        self.figure(c, world, (LEAD_FIGURE[0], LEAD_FIGURE[1]), input);
+        let h = c.h;
+        for y in FADE_FROM..h {
+            let k = 1.0 - (1.0 - FADE_TO) * (y - FADE_FROM + 1) as f32 / (h - FADE_FROM) as f32;
+            for x in 0..c.w {
+                let p = c.pixel(x, y);
+                if p[3] == 0 {
+                    continue;
+                }
+                let mix = |a: u8, b: u8| (a as f32 * k + b as f32 * (1.0 - k)).round() as u8;
+                c.put(
+                    x,
+                    y,
+                    [
+                        mix(p[0], clear[0]),
+                        mix(p[1], clear[1]),
+                        mix(p[2], clear[2]),
+                    ],
+                );
+            }
+        }
+        if !mb.alive() {
+            return;
+        }
+        for (slot, at) in LEAD_BOXES {
+            let Some(frame) = self.spec.panel.boxes.iter().find(|b| b.slot == slot) else {
+                continue;
+            };
+            let frame = frame.frame.clone();
+            self.item_box(c, world, m, slot, &frame, (at[0], at[1]), true, input);
+        }
+        let Badges { taken, dealt } = input.damage.get(m).copied().unwrap_or_default();
+        if let Some(v) = taken {
+            self.damage(c, true, v, (LEAD_TAKEN[0], LEAD_TAKEN[1]));
+        }
+        if let Some(v) = dealt {
+            self.damage(c, false, v, (LEAD_DEALT[0], LEAD_DEALT[1]));
+        }
+        let art = world.member_look(m).min(3);
+        let ([bx, by], bw) = LEAD_HP;
+        let bh = self.spec.panel.hp_bar.h;
+        let (hp, max) = (mb.sheet.hp, mb.sheet.max_hp.max(1));
+        if hp > 0 {
+            let len = (bw * hp.min(max) / max).max(1);
+            let ink = self
+                .sheet
+                .colour(&self.spec.panel.hp_bar.colour.clone(), art);
+            c.fill(bx, by, len, bh, ink);
+            c.fill(bx + len, by, bw - len, bh, clear);
         }
     }
 
@@ -665,18 +783,14 @@ mod tests {
         Sheet::load(&common::bake("shadoworlds")?, "strip")
     }
 
-    /// The layout reads: five slots across retail's 320 pixels, the figure at x 128, every
-    /// figure button and ring arrow an action the engine knows, and the figure's buttons
-    /// each with a lit part.
+    /// The art reads: 64×54 face panels, every figure button an action the engine knows with
+    /// a lit part; the attack/use arm on the figure's screen-left, where the leader's hand box
+    /// stands (`LEAD_BOXES`: slot 0 left of the figure, slot 1 right of it), both boxes clear
+    /// of the figure's art (x 19–55, moved by `LEAD_FIGURE`) and inside the corner.
     #[test]
     fn the_layout() {
         let Some((_, s)) = spec() else { return };
         assert_eq!(s.panel_size, [64, 54]);
-        assert_eq!(
-            s.faces_at.iter().map(|a| a[0]).collect::<Vec<_>>(),
-            [0, 64, 192, 256]
-        );
-        assert_eq!(s.figure_at, [128, 146]);
         for b in &s.figure.buttons {
             assert!(Button::from_action(&b.action).is_some(), "{}", b.action);
             assert!(
@@ -685,8 +799,46 @@ mod tests {
                 b.part
             );
         }
-        for r in &s.panel.ring {
-            assert!(Button::from_action(&r.action).is_some_and(Button::is_ring));
-        }
+        let zone = |a: &str| {
+            s.figure
+                .buttons
+                .iter()
+                .find(|b| b.action == a)
+                .unwrap()
+                .zone
+        };
+        assert!(
+            zone("attack_use")[0] < zone("take")[0],
+            "attack/use on the left"
+        );
+        let (art_l, art_r) = (19 + LEAD_FIGURE[0], 55 + LEAD_FIGURE[0]);
+        let [(s0, b0), (s1, b1)] = LEAD_BOXES;
+        assert_eq!((s0, s1), (0, 1));
+        assert!(b0[0] + 16 < art_l, "the hand box left of the figure");
+        assert!(b1[0] > art_r, "the slot-1 box right of it");
+        assert!(b1[0] + 16 <= LEAD_SIZE[0] && b0[1] + 16 <= LEAD_SIZE[1]);
+    }
+
+    /// The corners, as Shadowlands' panels: member 0 top left, 1 top right, 2 bottom left, 3
+    /// bottom right, `MARGIN` from the window's edges at any panel size.
+    #[test]
+    fn the_corners() {
+        let size = (1280, 720);
+        assert_eq!(
+            Strip::corner(0, [73, 54], size, 3),
+            (MARGIN, MARGIN, 219, 162)
+        );
+        assert_eq!(
+            Strip::corner(1, [64, 54], size, 3),
+            (1280 - MARGIN - 192, MARGIN, 192, 162)
+        );
+        assert_eq!(
+            Strip::corner(2, [64, 54], size, 3),
+            (MARGIN, 720 - MARGIN - 162, 192, 162)
+        );
+        assert_eq!(
+            Strip::corner(3, [73, 54], size, 2),
+            (1280 - MARGIN - 146, 720 - MARGIN - 108, 146, 108)
+        );
     }
 }
