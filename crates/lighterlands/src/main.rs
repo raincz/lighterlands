@@ -32,7 +32,8 @@
 //!   the party game (no --wizard; design.md, Front ends): the quick-start party, HELVER,
 //!   NANOCK, KORVASH and RATHOR, mortal, on the start cell; the view follows the leader to
 //!   any level; as wizard mode below, except:
-//!     WASD / arrows   the leader walks that way, the party following it
+//!     WASD / arrows   the leader walks that way alone (the following off); with the left
+//!                     leg (formation walk) chosen, the party following it
 //!     the left leg's cursor: the leader walks there, the party following it, each
 //!                     member to its corner around wherever the leader is (D-C19); the
 //!                     right leg (its press and its cursor) and a plain click on the
@@ -2528,17 +2529,22 @@ impl App {
             let held = ll_input::walk_direction(&self.cam, &self.controls.held)
                 .filter(|_| !self.leader_down() && self.party_screen.is_none());
             let me = self.world.leader;
-            let party = self.party_game();
+            // the keys walk the leader alone (the following off, as the right leg turns it
+            // off), for the careful steps the keys are for; with the formation walk chosen
+            // (the left leg) they lead the party (the user, 2026-12-19)
+            let lead_party = self.party_game()
+                && self.panel_input.get(me).and_then(|c| c.mode) == Some(Mode::Formation);
             if let Some(dir) = held {
-                if party {
+                if lead_party {
                     self.world.order_party_heading(Some(dir));
                 } else {
+                    self.world.stop_follow();
                     self.world.order_heading(me, Some(dir));
                 }
                 self.key_walking = true;
             } else if self.key_walking {
                 self.key_walking = false;
-                if party {
+                if self.party_game() {
                     self.world.order_party_heading(None);
                 } else {
                     self.world.order_stop(me);
