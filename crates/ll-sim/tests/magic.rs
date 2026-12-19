@@ -1005,3 +1005,28 @@ fn the_wizard_recharges_its_scrolls() {
     assert_eq!(w.level.objects[page].charges, 50);
     assert_eq!(w.recharge_scrolls(0), 0, "all full");
 }
+
+/// D-C33: the hand item is used up for the attack/use cursor once a scroll is cast (power 1),
+/// not while a book has pages, nor for a bow above its last charge; a bow at it is.
+#[test]
+fn a_cast_scroll_is_used_up() {
+    let Some(mut w) = caster(10.5, 7.5, 4) else {
+        return;
+    };
+    let s = scroll(&mut w, 0, 0, FIREBALL);
+    assert!(!w.hand_spent(0));
+    assert_eq!(cast_at(&mut w, 14.5, 7.5), CastClick::Ordered);
+    run_until(&mut w, 40, |w| !w.casting(0)).unwrap();
+    assert!(w.level.objects[s].spent());
+    assert!(w.hand_spent(0), "a cast scroll");
+    // a book on a spent page isn't used up: its next page may cast
+    assert!(w.move_slot(0, 0, 5));
+    let book = common::give(&mut w, 0, "tbook", 0, json!({"charges": 50, "max": 50}));
+    w.level.objects[book].contents = vec![Some(s)];
+    assert!(!w.hand_spent(0), "a book");
+    assert!(w.move_slot(0, 0, 6));
+    let bow = common::give(&mut w, 0, "tbow", 0, json!({"charges": 2, "max": 15}));
+    assert!(!w.hand_spent(0), "a bow with a shot left");
+    w.level.objects[bow].charges = 1;
+    assert!(w.hand_spent(0), "a bow at its last charge");
+}

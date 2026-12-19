@@ -198,6 +198,21 @@ impl World {
         self.can_shoot(m) && self.order(m, Act::Shoot(x, y))
     }
 
+    /// Member `m`'s hand item is used up for the attack/use cursor: a spent scroll (a book
+    /// turns to its next page instead), a bow down to its last charge, a gun at charge 0.
+    /// Nothing but an altar's recharge, which the plain cursor reaches, is left to do with it
+    /// there (the front end then lets an explicitly chosen attack/use go, D-C33).
+    pub fn hand_spent(&self, m: usize) -> bool {
+        let Some(o) = self.slot_object(m, HAND) else {
+            return false;
+        };
+        match self.wield(m) {
+            Wield::Bow => !self.bow_ready(m),
+            Wield::Gun => !self.gun_ready(m),
+            _ => o.item_kind() == Some(crate::behaviour::ItemKind::Scroll) && o.spent(),
+        }
+    }
+
     /// Member `m` holds a bow or gun that can fire now, so a click at a floor point shoots
     /// there (`order_shoot`'s own test, without the order).
     pub fn can_shoot(&self, m: usize) -> bool {

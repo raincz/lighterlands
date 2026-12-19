@@ -1052,6 +1052,7 @@ fn main() -> Result<()> {
         volumes: None,
         route_preview: None,
         still: None,
+        spent: Vec::new(),
         hint: None,
         picker: None,
         spawn: None,
@@ -1261,6 +1262,9 @@ struct App {
     /// Where the pointer came to rest and when (window pixels): the route preview waits for
     /// it to stay there (`App::track_still`).
     still: Option<((f32, f32), Instant)>,
+    /// Per member, whether its hand item was used up last frame (`World::hand_spent`): an
+    /// attack/use lets go when it becomes so (D-C33), not when chosen for a spent item.
+    spent: Vec<bool>,
     /// The hint a right click opened (design.md, Hints): its text and the window pixel it was
     /// asked for at; closed by the next right click, a left click or Esc.
     hint: Option<(String, (f32, f32))>,
@@ -2056,6 +2060,17 @@ impl App {
             if self.world.party.get(m).is_none_or(|mb| !mb.alive()) {
                 c.mode = None;
             }
+            // an attack/use chosen for a hand item that has just been used up (a cast
+            // scroll, a bow down to its last charge, an emptied gun) lets go: nothing is left
+            // to do with it (D-C33); one chosen for an item already spent stays (an altar)
+            let spent = self.world.hand_spent(m);
+            if self.spent.len() <= m {
+                self.spent.resize(m + 1, spent);
+            }
+            if c.mode == Some(Mode::AttackUse) && spent && !self.spent[m] {
+                c.mode = None;
+            }
+            self.spent[m] = spent;
         }
         if !paused {
             self.sheet_hold_tick(dt);
@@ -4024,7 +4039,8 @@ impl ApplicationHandler for App {
                 button: MouseButton::Right,
                 ..
             } => {
-                // right click: with an item on the cursor, put it back; else close the open
+                // right click: with an item on the cursor, put it back; else in the view with
+                // a part chosen on the leader's panel, let it go (D-C33); else close the open
                 // hint, or open the hint for what is under the pointer in the view (a lit
                 // item or creature: design.md, Hints); else on a member's player panel flip
                 // its corner to the member's sheet (retail opens
@@ -4047,7 +4063,14 @@ impl ApplicationHandler for App {
                     return;
                 }
                 if self.held.is_none() {
-                    if self.hint.take().is_some() {
+                    // in the view, a part chosen on the leader's panel lets go (D-C33), the
+                    // open hint closing with it; with none, the hint as before
+                    let closed = self.hint.take().is_some();
+                    if matches!(self.spot(), Spot::Elsewhere) && self.mode().is_some() {
+                        self.set_mode(None);
+                        return;
+                    }
+                    if closed {
                         return;
                     }
                     if let (Some(t), Some(c)) = (self.hint_here(), self.cursor) {
