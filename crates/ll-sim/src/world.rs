@@ -519,9 +519,9 @@ pub struct World {
     pub(crate) released: Vec<usize>,
     /// The party follows the leader (retail's formation-leader bit, `+0x14` bit 5: party.md,
     /// Formations; D-C19): while set, every tick each member free to walk takes its spot
-    /// around the leader's current position (`World::follow_tick`). The left leg, the
-    /// context cursor's floor click and the held keys set it; the right leg, a leader change
-    /// and the leader's death clear it.
+    /// around the leader's current position (`World::follow_tick`). The left leg's press and
+    /// cursor, and the held keys with it chosen, set it; the right leg, the left leg let go
+    /// (the front end's), a leader change and the leader's death clear it.
     pub follow: bool,
     /// The formation: presets, the one in use, its facing (`crate::formation::Formation`).
     pub formation: crate::formation::Formation,

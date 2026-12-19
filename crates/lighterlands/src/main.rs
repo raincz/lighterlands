@@ -2529,6 +2529,13 @@ impl App {
             let held = ll_input::walk_direction(&self.cam, &self.controls.held)
                 .filter(|_| !self.leader_down() && self.party_screen.is_none());
             let me = self.world.leader;
+            // the following belongs to the formation walk: with another part chosen, or
+            // none, it ends at once (the others finish a walk under way, but take no more;
+            // the user, 2026-12-19: before, it lasted through the leader's next action)
+            let mode = self.panel_input.get(me).and_then(|c| c.mode);
+            if self.world.follow && self.party_game() && mode != Some(Mode::Formation) {
+                self.world.stop_follow();
+            }
             // the keys walk the leader alone (the following off, as the right leg turns it
             // off), for the careful steps the keys are for; with the formation walk chosen
             // (the left leg) they lead the party (the user, 2026-12-19)
