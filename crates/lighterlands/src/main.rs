@@ -233,6 +233,9 @@
 //!             the settings file (defaults and the flags above only), and shows a game
 //!             unless --title
 
+// a release build on Windows is a GUI program: no console window beside the game
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod cinema;
 mod cursor;
 mod damage;
@@ -641,6 +644,40 @@ fn session_settings(args: &Args, file: &Settings) -> Settings {
 }
 
 fn main() -> Result<()> {
+    let r = run();
+    if let Err(e) = &r {
+        fatal_message(&format!("{e:#}"));
+    }
+    r
+}
+
+/// A fatal error shown where a player sees it: on Windows, whose release build has no console
+/// (`windows_subsystem`), in a message box; elsewhere stderr already shows it.
+fn fatal_message(text: &str) {
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn MessageBoxW(
+                hwnd: *mut c_void,
+                text: *const u16,
+                caption: *const u16,
+                kind: u32,
+            ) -> i32;
+        }
+        let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+        let (t, c) = (wide(text), wide("Lighterlands"));
+        // MB_OK | MB_ICONERROR
+        unsafe {
+            MessageBoxW(std::ptr::null_mut(), t.as_ptr(), c.as_ptr(), 0x10);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = text;
+}
+
+fn run() -> Result<()> {
     let args = parse_args()?;
     let data = ll_render::load_data(&args.data)?;
     let level = args.level.unwrap_or(data.start_level);

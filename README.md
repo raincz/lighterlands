@@ -13,9 +13,13 @@ semi-dungeon with some of the key mechanics that may have been planned clearly a
 (tech vs. magick), and turning into a straightforward hack&slash mini shooter. But given
 the similarity between the original engines, its support is a relatively cheap addon.
 
-> **Status: preview.** The world runs, the quick-start party can be played, and most of the
-> retail mechanics are in, but there is no saving yet, no sound, no character creation and
-> no title screens, and Shadoworlds is wizard mode only. Expect rough edges.
+> **Status: fully playable, playtesting in progress.** Both games can be played from the
+> intro to the ending: Shadowlands with its quick-start party, Shadoworlds with its Default
+> Squad, with saving and loading, sound and music. Not there yet: character creation, and
+> the rebalancing of the original's numbers. Expect bugs, and please report them, with the
+> version shown in the lower left corner of the menus.
+
+*DISCLAIMER*: Built with heavy use of AI (Claude, several models)
 
 ## Why make this?
 
@@ -41,7 +45,9 @@ All of this aims to be done without fundamentally altering the game's spirit and
 while making it enjoyable to face the difficulty with dignity, and defeat the Overlord, or
 as the original data calls him - Lyncher.
 
-<!-- TODO: screenshots -->
+![Shadowlands: the party in a torchlit dungeon](docs/media/shadowlands_screen.png)
+
+![Shadoworlds: the Default Squad on the station](docs/media/shadoworlds_screen.png)
 
 ## You need the original game
 
@@ -60,7 +66,8 @@ Shadoworlds works the same way, from its Amiga disks or its DOS release ([GOG](h
 Download the archive for your system from the
 [releases page](../../releases): Windows (x86-64), Linux (x86-64) or macOS (one binary for
 Apple silicon and Intel). Unpack it anywhere, copy your game files into its `gamedata/`
-folder (its README shows which file goes where), and start `lighterlands`.
+folder (its README shows which file goes where), and start `shadowlands` or `shadoworlds`
+(or `lighterlands`, which opens Shadowlands; `lighterlands --game sw` for Shadoworlds).
 
 - **macOS:** the binaries aren't signed. If macOS refuses to open them, remove the
   quarantine flag once: `xattr -dr com.apple.quarantine <the unpacked folder>`.
@@ -75,28 +82,25 @@ You need a stable Rust toolchain ([rustup](https://rustup.rs)).
 git clone <this repository>
 cd lighterlands
 # put your game files into gamedata/ (see gamedata/README.md), then:
-cargo play                      # the game: a new game with the quick-start party
-cargo play -- --wizard          # wizard mode: one invulnerable character, development tools
-cargo play -- --game sw --wizard   # Shadoworlds (wizard mode only, for now)
+cargo play                      # Shadowlands
+cargo play --game sw            # Shadoworlds
+cargo play --wizard             # wizard mode: one invulnerable character, development tools
 cargo sl                        # the level viewer (editor), Shadowlands
 cargo sw                        # the level viewer, Shadoworlds
 ```
 
-`cargo play -- --help` lists all options.
+`cargo play --help` lists all options.
 
-## Playing
-
-TODO
-
-### Departures from the original
+## Departures from the original
 
 Lighterlands keeps the original's rules unless they are broken or needlessly frustrating.
 Every departure is listed, with the reason and the original behaviour, in
 [docs/deviations.md](docs/deviations.md). The most visible ones: one context-sensitive
 cursor instead of picking a body part for every action (the body parts are still there),
-keyboard walking, inventories shown over the running view instead of a separate screen,
-a simple corner formation instead of the formation editor, and real lighting that keeps
-the original's darkness.
+pathfinding and keyboard walking, inventories shown over the running view instead of a
+separate screen, the formation editor in a panel of its own at the bottom of the screen, a
+view that zooms, turns and pans with the mouse at the screen's edges, and real lighting
+that keeps the original's darkness.
 
 Enhancements that change how the game plays can be switched off in the game menu (Options,
 Enhancements), unless supporting both ways would be too complicated; purely visual
@@ -117,6 +121,7 @@ interface, read from the Amiga program and checked in an emulator. That knowledg
 | `ll-render` | the wgpu renderer: walls, floors, sprites, lighting, the interface overlays |
 | `ll-input` | turning mouse and keys into the world's commands |
 | `lighterlands` | the game |
+| `ll-launch` | the per-game launchers `shadowlands` and `shadoworlds` (start the game on that game) |
 | `ll-editor` | the level viewer, a development tool |
 
 The engine is game-agnostic: everything specific to Shadowlands or Shadoworlds comes from

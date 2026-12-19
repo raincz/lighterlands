@@ -2,7 +2,8 @@
 # and published by hand. Triggered by pushing a tag like v0.1.0 (or run by hand from the
 # Actions tab with a tag name).
 #
-# Each archive holds the game (lighterlands), the level viewer (ll-editor), the importer's
+# Each archive holds the game (lighterlands) with its per-game launchers (shadowlands,
+# shadoworlds: `lighterlands --game …`), the level viewer (ll-editor), the importer's
 # command line (ll-import: unpack-gog, bake), README.md, LICENSE and a gamedata/ folder
 # with its README and the empty per-game folders it describes. No game data is shipped:
 # the player brings their own (gamedata/README.md).
@@ -23,7 +24,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   TAG: ${{ github.event.inputs.tag || github.ref_name }}
-  BINS: lighterlands ll-editor ll-import
+  BINS: lighterlands shadowlands shadoworlds ll-editor ll-import
 
 jobs:
   build:
@@ -72,7 +73,7 @@ jobs:
         run: |
           for t in ${{ matrix.targets }}; do
             cargo build --release --locked --target "$t" \
-              -p lighterlands -p ll-editor -p ll-import
+              -p lighterlands -p ll-launch -p ll-editor -p ll-import
           done
 
       - name: Assemble the release folder
