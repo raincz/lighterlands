@@ -11,7 +11,9 @@ cd "$(dirname "$0")/.."
 mode=${1:-check}
 gold=assets/render-check/golden
 out=assets/render-check/$([ "$mode" = record ] && echo golden || echo current)
-cargo build --release -q -p ll-editor -p lighterlands || exit 2
+# the menus show the engine's version (crates/lighterlands/build.rs): DEV here, so the
+# goldens hold on a tagged checkout too
+LIGHTERLANDS_VERSION=DEV cargo build --release -q -p ll-editor -p lighterlands || exit 2
 rm -rf "$out"; mkdir -p "$out"
 fail=0
 ed() { name=$1; shift; target/release/ll-editor "$@" --shot "$out/$name.png" >/dev/null 2>&1 || { echo "render failed: $name"; fail=1; }; }

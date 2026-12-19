@@ -66,6 +66,9 @@ jobs:
 
       - name: Build
         shell: bash
+        env:
+          # the version the game shows in its menus (crates/lighterlands/build.rs)
+          LIGHTERLANDS_VERSION: ${{ env.TAG }}
         run: |
           for t in ${{ matrix.targets }}; do
             cargo build --release --locked --target "$t" \

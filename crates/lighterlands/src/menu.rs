@@ -999,8 +999,21 @@ const TITLE_PLAQUE_BOTTOM: f32 = 184.0;
 /// main menu, over the title picture's lower middle), the game's name large on the main
 /// menu's plaque, the caret of a name typed, and behind the main menu the title picture
 /// at the largest whole scale the window holds, black around it.
+/// The engine's identification, shown in the main menu's and the game menu's lower left
+/// corner so a bug report carries the version (the user, 2026-12-19): the tag the release
+/// was built from, else DEV (build.rs).
+pub const ENGINE_ID: &str = concat!("LIGHTERLANDS OSS ENGINE, ", env!("LIGHTERLANDS_VERSION"));
+
+/// The identification's ink and its drop shadow, and its distance from the window's corner
+/// (retail pixels at the plaque scale).
+const ID_INK: [u8; 3] = [150, 150, 140];
+const ID_SHADOW: [u8; 3] = [16, 16, 16];
+const ID_MARGIN: i32 = 3;
+
 pub struct MenuLayer {
     overlay: Overlay,
+    /// `ENGINE_ID` in the lower left corner while a menu shows.
+    id: Overlay,
     banner: Overlay,
     caret: Overlay,
     picture: Overlay,
@@ -1046,13 +1059,23 @@ impl MenuLayer {
             }
         };
         picture.set_canvas(gpu, Some(&canvas));
+        let font = Font::load(dir);
+        let mut id = Overlay::new(gpu, dir, format)?;
+        let adv = font.as_ref().map_or(6, |f| f.advance());
+        let gh = font.as_ref().map_or(6, |f| f.height());
+        let n = ENGINE_ID.chars().count() as i32;
+        let mut c = Canvas::new((n * adv + 1).max(1) as u32, (gh + 1) as u32);
+        c.text(font.as_ref(), 1, 1, ENGINE_ID, ID_SHADOW);
+        c.text(font.as_ref(), 0, 0, ENGINE_ID, ID_INK);
+        id.set_canvas(gpu, Some(&c));
         Ok(MenuLayer {
             overlay,
+            id,
             banner: Overlay::new(gpu, dir, format)?,
             caret: Overlay::new(gpu, dir, format)?,
             picture,
             has_picture: img.is_some(),
-            font: Font::load(dir),
+            font,
             title: false,
         })
     }
@@ -1067,9 +1090,18 @@ impl MenuLayer {
         size: (u32, u32),
     ) {
         let k = sc.plaque as f32;
-        for o in [&mut self.overlay, &mut self.banner, &mut self.caret] {
+        for o in [
+            &mut self.overlay,
+            &mut self.banner,
+            &mut self.caret,
+            &mut self.id,
+        ] {
             o.scale = Some(k);
         }
+        // the identification in the lower left corner (`Anchor::At` keeps it inside)
+        let gh = self.font.as_ref().map_or(6, |f| f.height()) + 1;
+        let m = ID_MARGIN * sc.plaque as i32;
+        self.id.anchor = Anchor::At(m, size.1 as i32 - m - gh * sc.plaque as i32);
         self.title = menu.in_title();
         let Some((page, _)) = menu.page() else {
             self.overlay.set_message(gpu, None);
@@ -1163,6 +1195,9 @@ impl MenuLayer {
             self.banner.draw(gpu, view, w, h, 1.0);
         }
         self.caret.draw(gpu, view, w, h, 1.0);
+        if self.overlay.rect(w, h, 1.0).is_some() {
+            self.id.draw(gpu, view, w, h, 1.0);
+        }
     }
 
     /// The line and text column under window pixel `p`.
