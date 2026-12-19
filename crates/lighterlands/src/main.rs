@@ -908,6 +908,18 @@ fn main() -> Result<()> {
                 layer.draw(&gpu, view, w, h);
                 return Ok(());
             }
+            // the normal game's farthest zoom, as in play (`App::zoom_floor`)
+            let cam = {
+                let mut c = cam;
+                if !args.wizard {
+                    let rect = match &strip {
+                        Some(q) => Some(q.rect_of(&world, 0, size, sc.panel)),
+                        None => panels.as_ref().and_then(|p| p.rect_of(0, size)),
+                    };
+                    c.zoom = c.zoom.max(zoom_floor(h as f32, rect));
+                }
+                c
+            };
             r.render(&gpu, &world, &cam, view, w, h, 0.0)?;
             let mut layer = damage::Layer::new(&args.data, fmt);
             layer.update(&gpu, &world, &cam, &mut flashes, size, sc.panel);
@@ -1153,6 +1165,8 @@ fn main() -> Result<()> {
         start: Instant::now(),
         clock: 0.0,
         zoom_fresh: true,
+        captured: false,
+        focused: true,
         acc: 0.0,
         dt: 0.0,
         cursor: None,
@@ -1350,6 +1364,10 @@ struct App {
     /// The view is new (a game started): the next frame sets the default zoom for the
     /// window's height (`ll_input::default_zoom`).
     zoom_fresh: bool,
+    /// The pointer is captured (confined to the window: `App::set_capture`), and the
+    /// window has the focus.
+    captured: bool,
+    focused: bool,
     acc: f32,
     /// The last frame's length in seconds (the sheets' opening).
     dt: f32,
@@ -1538,6 +1556,23 @@ enum AfterCinema {
     /// The main menu after the title picture has shown alone a while (`MENU_WAIT`: after
     /// the intro).
     TitleWaiting,
+}
+
+/// What the normal game's view shows at most between its top and bottom corner panels,
+/// in retail rows: retail's own view of the world (the 140 rows above its bottom row of
+/// panels, at the zoom it always plays at) and 30 % more (`zoom_floor`; the user,
+/// 2026-12-19). About 280 rows across a 720-row window.
+const RETAIL_VIEW_ROWS: f32 = 140.0 * 1.3;
+
+/// The farthest the normal game's view zooms out (the least zoom), for a window `height`
+/// pixels tall whose top-left corner panel is `panel` (window rect): the band between the
+/// top and bottom corner panels shows `RETAIL_VIEW_ROWS`. 0 without corner panels.
+fn zoom_floor(height: f32, panel: Option<(i32, i32, i32, i32)>) -> f32 {
+    let Some((_, y, _, h)) = panel else {
+        return 0.0;
+    };
+    let free = (height - 2.0 * (y + h) as f32).max(height * 0.25);
+    free / RETAIL_VIEW_ROWS
 }
 
 /// After the intro, how long the title picture shows alone before the main menu comes up
@@ -2405,6 +2440,41 @@ impl App {
                 st.win.resize(sz.width, sz.height);
             }
         }
+        // fullscreen captures the pointer, a window lets it go
+        self.set_capture(self.settings.fullscreen());
+    }
+
+    /// Capture the pointer (confined to the window, for edge panning) or let it go. Where
+    /// the platform can't confine it (macOS) it stays free; the edges still pan while it
+    /// is on them.
+    fn set_capture(&mut self, on: bool) {
+        self.captured = on;
+        let Some(st) = &self.state else { return };
+        let mode = if on {
+            winit::window::CursorGrabMode::Confined
+        } else {
+            winit::window::CursorGrabMode::None
+        };
+        if let Err(e) = st.win.window.set_cursor_grab(mode)
+            && on
+        {
+            eprintln!("pointer capture: {e}");
+        }
+    }
+
+    /// The farthest the normal game's view zooms out (`zoom_floor`); wizard mode, and a game
+    /// without corner panels, keep the wider limit (`ll_input::VIEW_ROWS_FAR`).
+    fn zoom_floor(&self, height: f32) -> f32 {
+        if self.wizard {
+            return 0.0;
+        }
+        let Some(st) = &self.state else { return 0.0 };
+        let size = st.win.size();
+        let rect = match &st.strip {
+            Some(q) => Some(q.rect_of(&self.world, 0, size, self.scales().panel)),
+            None => st.panels.as_ref().and_then(|p| p.rect_of(0, size)),
+        };
+        zoom_floor(height, rect)
     }
 
     fn update(&mut self) {
@@ -2447,6 +2517,7 @@ impl App {
                 self.cam.zoom = ll_input::default_zoom(height);
             }
             ll_input::limit_zoom(&mut self.cam, height);
+            self.cam.zoom = self.cam.zoom.max(self.zoom_floor(height));
         }
         // the held keys' direction (renewed each frame: the view may turn): in the party game
         // the leader walks it, the party following (D-C19); in wizard mode the leader alone;
@@ -2647,9 +2718,25 @@ impl App {
                 self.drag = None;
                 self.pawn_drag = None;
                 self.follow.look_at(p);
+                self.follow.pan = Vec2::ZERO;
                 self.cam.focus = p;
             }
             self.follow.track(p);
+            // the pointer on an edge pans the view (captured or fullscreen, nothing modal
+            // up), never so far the leader leaves the window's middle
+            let size = self.state.as_ref().map(|s| s.win.size());
+            let edge = (self.captured || self.settings.fullscreen())
+                && self.focused
+                && !self.menu.is_open()
+                && self.party_screen.is_none();
+            if let (true, Some(size), Some(c)) = (edge, size, self.cursor)
+                && let Some(dir) = ll_input::edge_direction(c, size)
+            {
+                self.follow.edge_pan(&self.cam, dir, size.1 as f32, dt);
+            }
+            if let Some(size) = size {
+                self.follow.keep(&self.cam, p, size);
+            }
             self.follow.update(&mut self.cam, dt);
             ll_input::clamp_focus(&mut self.cam, &self.world);
         }
@@ -4357,6 +4444,7 @@ impl App {
             KeyCode::KeyR => {
                 self.controls.reset(&mut self.cam);
                 self.zoom_fresh = true;
+                self.follow.pan = Vec2::ZERO;
             }
             KeyCode::Comma if wizard => self.change_step(-1),
             KeyCode::Period if wizard => self.change_step(1),
@@ -4459,6 +4547,28 @@ impl ApplicationHandler for App {
                 }
                 _ => {}
             }
+        }
+        // the pointer's capture (design.md, The game's view): a click in a game captures it
+        // (kept inside the window, for edge panning), Esc and a lost focus let it go
+        match &ev {
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                ..
+            } if !self.title && !self.captured => self.set_capture(true),
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed
+                    && event.physical_key == PhysicalKey::Code(KeyCode::Escape)
+                    && self.captured =>
+            {
+                self.set_capture(false)
+            }
+            WindowEvent::Focused(focused) => {
+                self.focused = *focused;
+                if !focused && self.captured {
+                    self.set_capture(false);
+                }
+            }
+            _ => {}
         }
         match ev {
             WindowEvent::CloseRequested => el.exit(),
@@ -4714,7 +4824,9 @@ impl ApplicationHandler for App {
                 if !over {
                     ll_input::wheel_zoom(&mut self.cam, d);
                     if let Some(st) = &self.state {
-                        ll_input::limit_zoom(&mut self.cam, st.win.size().1 as f32);
+                        let h = st.win.size().1 as f32;
+                        ll_input::limit_zoom(&mut self.cam, h);
+                        self.cam.zoom = self.cam.zoom.max(self.zoom_floor(h));
                     }
                 }
             }

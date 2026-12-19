@@ -905,6 +905,57 @@ pub struct CameraFollow {
     pub target: Vec2,
     pub deadzone: f32,
     pub halflife: f32,
+    /// The edge panning's offset from the target (world units): the view looks at
+    /// `target + pan`, kept so the subject stays inside the window's middle
+    /// (`CameraFollow::keep`).
+    pub pan: Vec2,
+}
+
+/// Edge panning (design.md, The game's view): the pointer within `EDGE_PX` window pixels of
+/// an edge moves the view that way at `EDGE_SPEED` window heights a second; the subject (the
+/// leader) always stays at least `KEEP` of the window's width and height from its edges, so
+/// panning reaches only so far, and a leader walking toward an edge drags the view along.
+pub const EDGE_PX: f32 = 6.0;
+pub const EDGE_SPEED: f32 = 0.9;
+pub const KEEP: f32 = 0.2;
+
+/// The screen offset (window pixels, y down) of a ground displacement `d` (world units) in
+/// `cam`'s view, and back.
+fn to_screen(cam: &Camera, d: Vec2) -> Vec2 {
+    let (r, b) = (cam.right(), cam.back());
+    let k = cam.zoom * S;
+    Vec2::new(
+        (d.x * r.x + d.y * r.z) * k,
+        (d.x * b.x + d.y * b.z) * k * PITCH.sin(),
+    )
+}
+
+fn from_screen(cam: &Camera, s: Vec2) -> Vec2 {
+    let (r, b) = (cam.right(), cam.back());
+    let k = cam.zoom * S;
+    let (u, v) = (s.x / k, s.y / (k * PITCH.sin()));
+    // right and back are orthonormal on the ground
+    Vec2::new(u * r.x + v * b.x, u * r.z + v * b.z)
+}
+
+/// The edge panning direction for a pointer at `p` in a window of `size`: −1, 0 or +1 on
+/// each screen axis (x right, y down); none off the window.
+pub fn edge_direction(p: (f32, f32), (w, h): (u32, u32)) -> Option<Vec2> {
+    let (w, h) = (w as f32, h as f32);
+    if p.0 < 0.0 || p.1 < 0.0 || p.0 >= w || p.1 >= h {
+        return None;
+    }
+    let axis = |v: f32, len: f32| {
+        if v < EDGE_PX {
+            -1.0
+        } else if v >= len - EDGE_PX {
+            1.0
+        } else {
+            0.0
+        }
+    };
+    let d = Vec2::new(axis(p.0, w), axis(p.1, h));
+    (d != Vec2::ZERO).then_some(d)
 }
 
 impl CameraFollow {
@@ -914,6 +965,25 @@ impl CameraFollow {
             target: at,
             deadzone: 1.5,
             halflife: 0.12,
+            pan: Vec2::ZERO,
+        }
+    }
+
+    /// Pan the view `dt` seconds toward screen direction `dir` (an edge's, `edge_direction`)
+    /// in a window `height` pixels tall.
+    pub fn edge_pan(&mut self, cam: &Camera, dir: Vec2, height: f32, dt: f32) {
+        let px = dir.normalize_or_zero() * EDGE_SPEED * height * dt;
+        self.pan += from_screen(cam, px);
+    }
+
+    /// Keep the subject at `p` inside the window's middle (`KEEP` of its width and height
+    /// from each edge) when the view looks at `target + pan`: the pan gives way.
+    pub fn keep(&mut self, cam: &Camera, p: Vec2, (w, h): (u32, u32)) {
+        let s = to_screen(cam, p - self.target - self.pan);
+        let (hx, hy) = (w as f32 * (0.5 - KEEP), h as f32 * (0.5 - KEEP));
+        let c = Vec2::new(s.x.clamp(-hx, hx), s.y.clamp(-hy, hy));
+        if c != s {
+            self.pan = p - self.target - from_screen(cam, c);
         }
     }
 
@@ -934,13 +1004,46 @@ impl CameraFollow {
     /// Move the camera's focus `dt` seconds of the way toward the target.
     pub fn update(&self, cam: &mut Camera, dt: f32) {
         let k = 1.0 - 0.5f32.powf(dt / self.halflife.max(1e-3));
-        cam.focus += (self.target - cam.focus) * k;
+        cam.focus += (self.target + self.pan - cam.focus) * k;
     }
 }
 
 #[cfg(test)]
 mod follow_tests {
     use super::*;
+
+    /// The edges give their directions (corners both); panning moves the view, never so far
+    /// that the subject leaves the window's middle; screen and ground offsets convert back.
+    #[test]
+    fn edge_panning_keeps_the_subject_in_the_middle() {
+        let size = (1280, 720);
+        assert_eq!(
+            edge_direction((2.0, 360.0), size),
+            Some(Vec2::new(-1.0, 0.0))
+        );
+        assert_eq!(
+            edge_direction((1279.0, 0.0), size),
+            Some(Vec2::new(1.0, -1.0))
+        );
+        assert_eq!(edge_direction((640.0, 360.0), size), None);
+        let mut cam = Camera::new();
+        let d = Vec2::new(3.0, -1.0);
+        assert!((from_screen(&cam, to_screen(&cam, d)) - d).length() < 1e-4);
+        let mut f = CameraFollow::new(Vec2::ZERO);
+        // a long pan right: the subject ends KEEP from the left edge
+        for _ in 0..600 {
+            f.edge_pan(&cam, Vec2::new(1.0, 0.0), 720.0, 1.0 / 60.0);
+            f.keep(&cam, Vec2::ZERO, size);
+        }
+        let s = to_screen(&cam, -f.pan);
+        assert!((s.x + 1280.0 * (0.5 - KEEP)).abs() < 0.5, "{s:?}");
+        assert!(s.y.abs() < 0.5);
+        f.update(&mut cam, 10.0);
+        assert!(
+            (cam.focus - f.pan).length() < 1e-3,
+            "the view looks at target + pan"
+        );
+    }
 
     /// The game's view turns a quarter per press of Q / E (held: once), easing in about
     /// 0.3 s, from wherever it stands to the next quarter view; its zoom stays within the
