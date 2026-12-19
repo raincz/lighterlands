@@ -565,6 +565,20 @@ pub fn behaviour(archetype: &str) -> serde_json::Value {
     }
 }
 
+/// The members' colours, both games: each member's sprite blitter (Shadowlands `$D8B0`, its
+/// panel routines `$123DC`..`$1276C`; Shadoworlds `$F4D4`, picked in `$F476`) flips planes of
+/// the pixels that are colour 15 (all planes set): member 0 plane 2, 1 planes 0 and 1, 2 plane
+/// 1, 3 plane 0, so 15 becomes 11, 12, 13, 14.
+pub(super) fn member_tints() -> Vec<[u8; 16]> {
+    (0..4u8)
+        .map(|n| {
+            let mut t: [u8; 16] = std::array::from_fn(|i| i as u8);
+            t[15] = 11 + n;
+            t
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     /// `SPELL_ICONS` is the Amiga program's `spell_icon_tab` (`$13E0C`; the program is

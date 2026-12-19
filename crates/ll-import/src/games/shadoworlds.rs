@@ -225,8 +225,15 @@ pub fn load(s: &Sources) -> Result<Pieces> {
         message: None,
         // its inventory screen is a `sheets` entry (`party_inventory`)
         inventory: None,
-        // whether its members' sprites are drawn in their colours isn't traced
-        member_looks: None,
+        // each member's sprite in its colour, as Shadowlands' (`draw_object`'s member branch
+        // `$F476`: the routine set `$F4D4` + 24·(record `+$26` + 1), whose blitters flip the
+        // colour-15 pixels to 11 + member as `$D8B0`'s do [static]; that `+$26` holds the
+        // member number is [inferred]); its fixed poses aren't turned with the view
+        member_looks: Some(super::MemberLooks {
+            type_name: "tplayer",
+            tints: super::member_tints(),
+            turn_sets: &[],
+        }),
         sheets,
         // the program disk's 32,128-byte read (the title screen, shown before the language
         // menu); DOS `I.BLK` 6, the last picture of the intro script (docs/shadoworlds.md)

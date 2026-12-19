@@ -171,7 +171,7 @@ pub fn load(s: &Sources) -> Result<Pieces> {
         // 2; confirmed in the emulator, tools/retail_cases/FORM.py)
         member_looks: Some(super::MemberLooks {
             type_name: "tplayer",
-            tints: member_tints(),
+            tints: super::member_tints(),
             // the swing (frames 12-27, 4 a quarter), the cast's end (67-70, 1), the bow
             // (73-84, 3) and the punch (86-101, 4: 3 used of each): combat.md, Party
             // animation scripts
@@ -266,19 +266,6 @@ fn beyond_tile(s: &Sources, provenance: &mut Vec<(String, String)>) -> Option<Ve
     Some(ll_formats::st::interleaved(tile, 32, 16, 4))
 }
 
-/// The members' colours: each panel routine (`$123DC`..`$1276C`) and each member's sprite
-/// blitter (`$D8B0`) flips planes of the pixels that are colour 15 (all planes set): member 0
-/// plane 2, 1 planes 0 and 1, 2 plane 1, 3 plane 0, so 15 becomes 11, 12, 13, 14.
-fn member_tints() -> Vec<[u8; 16]> {
-    (0..4u8)
-        .map(|n| {
-            let mut t: [u8; 16] = std::array::from_fn(|i| i as u8);
-            t[15] = 11 + n;
-            t
-        })
-        .collect()
-}
-
 /// The main screen's per-member panel (docs/ui.md), from the Amiga SKR main program (loaded at
 /// `$1000`; the addresses below are runtime addresses) and the faces from `faces.dat`. Only
 /// the SKR build is known: another program (the VF builds' code is shifted) gives no panel, and
@@ -310,7 +297,7 @@ fn panel(
         ("dead", img(0x254AC)?),
         ("away", img(0x26C12)?),
     ];
-    let tints = member_tints();
+    let tints = super::member_tints();
     // `$11E7C`..`$11F7C`: per panel_highlight bit, rows of `$21AF0` under a 1-bit mask
     // (3 words a row) are copied into the leader's figure
     let lit = img(0x21AF0)?;

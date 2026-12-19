@@ -203,6 +203,8 @@ The members share one sprite (`tplayer`), but each is drawn in its own colour, t
 - **Only colour 15 changes:** a frame of `tplayer` has a handful of colour-15 pixels (14 of 365 opaque pixels in the standing frame facing south), the trim of the cloak.
 - Confirmed in the emulator (FORM; `tools/retail_cases/FORM.py`, `FORM_compare.py`): the quick-start members in a row on the lab level, standing, frame 0, at facings 4, 2, 6 and 0. Each member's baked frame (`sprites/tplayer/F_00.mM.pP.png`, palette 1) matched the screen buffer at **100 %** of its opaque pixels (5856 of 5856 over the 16 figures; the 14 colour-15 pixels of each in its member's colour), where the plain frame matched 96 % (its colour-15 pixels wrong for every member).
 
+- **Shadoworlds does the same** [static]: its `draw_object` member branch (`$F476`) picks the routine set `$F4D4` + 24·(record `+$26` + 1) (set 0 plain), and the member blitters flip the colour-15 pixels exactly as Shadowlands' (`$8EE2` plane 2, `$9218` planes 0 and 1, `$955A` plane 1, `$9890` plane 0): 15 becomes 11–14, the members' red, green, blue and pale violet-grey (shadoworlds-ui.md, Member colours). That `+$26` holds the member number is inferred (the Default Squad's members 0–3). Baked as Shadowlands' (`sprites/tplayer/F_NN.mM.pP.png`) since 2026-12-19; before, every member was drawn in the plain frame (colour 15 red).
+
 ### Port differences found in modules (DOS vs Amiga SKR)
 - `tnsdoor`: every frame has y_off 5 on DOS, 6 on Amiga, so DOS draws it one pixel higher.
 - `tnonmat`, `tunlock`: the DOS bank table is laid out differently, and the 4th facing's frames fall outside the file. Those frames are missing on DOS. It looks like a porting slip.
