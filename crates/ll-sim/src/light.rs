@@ -252,11 +252,15 @@ fn shining(o: &Object) -> Option<Glow> {
 /// What gives a light. Play doesn't care; the picture gives each its colour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LightKind {
-    /// Torches, wall torches, lamps, the wizard's own light.
+    /// A flame: torches (Shadoworlds' flares), wall torches, a burning creature (the
+    /// Incendera).
     Fire,
-    /// The LIGHT spell.
+    /// The LIGHT spell and the wizard's own light.
     Magic,
-    /// Spell objects: a fireball in flight and its burst, lightning, the UNDEAD bolt.
+    /// A steady made light: Shadoworlds' strips and rechargers, any other shining fitting.
+    Lamp,
+    /// Spell objects and shots: a fireball in flight and its burst, lightning, the UNDEAD
+    /// bolt, a gun's area burst.
     Spell,
     /// Other one-cell marks (teleporters, altars).
     Mark,
@@ -516,12 +520,14 @@ impl Level {
             .enumerate()
             .filter_map(|(k, o)| {
                 let g = shining(o)?;
-                let kind = if o.beh.spell_effect.is_some() {
+                let kind = if o.beh.spell_effect.is_some() || o.flight.is_some() {
                     LightKind::Spell
                 } else if g.mark != 0 {
                     LightKind::Mark
-                } else {
+                } else if o.arch == crate::Archetype::Torch || o.beh.monster {
                     LightKind::Fire
+                } else {
+                    LightKind::Lamp
                 };
                 Some(LightSource::new(o.x, o.y, g, kind, LightOwner::Object(k)))
             })

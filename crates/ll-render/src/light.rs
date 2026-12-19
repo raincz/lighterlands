@@ -36,8 +36,11 @@ pub fn falloff() -> Falloff {
 /// A light's colour, by what gives it (design.md, Light: colour).
 pub fn tint(kind: LightKind) -> [f32; 3] {
     match kind {
-        LightKind::Fire => [1.0, 0.86, 0.64],
-        LightKind::Magic => [0.94, 0.96, 1.0],
+        // a flame's warm incandescent light against the cool of magic and made lights (the
+        // user, 2026-12-19: a difference, not a large one)
+        LightKind::Fire => [1.0, 0.8, 0.52],
+        LightKind::Magic => [0.8, 0.9, 1.0],
+        LightKind::Lamp => [0.76, 0.88, 1.0],
         LightKind::Spell => [1.0, 0.78, 0.5],
         LightKind::Mark => [0.8, 0.88, 1.0],
     }
@@ -100,6 +103,72 @@ impl LightEase {
         }
         self.shown = next;
     }
+}
+
+/// How each light lives in the picture (the user, 2026-12-19; play never sees it): a flame
+/// (`LightKind::Fire`: torches, wall torches, the Incendera) flickers, every other light
+/// pulses slowly. Each light by its own clock (seeded by its owner), so no two keep step.
+/// `time`: seconds, the renderer's clock (0 in shots).
+pub fn liven(sources: &mut [LightSource], time: f32) {
+    for s in sources {
+        let seed = owner_seed(s.owner);
+        s.shown *= match s.kind {
+            LightKind::Fire => flicker(time, seed),
+            _ => pulse(time, seed),
+        };
+    }
+}
+
+/// A flame's intensity factor at `time`: smooth noise in three layers, slow swells under
+/// quicker small wavers, about ±20 % at most; never a strobe or a regular beat, which read as
+/// a faulty light rather than a fire.
+pub fn flicker(time: f32, seed: u32) -> f32 {
+    let n = |rate: f32, salt: u32| smooth_noise(time * rate, seed ^ salt);
+    1.0 + FLICKER[0] * n(2.1, 0x51ed) + FLICKER[1] * n(5.3, 0x2c1b) + FLICKER[2] * n(11.7, 0x7f4a)
+}
+
+/// The flicker's layers' depths (their rates in `flicker`: 2.1, 5.3 and 11.7 a second).
+const FLICKER: [f32; 3] = [0.11, 0.06, 0.024];
+
+/// Any other light's intensity factor at `time`: a slow breath of `PULSE_DEPTH` either way,
+/// its period between `PULSE_PERIOD` and half again, its phase its own.
+pub fn pulse(time: f32, seed: u32) -> f32 {
+    let period = PULSE_PERIOD * (1.0 + 0.5 * unit(seed ^ 0x3a9d));
+    let phase = unit(seed ^ 0x6e21);
+    1.0 + PULSE_DEPTH * (std::f32::consts::TAU * (time / period + phase)).sin()
+}
+
+const PULSE_DEPTH: f32 = 0.035;
+const PULSE_PERIOD: f32 = 2.6;
+
+/// A seed for a light's own clock.
+fn owner_seed(o: LightOwner) -> u32 {
+    match o {
+        LightOwner::Object(i) => i as u32,
+        LightOwner::Member(k) => 0x1000_0000 | k as u32,
+        LightOwner::Spell(k) => 0x2000_0000 | k as u32,
+    }
+}
+
+/// A hash of `x` to [0, 1).
+fn unit(x: u32) -> f32 {
+    let mut h = x.wrapping_mul(0x9e37_79b9);
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x85eb_ca6b);
+    h ^= h >> 13;
+    h = h.wrapping_mul(0xc2b2_ae35);
+    h ^= h >> 16;
+    (h >> 8) as f32 / (1u32 << 24) as f32
+}
+
+/// Value noise in [−1, 1] at `t`: random values at whole `t`, eased between.
+fn smooth_noise(t: f32, seed: u32) -> f32 {
+    let i = t.floor();
+    let f = t - i;
+    let at =
+        |k: f32| unit(seed.wrapping_add((k as i32 as u32).wrapping_mul(0x27d4_eb2d))) * 2.0 - 1.0;
+    let u = f * f * (3.0 - 2.0 * f);
+    at(i) + (at(i + 1.0) - at(i)) * u
 }
 
 /// The world's light sources as drawn: party members' lights, and the torches they carry,
@@ -266,6 +335,31 @@ pub fn sample(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A flame flickers within about ±20 %, smoothly (no jump between 60 Hz frames bigger
+    /// than a few percent) and without a beat; other lights breathe within ±3.5 %; two
+    /// lights never keep step.
+    #[test]
+    fn flames_flicker_and_lamps_breathe() {
+        let frames: Vec<f32> = (0..6000).map(|k| flicker(k as f32 / 60.0, 7)).collect();
+        let (lo, hi) = frames
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v)));
+        assert!(lo > 0.78 && hi < 1.22, "{lo} {hi}");
+        assert!(hi - lo > 0.16, "it does flicker: {lo} {hi}");
+        let jump = frames
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max);
+        assert!(jump < 0.06, "smooth: {jump}");
+        let other: Vec<f32> = (0..6000).map(|k| flicker(k as f32 / 60.0, 8)).collect();
+        assert_ne!(frames[100..200], other[100..200], "each flame its own");
+        for k in 0..600 {
+            let p = pulse(k as f32 / 60.0, 3);
+            assert!((p - 1.0).abs() <= PULSE_DEPTH + 1e-6);
+        }
+        assert_ne!(pulse(1.0, 3), pulse(1.0, 4));
+    }
     use ll_sim::light::Glow;
     use ll_sim::world::Tile;
 

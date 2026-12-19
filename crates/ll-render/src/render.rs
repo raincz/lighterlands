@@ -1009,9 +1009,11 @@ impl Renderer {
 
     /// Bring the level's lightmap and closed edges up to date (uploads only what changed):
     /// the sim's light sources as drawn (`light::drawn_sources`), their intensities eased.
-    fn update_light(&mut self, gpu: &Gpu, world: &World, cam: &Camera) {
+    fn update_light(&mut self, gpu: &Gpu, world: &World, cam: &Camera, time: f32) {
         let mut sources = crate::light::drawn_sources(world, cam.tick_alpha);
         self.light_ease.ease(&mut sources, world.level.index);
+        // flames flicker, other lights pulse (picture only)
+        crate::light::liven(&mut sources, time);
         let mut map = crate::light::lightmap(&world.level, &sources, &crate::light::falloff());
         // a space level's outside is in sunlight (D-V20)
         if world
@@ -1119,7 +1121,7 @@ impl Renderer {
             self.depth = Some((w, h, t.create_view(&Default::default())));
         }
         if cam.lighting {
-            self.update_light(gpu, world, cam);
+            self.update_light(gpu, world, cam, time);
         }
         let cut = crate::cut::CutMask::of(world, cam);
         self.update_walls(gpu, world, &cut);

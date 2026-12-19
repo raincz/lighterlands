@@ -1002,7 +1002,7 @@ impl World {
                     b.x,
                     b.y,
                     g,
-                    LightKind::Fire,
+                    LightKind::Magic,
                     LightOwner::Member(k),
                 ));
             }

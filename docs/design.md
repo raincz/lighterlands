@@ -226,6 +226,7 @@ Decided 2026-12-06 with the user. Retail light is per cell (0 dark, 1 dim, 2 bri
 - **Look comes from per-archetype presentation data** in the game profile, with defaults:
   - **colour:** a torch warm, the LIGHT spell neutral white, other spells and sources their own hues; where differently coloured lights meet, they mix;
   - **edge and motion:** a torch's light wobbles at the edge as the fire flickers; the LIGHT spell has a gentle wave at its edge that evokes magic; Shadoworlds' technical lights stay mostly static;
+  - **Built for the release** (user, 2026-12-19; picture only, no setting): flames flicker, every other light breathes. A flame is a torch (Shadoworlds' flare), a wall torch or a burning creature (the Incendera, `tfireman`); its flicker is soft layered noise, slow swells under small quick wavers (about ±20 %; doubled after the user's first look), each flame on its own clock, never a strobe or a regular beat, which reads as a faulty light. Everything else (the wizard's light and LIGHT, teleporters and altars, Shadoworlds' strips and rechargers, spells and shots) pulses slowly (±3.5 %, a period of 2.6–3.9 s, its own phase). Hue: a flame warm and incandescent, magic and made lights cool; a difference, not a large one (doubled after the first look).
   - **shape:** explosions and projectile paths (fireball, laser bolt) get their own shapes, and the head lamp a beam.
 
 ## Direction: engine-drawn shadows and sky
