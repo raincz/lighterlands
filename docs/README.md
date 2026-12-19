@@ -43,7 +43,7 @@ Reverse-engineering notes for Shadowlands (Teque London / Domark, 1992) and its 
 | `text.dat` (messages) | done |
 | `palettes.dat` | done: level table selects the palette; 3 engine light-remap tables baked as variants |
 | title, `CHARGEN.PAK`, `INVENT3.PAK` (full screens) | decoded, not yet baked |
-| `end.dat` (ending) | XOR-delta animation decoded (`tools/endanim.py`), not yet baked |
+| `end.dat` (ending) | XOR-delta animation; baked (`cinema/end/`, `ll_formats::flicker`), with the SKR intro's IFF ANIM and Shadoworlds' intro pieces (importer.md, `cinema.json`) |
 | `faces.dat`/`PFACES.CRU` | 4 party portraits, 48×60 ST-interleaved; baked (Amiga/ST `faces.dat`) as the panel's faces, in the level palettes |
 | `PORTS.DAT`, `FACES.CRU` (DOS only) | Amiga main-program UI art and tables split out by the DOS port; not traced (the panel is baked from the Amiga program) |
 | main-screen panel art (Amiga main) | done: figure, lit parts, skull, away emblem, badges, flame, small font, pointers ([ui.md](ui.md)); baked as `ui/panel.json` + `ui/panel/` |

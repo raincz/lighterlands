@@ -190,6 +190,42 @@ pub fn load(s: &Sources) -> Result<Pieces> {
         sheets: Vec::new(),
         // the loader's first read (blocks 44-106); DOS `TITLE.CRU`
         title: super::title(s, "TITLE.CRU", &mut provenance),
+        // the ending (docs/party.md, Winning): `end.dat` on the data disk, DOS `GRA/END.DAT`
+        cinema: [
+            super::cinema_piece(
+                s,
+                "end",
+                super::CinemaKind::Anim,
+                &[&["end.dat"], &["GRA/END.DAT"]],
+                &mut provenance,
+            )
+            .map(|mut p| {
+                // Vashnar's speech scrolls up through a window 7 rows a frame (frames 1–33,
+                // over frame 0), and after his wink "you have done well, my disciples"
+                // (45–48, over frame 44's empty window; 49 clears it, "the end" follows)
+                const WINDOW: (usize, usize, usize, usize) = (111, 65, 86, 42);
+                p.scrolls = vec![
+                    super::ScrollSpec {
+                        first: 1,
+                        last: 33,
+                        background: 0,
+                        window: WINDOW,
+                    },
+                    super::ScrollSpec {
+                        first: 45,
+                        last: 48,
+                        background: 44,
+                        window: WINDOW,
+                    },
+                ];
+                p
+            }),
+            intro(s, &mut provenance),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
+        sequences: sequences(),
         provenance,
     })
 }
@@ -625,6 +661,70 @@ fn panel_layout() -> serde_json::Value {
             {"name": "corners", "origins": [[0, 16], [256, 16], [0, 140], [256, 140]]},
         ],
     })
+}
+
+/// The makers' intro (docs/sources.md; assets/analysis/sw/drafts/cinematics.md, Shadowlands
+/// intro): the IFF ANIM of the SKR program disk's intro program (`intro.anim`, read by
+/// `ll_formats::amiga::program_disk`); its player shows frames 0–171 only. The Atari ST disk
+/// 1 holds the same ANIM (not read yet); VF, AGA and DOS have no intro.
+fn intro(s: &Sources, provenance: &mut Vec<(String, String)>) -> Option<super::CinemaPiece> {
+    let m = s.amiga_program.as_ref()?;
+    let data = m.files.get("intro.anim")?.to_vec();
+    provenance.push(("cinema/intro".into(), m.id.clone()));
+    Some(super::CinemaPiece {
+        id: "intro",
+        kind: super::CinemaKind::IffAnim,
+        data,
+        // the counter `$1800` = $AB: frames 0–171 (172 shown)
+        frames: Some(172),
+        scrolls: Vec::new(),
+    })
+}
+
+/// How Shadowlands plays its cinema pieces (`Pieces::sequences`).
+fn sequences() -> Vec<super::Sequence> {
+    use super::Step;
+    vec![
+        super::Sequence {
+            id: "intro",
+            // the SKR intro program `$1000`–`$10DA`: frame 0 shown, then each next frame once
+            // the vblank counter `$17FE` reaches 5 (10 frames a second), 172 frames, no fades,
+            // silent, unskippable (cinematics.md); then the loader shows the title
+            source: "SKR intro $1000-$10DA, counter $1800 = $AB, wait $17FE >= 5 [static]",
+            // the last frame (the logo) held 3 s before the main menu comes in (the user,
+            // 2026-12-19: retail cuts to the plain title picture at once)
+            steps: vec![Step::Play {
+                piece: "intro",
+                per_frame: 5,
+                back: false,
+                hold: 150,
+            }],
+            // the title tune from the intro on, into the main menu (the user, 2026-12-19;
+            // retail's intro is silent: D-C34)
+            music: Some("title"),
+        },
+        super::Sequence {
+            id: "ending",
+            // the win path `$163D2`: 150 frames' wait (`$184D4` × $96), `end.dat` loaded, then
+            // `ending_play` `$16152` with d0 = 0 (forward only), d1 = 0 (once), d2 = 50 (each
+            // frame held until the vblank counter `$32F9E` reaches 50, `$163A6`), then the
+            // program hangs on the last frame (`bra.b *`, `$1642E`)
+            source: "$163D2, $16152, $163A6 [static]; hangs on the last frame (O16) [emulator]",
+            steps: vec![
+                Step::Black { vblanks: 150 },
+                Step::Play {
+                    piece: "end",
+                    per_frame: 50,
+                    back: false,
+                    hold: 0,
+                },
+                Step::Stay,
+            ],
+            // the title tune over the ending too, carrying on into the main menu (the
+            // user, 2026-12-19: retail's ending is silent; D-C34)
+            music: Some("title"),
+        },
+    ]
 }
 
 #[cfg(test)]

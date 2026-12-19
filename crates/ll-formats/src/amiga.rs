@@ -80,6 +80,9 @@ pub struct LoaderRead {
 }
 
 pub const TITLE_LEN: u32 = 32128;
+/// The SKR loader's read of the makers' intro program (blocks 1000–1462 → `$1000`;
+/// docs/sources.md): 236,700 bytes, its IFF ANIM at +0x1F2A.
+pub const INTRO_LEN: u32 = 236_700;
 pub const MAIN_LEN: u32 = 380_000;
 
 /// Scan the program disk's loader blocks (22..44) for disk read calls.
@@ -125,6 +128,9 @@ pub struct ProgramDisk {
     /// Main program image, loaded and entered at `$1000`. Raw (not hunk format).
     pub main: Vec<u8>,
     pub main_load: LoaderRead,
+    /// The makers' intro program (SKR only; `INTRO_LEN`), if the loader reads one and it
+    /// holds an IFF ANIM: the ANIM itself (VF and AGA disks hold filler there).
+    pub intro: Option<Vec<u8>>,
 }
 
 pub fn program_disk(adf: &[u8]) -> Result<ProgramDisk> {
@@ -137,10 +143,21 @@ pub fn program_disk(adf: &[u8]) -> Result<ProgramDisk> {
         .iter()
         .find(|l| l.len == MAIN_LEN)
         .ok_or(Error::Corrupt("no main-program load found"))?;
+    let intro = loads
+        .iter()
+        .find(|l| l.len == INTRO_LEN)
+        .and_then(|l| region(adf, l).ok())
+        .and_then(|r| {
+            // (the intro's code names "FORM" too: the first FORM … ANIM)
+            let at =
+                (0..r.len().saturating_sub(12)).find(|&i| crate::iff_anim::is_anim(&r[i..]))?;
+            Some(r[at..].to_vec())
+        });
     Ok(ProgramDisk {
         title: region(adf, title)?,
         main: region(adf, main)?,
         main_load: *main,
+        intro,
     })
 }
 

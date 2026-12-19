@@ -388,6 +388,12 @@ DOS keeps the roster faces and the squad screen in `G.BLK` 0 ([shadoworlds.md](s
 - **Visor overlay:** each member owns a type-63 `tvisor` record that follows its position, facing and frame every tick. It is drawn unshaded unless the member's cell is dark and neither a flash nor the head lamp is on **[inferred: the helmet glow]**.
 - **Light strips** (`tstrip`, 62) are lit emitters (`$24`) shown and hidden by gates (24 targets). `tnumbers` (75) is a wall marker; `tpipes` (77) is solid furniture.
 
+## Winning [static]
+- **The trigger:** the code-14 lock 11158 on file 11 (20.5, 4.0), whose key 11169 the type-80 boss `talien3` 11163 carries. Opening it clears `game_running` `$3C8A0` (API block +`$3E`, Shadowlands' `$32F9C`); after the next flip `main_loop` `$1AAA0` jumps to `ending_run` `$1904A` (assets/analysis/sw/drafts/cinematics.md).
+- **Amiga:** no wait as Shadowlands' 150 frames: a fade out (16 vblanks), the screen cleared, `end.dat` loaded, a fade in, the 50 frames forward once at 14 vblanks each (0.28 s), the palette blanked, then `bra.s *`: it hangs on black. Silent, unskippable.
+- **DOS:** the main loop counts word `[0xE]` (starting at 50, never written) down once a pass while `[0x3500]` (the API slot) is 0, so the ending comes 50 game ticks after the lock; then the animation, "Mission Over!" and back to DOS. A key cuts it.
+- Ours: `World::won` (rules `ending_key_code = 14`), then the ending (design.md, Intro and ending).
+
 ## Death, game over, saving
 - **Death** (`party_make_bones` `$12AE2`, as SL): a new type-12 object, the **DNA POD**, takes the member: `+0x1E`/`+0x1F` = FORCE + 1, `+0x29` = the member number, `+0x22` = the member, weight from module 12 `+0x26`; the dead-mask bit is set (`$12B5E`) and the member record becomes type −1.
   - **The death reset** `$164AA` (from `$11C42`) clears the level-up, light and boost timers and sets strength to max and armour to 0. It clears ctrl `+0x2A` bit 0, Shadowlands' torch flame, not bit 7, the head lamp; only `$C108` and `$1662C` touch bit 7. Sleep (`$10106`) also clears only bit 0. Whether a dead or sleeping member's lamp keeps using its battery is **[needs-emulator]** (see the table at the end).

@@ -156,7 +156,8 @@
 //!                     [--kill M]... [--hurt M:D]... [--sleep M]... [--time PHASE] [--torch]
 //!                     [--size WxH]
 //!                     [--set KEY=VALUE]... [--menu PAGE] [--music ID]
-//!                     [--title] [--saves DIR] [--save-name NAME]
+//!                     [--title] [--saves DIR] [--save-name NAME] [--no-intro]
+//!                     [--cinema ID[:SECONDS]]
 //!                     [--shot out.png [--ticks N]]
 //!   --game G: play game G (sl/sw for short; default shadowlands), baked or updated first
 //!             from gamedata/G/ when needed (gamedata/README.md); --data opens a bake as it is
@@ -201,6 +202,9 @@
 //!             day, as a new game); outdoor levels show it
 //!   --torch: a new full torch, lit, into the leader's hand
 //!   --yaw DEG: the shot's view turned DEG degrees (as Q/E turn it)
+//!   --no-intro: start in the main menu without the intro
+//!   --cinema ID[:SECONDS]: play the bake's sequence ID (intro, ending) at start, then the
+//!             main menu; a shot shows it SECONDS in (default 0)
 //!   --mount X,Y: as --torch, then the leader hangs it on the wall at X,Y (cells: a torch
 //!             point, `ll_sim::items::mount_point`) during the setup and is put back at its
 //!             start
@@ -219,6 +223,7 @@
 //!             the settings file (defaults and the flags above only), and shows a game
 //!             unless --title
 
+mod cinema;
 mod cursor;
 mod damage;
 mod hud;
@@ -335,6 +340,10 @@ struct Args {
     save_name: Option<String>,
     /// A music track playing (looped) from start (`audio.json` music id).
     music: Option<String>,
+    /// No intro before the main menu.
+    no_intro: bool,
+    /// A cinema sequence played at start, and for a shot the moment shown (seconds).
+    cinema: Option<(String, f32)>,
     shot: Option<PathBuf>,
     ticks: u64,
     /// The day clock set to the start of this phase at start.
@@ -408,6 +417,15 @@ fn parse_args() -> Result<Args> {
                 a.set.push((k.trim().to_string(), val.trim().to_string()));
             }
             "--music" => a.music = Some(v()?),
+            "--no-intro" => a.no_intro = true,
+            "--cinema" => {
+                let s = v()?;
+                let (id, t) = match s.split_once(':') {
+                    Some((id, t)) => (id.to_string(), t.parse()?),
+                    None => (s, 0.0),
+                };
+                a.cinema = Some((id, t));
+            }
             "--menu" => {
                 let p = v()?;
                 a.menu = Some(Page::parse(&p).with_context(|| format!("unknown menu page {p:?}"))?);
@@ -780,6 +798,20 @@ fn main() -> Result<()> {
         let (w, h) = size;
         let fmt = ll_render::COLOR_FORMAT;
         let menu = start_menu(&args, &world, title, false);
+        if let Some((id, t)) = &args.cinema {
+            // a moment of a cinema sequence, nothing else
+            let seq = cinema::Sequence::load(&args.data, id)
+                .with_context(|| format!("--cinema: no sequence {id} in this bake"))?;
+            let px = ll_render::capture(&gpu, size, |view| {
+                let mut layer = cinema::Layer::new(&gpu, &args.data, fmt)?;
+                layer.update(&gpu, &seq, &seq.at(*t), size);
+                layer.draw(&gpu, view, w, h);
+                Ok(())
+            })?;
+            ll_render::save_png(out, &px, size)?;
+            eprintln!("wrote {}", out.display());
+            return Ok(());
+        }
         let px = ll_render::capture(&gpu, size, |view| {
             let panels = if !world.party.is_empty() {
                 let seats = Seat::for_party(&world, 4);
@@ -1003,6 +1035,7 @@ fn main() -> Result<()> {
     let menu = start_menu(&args, &world, title, true);
     let saves_dir = saves_dir(&args, &world);
     let members = world.party.len();
+    let (args_cinema, no_intro) = (args.cinema.clone(), args.no_intro);
     let mut app = App {
         wizard: args.wizard,
         title,
@@ -1053,11 +1086,28 @@ fn main() -> Result<()> {
         route_preview: None,
         still: None,
         spent: Vec::new(),
+        cinema: None,
+        ended: false,
+        handover: None,
+        menu_wait: None,
         hint: None,
         picker: None,
         spawn: None,
     };
     app.follow_held();
+    // the intro before the main menu (none with --no-intro, nor for a game set up by flags);
+    // --cinema plays its sequence instead
+    match &args_cinema {
+        Some((id, _)) => {
+            if !app.play_cinema(id, AfterCinema::TitleWaiting) {
+                bail!("--cinema: no sequence {id} in this bake");
+            }
+        }
+        None if title && !no_intro => {
+            app.play_cinema("intro", AfterCinema::TitleWaiting);
+        }
+        None => {}
+    }
     event_loop.run_app(&mut app)?;
     Ok(())
 }
@@ -1265,6 +1315,17 @@ struct App {
     /// Per member, whether its hand item was used up last frame (`World::hand_spent`): an
     /// attack/use lets go when it becomes so (D-C33), not when chosen for a spent item.
     spent: Vec<bool>,
+    /// The intro or the ending under way (`cinema`), and what follows it.
+    cinema: Option<cinema::Playing<AfterCinema>>,
+    /// The game's ending has played, or the game was already won when it started (a loaded
+    /// save): `World::won` sets it off once.
+    ended: bool,
+    /// Seconds since a cinema sequence handed over to the main menu, while its last picture
+    /// still fades out over it (`cinema::HANDOVER`).
+    handover: Option<f32>,
+    /// Seconds left before the main menu comes up over the title picture (after the intro:
+    /// `MENU_WAIT`); a key or button brings it at once.
+    menu_wait: Option<f32>,
     /// The hint a right click opened (design.md, Hints): its text and the window pixel it was
     /// asked for at; closed by the next right click, a left click or Esc.
     hint: Option<(String, (f32, f32))>,
@@ -1359,6 +1420,20 @@ fn picker_lines(w: &World, p: &Picker) -> (Vec<String>, ui::Style) {
     (lines, style)
 }
 
+/// What follows a cinema sequence (`App::cinema`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AfterCinema {
+    /// The main menu (after the ending: retail hangs there).
+    Title,
+    /// The main menu after the title picture has shown alone a while (`MENU_WAIT`: after
+    /// the intro).
+    TitleWaiting,
+}
+
+/// After the intro, how long the title picture shows alone before the main menu comes up
+/// (seconds; the user, 2026-12-19: retail's title shows a while before its menu).
+const MENU_WAIT: f32 = 5.0;
+
 /// What a route preview was planned for (`App::route_preview`).
 type RouteKey = (usize, (i32, i32), (i32, i32), u64, bool);
 type RoutePreview = (RouteKey, Option<Vec<(i32, i32)>>);
@@ -1382,6 +1457,8 @@ struct WindowState {
     lines: ll_render::lines::Lines,
     /// The damage badges over the creatures and members in the view (`damage`).
     damage: damage::Layer,
+    /// The intro and the ending (`cinema`).
+    cinema: cinema::Layer,
 }
 
 /// The window's pointer.
@@ -1798,6 +1875,7 @@ impl App {
         }
         let lines = ll_render::lines::Lines::new(&win.gpu, win.format());
         let damage = damage::Layer::new(&self.args.data, win.format());
+        let cinema = cinema::Layer::new(&win.gpu, &self.args.data, win.format())?;
         self.state = Some(WindowState {
             win,
             renderer,
@@ -1809,6 +1887,7 @@ impl App {
             menu,
             lines,
             damage,
+            cinema,
         });
         if self.settings.fullscreen() {
             self.apply_window();
@@ -1950,7 +2029,12 @@ impl App {
     fn enter_title(&mut self) {
         let data = self.world.data.clone();
         let level = data.start_level;
-        self.start_game(World::new(data, level), false);
+        // the title tune, if it plays already (after the ending), carries on
+        let keep = self
+            .audio
+            .as_ref()
+            .is_some_and(|a| a.music_playing() == Some(TITLE_MUSIC));
+        self.start_game_music(World::new(data, level), false, keep);
         self.title = true;
         self.controls.pan_keys = false;
         self.menu.open_title();
@@ -1959,6 +2043,116 @@ impl App {
             && let Err(e) = a.play_music(TITLE_MUSIC)
         {
             eprintln!("title music: {e:#}");
+        }
+    }
+
+    /// Play the bake's cinema sequence `id` (`cinema.json`), `then` to follow; false (nothing
+    /// changes) when the bake has none such.
+    fn play_cinema(&mut self, id: &str, then: AfterCinema) -> bool {
+        let Some(seq) = cinema::Sequence::load(&self.args.data, id) else {
+            return false;
+        };
+        self.menu.close();
+        self.controls.held.clear();
+        // its music from the start (an intro's title tune carries on into the main menu:
+        // `play_music` leaves a track already playing alone), else silence
+        if let Some(a) = self.audio.as_mut() {
+            match &seq.music {
+                Some(m) => {
+                    if let Err(e) = a.play_music(m) {
+                        eprintln!("music: {e:#}");
+                    }
+                }
+                None => a.stop_music(),
+            }
+        }
+        self.handover = None;
+        self.cinema = Some(cinema::Playing { seq, t: 0.0, then });
+        true
+    }
+
+    /// The cinema sequence is over (or skipped): what follows it.
+    fn finish_cinema(&mut self) {
+        let Some(c) = self.cinema.take() else { return };
+        // the main menu comes in through the last picture
+        self.handover = Some(0.0);
+        match c.then {
+            AfterCinema::TitleWaiting if self.title => {
+                self.menu_wait = Some(MENU_WAIT);
+                self.menu.open_title();
+                if let Some(a) = self.audio.as_mut()
+                    && let Err(e) = a.play_music(TITLE_MUSIC)
+                {
+                    eprintln!("title music: {e:#}");
+                }
+            }
+            AfterCinema::Title if self.title => {
+                self.menu.open_title();
+                if let Some(a) = self.audio.as_mut()
+                    && let Err(e) = a.play_music(TITLE_MUSIC)
+                {
+                    eprintln!("title music: {e:#}");
+                }
+            }
+            AfterCinema::Title | AfterCinema::TitleWaiting => self.enter_title(),
+        }
+    }
+
+    /// An event while a cinema sequence plays (`App::cinema`): a key or a button skips it (or,
+    /// on its last picture, goes on); the frame draws only the sequence. True when handled.
+    fn cinema_event(&mut self, ev: &WindowEvent) -> bool {
+        match ev {
+            WindowEvent::KeyboardInput { event, .. } => {
+                let modifier = matches!(
+                    event.physical_key,
+                    PhysicalKey::Code(
+                        KeyCode::AltLeft
+                            | KeyCode::AltRight
+                            | KeyCode::ShiftLeft
+                            | KeyCode::ShiftRight
+                            | KeyCode::ControlLeft
+                            | KeyCode::ControlRight
+                            | KeyCode::SuperLeft
+                            | KeyCode::SuperRight
+                    )
+                );
+                if event.state == ElementState::Pressed && !event.repeat && !modifier {
+                    self.finish_cinema();
+                }
+                // modifiers and Alt+Enter (fullscreen) still reach the usual handling
+                let alt_enter = self.alt
+                    && matches!(
+                        event.physical_key,
+                        PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter)
+                    );
+                !modifier && !alt_enter
+            }
+            WindowEvent::MouseInput { state, .. } => {
+                if *state == ElementState::Pressed {
+                    self.finish_cinema();
+                }
+                true
+            }
+            WindowEvent::RedrawRequested => {
+                self.update();
+                let Some(c) = &self.cinema else {
+                    return false; // over this frame: the menu draws
+                };
+                let moment = c.seq.at(c.t);
+                let Some(s) = &mut self.state else {
+                    return true;
+                };
+                let size = s.win.size();
+                s.cinema.update(&s.win.gpu, &c.seq, &moment, size);
+                let Some(frame) = s.win.frame() else {
+                    return true;
+                };
+                let view = frame.texture.create_view(&Default::default());
+                s.cinema.draw(&s.win.gpu, &view, size.0, size.1);
+                s.win.present(frame);
+                true
+            }
+            _ => false,
         }
     }
 
@@ -2010,6 +2204,15 @@ impl App {
         let dt = (now - self.last).as_secs_f32().min(0.25);
         self.last = now;
         self.dt = dt;
+        // a cinema sequence runs alone: no game ticks under it
+        if let Some(c) = &mut self.cinema {
+            c.t += dt;
+            if c.seq.at(c.t).over {
+                self.finish_cinema();
+            }
+            self.sound_settings();
+            return;
+        }
         if self.title {
             // the main menu: no game runs; the volumes still follow the settings
             self.sound_settings();
@@ -2132,6 +2335,11 @@ impl App {
         // a member's read reached its sign: its message (the world waits while it shows)
         if let Some(i) = self.world.take_read() {
             self.read(i);
+        }
+        // the game won (Shadowlands: the code-14 lock, party.md, Winning): the ending, once
+        if self.world.won && !self.ended {
+            self.ended = true;
+            self.play_cinema("ending", AfterCinema::Title);
         }
         // the leader's implied part: what a plain click would do now, pulsing
         let implied = self.implied_mode().map(|m| {
@@ -2393,7 +2601,15 @@ impl App {
     /// sheets, the menu), the panels are seated for its party, the view put on its leader;
     /// the settings the world carries are set again, the title tune stops.
     fn start_game(&mut self, world: World, wizard: bool) {
+        self.start_game_music(world, wizard, false);
+    }
+
+    /// `start_game`, the music playing on with `keep` (the main menu after the ending).
+    fn start_game_music(&mut self, world: World, wizard: bool, keep: bool) {
         self.world = world;
+        self.ended = self.world.won;
+        self.cinema = None;
+        self.menu_wait = None;
         self.flashes.clear();
         self.wizard = wizard;
         self.title = false;
@@ -2438,7 +2654,7 @@ impl App {
         self.follow_level = self.world.level.index;
         self.level_saved = self.world.level.index;
         self.sound_settings();
-        if let Some(a) = self.audio.as_mut() {
+        if !keep && let Some(a) = self.audio.as_mut() {
             a.stop_music();
         }
     }
@@ -3926,6 +4142,27 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, ev: WindowEvent) {
+        if self.cinema.is_some() && self.cinema_event(&ev) {
+            return;
+        }
+        // the title picture's wait: a key or button brings the menu up (and does no more)
+        if self.menu_wait.is_some() {
+            match &ev {
+                WindowEvent::KeyboardInput { event, .. }
+                    if event.state == ElementState::Pressed && !event.repeat =>
+                {
+                    self.menu_wait = None;
+                    return;
+                }
+                WindowEvent::MouseInput { state, .. } => {
+                    if *state == ElementState::Pressed {
+                        self.menu_wait = None;
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
         match ev {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::Resized(sz) => {
@@ -4131,7 +4368,27 @@ impl ApplicationHandler for App {
                         .update(&s.win.gpu, &self.menu, &self.settings, &sc, size);
                     let Some(frame) = s.win.frame() else { return };
                     let view = frame.texture.create_view(&Default::default());
-                    s.menu.draw(&s.win.gpu, &view, size.0, size.1);
+                    // after the intro the title picture alone first (`MENU_WAIT`)
+                    match self.menu_wait.as_mut() {
+                        Some(left) => {
+                            *left -= self.dt;
+                            s.menu.draw_picture(&s.win.gpu, &view, size.0, size.1);
+                            if *left <= 0.0 {
+                                self.menu_wait = None;
+                            }
+                        }
+                        None => s.menu.draw(&s.win.gpu, &view, size.0, size.1),
+                    }
+                    // a sequence's last picture fading out over it
+                    if let Some(t) = self.handover.as_mut() {
+                        *t += self.dt;
+                        let k = 1.0 - *t / cinema::HANDOVER;
+                        if k <= 0.0 {
+                            self.handover = None;
+                        } else {
+                            s.cinema.draw_fading(&s.win.gpu, &view, size.0, size.1, k);
+                        }
+                    }
                     s.win.present(frame);
                     return;
                 }

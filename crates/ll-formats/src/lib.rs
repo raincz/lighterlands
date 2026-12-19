@@ -10,8 +10,10 @@ pub mod atari;
 pub mod blk;
 pub mod bytekiller;
 pub mod cdimage;
+pub mod flicker;
 pub mod huf;
 pub mod ice;
+pub mod iff_anim;
 pub mod iso;
 pub mod level;
 pub mod logic;
@@ -94,7 +96,9 @@ pub type Result<T> = std::result::Result<T, Error>;
 ///      `arrow` bow (no `fires`).
 /// 52 = a wall image is straightened only if the flat copy keeps its picture
 ///      (`iso::straighten_keeps`; Shadoworlds' light sensor had become a 2-row strip).
-pub const BAKE_FORMAT: u32 = 52;
+/// 53 = the intro's and the ending's pieces (`cinema/<id>/NN.png`) and `cinema.json` (their
+///      frames, and the sequences that play them).
+pub const BAKE_FORMAT: u32 = 53;
 
 pub(crate) fn be32(d: &[u8], off: usize) -> Result<u32> {
     d.get(off..off + 4)

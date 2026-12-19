@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 /// The bake format this build reads (`ll_formats::BAKE_FORMAT`; a test keeps them equal).
-pub const BAKE_FORMAT: u32 = 52;
+pub const BAKE_FORMAT: u32 = 53;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct LevelFile {

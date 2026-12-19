@@ -231,6 +231,8 @@ pub fn load(s: &Sources) -> Result<Pieces> {
         // the program disk's 32,128-byte read (the title screen, shown before the language
         // menu); DOS `I.BLK` 6, the last picture of the intro script (docs/shadoworlds.md)
         title: super::title(s, "I/06.bin", &mut provenance),
+        cinema: cinema(s, &mut provenance),
+        sequences: sequences(),
         provenance,
     })
 }
@@ -388,4 +390,90 @@ fn behaviour(archetype: &str) -> serde_json::Value {
         b["motion"]["outline"] = serde_json::json!(8);
     }
     b
+}
+
+/// Shadoworlds' cinema pieces (docs/shadoworlds.md, Other archives): the ending (the Amiga
+/// data disk's `end.dat`, DOS `G.BLK` 30+31), and the intro script's pieces from DOS
+/// `I.BLK`: the Krisalis logo (1), the Teque London logo (2), the credits (3), the story
+/// (4+5); the title (6) is `ui/title.png`.
+fn cinema(s: &Sources, provenance: &mut Vec<(String, String)>) -> Vec<super::CinemaPiece> {
+    use super::CinemaKind::{Anim, Picture};
+    let pieces: [(&'static str, super::CinemaKind, &[&[&str]]); 5] = [
+        ("end", Anim, &[&["end.dat"], &["G/30.bin", "G/31.bin"]]),
+        ("logo", Anim, &[&["I/01.bin"]]),
+        ("teque", Picture, &[&["I/02.bin"]]),
+        ("credits", Picture, &[&["I/03.bin"]]),
+        ("story", Anim, &[&["I/04.bin", "I/05.bin"]]),
+    ];
+    pieces
+        .into_iter()
+        .filter_map(|(id, kind, alts)| super::cinema_piece(s, id, kind, alts, provenance))
+        .collect()
+}
+
+/// How Shadoworlds plays its cinema pieces (`Pieces::sequences`;
+/// assets/analysis/sw/drafts/cinematics.md). The Amiga's, as canon: its boot's stage 2 plays
+/// the intro hard-coded (`$202A`, table `$495E`), the same pieces and order as DOS's script
+/// `a1+N51+N51+AA1+N60-` (docs/shadoworlds.md, Other archives).
+fn sequences() -> Vec<super::Sequence> {
+    use super::Step;
+    // the Krisalis logo: forward and back, three passes (DOS: `[0xAFCD]` starts at 2), with no
+    // frame delay (the Amiga's d2 = 0): taken as 2 vblanks, about the decode time [inferred]
+    let logo = || Step::Play {
+        piece: "logo",
+        per_frame: 2,
+        back: true,
+        hold: 0,
+    };
+    // a picture: 0.64 s fade in (16 steps × 2 vblanks), 150 vblanks (3 s), 0.64 s fade out
+    let picture = |piece| Step::Show {
+        piece,
+        vblanks: 150,
+        fade: 32,
+    };
+    vec![
+        super::Sequence {
+            id: "intro",
+            source: "SW Amiga stage 2 $202A, table $495E: logo d1 = 2, d2 = 0; pictures 32-vblank \
+                     fades, 150-vblank holds; story forward, d2 = 11 [static]; silent on the \
+                     Amiga (DOS starts M.BLK 0)",
+            steps: vec![
+                logo(),
+                logo(),
+                logo(),
+                picture("teque"),
+                picture("credits"),
+                Step::Play {
+                    piece: "story",
+                    per_frame: 11,
+                    back: false,
+                    hold: 0,
+                },
+            ],
+            // the title tune from the intro on, into the main menu (the user, 2026-12-19:
+            // the Amiga's intro is silent, DOS's plays M.BLK 0; D-C34)
+            music: Some("title"),
+        },
+        super::Sequence {
+            id: "ending",
+            // `ending_run` `$1904A`: a 16-vblank fade out (here black), the screen cleared,
+            // the 50 frames forward once at 14 vblanks each, the palette blanked, then the
+            // program hangs (`bra.s *`) on black; silent
+            source: "SW Amiga ending_run $1904A: fade 16, 50 frames at 14 vblanks, palette \
+                     blanked, hang [static]",
+            steps: vec![
+                Step::Black { vblanks: 16 },
+                Step::Play {
+                    piece: "end",
+                    per_frame: 14,
+                    back: false,
+                    hold: 0,
+                },
+                Step::Black { vblanks: 50 },
+            ],
+            // the title tune over the ending too, carrying on into the main menu (the
+            // user, 2026-12-19: retail's ending is silent; D-C34)
+            music: Some("title"),
+        },
+    ]
 }

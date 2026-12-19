@@ -200,6 +200,9 @@ pub fn amiga_disk(adf: &[u8]) -> Result<Medium> {
             let mut files = Files::default();
             files.insert("title.bin".into(), p.title);
             files.insert("main.bin".into(), p.main);
+            if let Some(intro) = p.intro {
+                files.insert("intro.anim".into(), intro);
+            }
             Ok(Medium {
                 id,
                 game,

@@ -1164,6 +1164,7 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
         Some(t) => bake_title(t, out)?,
         None => eprintln!("note: no title picture for this source (ui/title.png)"),
     }
+    bake_cinema(&pc.cinema, &pc.sequences, out)?;
     if let Some(mc) = &pc.message {
         let used: std::collections::BTreeSet<usize> =
             levels.iter().map(|l| l.extra[0] as usize).collect();
@@ -1583,6 +1584,216 @@ fn bake_panel(
     }
     fs::write(out.join("ui/panel.json"), serde_json::to_string_pretty(&j)?)?;
     Ok(())
+}
+
+/// The intro's and the ending's pieces (`Pieces::cinema`): every frame as shown, opaque RGB
+/// at 320×200 in its own palette, as `cinema/<id>/NN.png` (a picture is one frame), and
+/// `cinema.json`: `pieces` (id → `kind` "anim" or "picture", `frames`) and `sequences`
+/// (`games::Sequence`: id, `steps`, `source`), every time in 50 Hz vblanks.
+fn bake_cinema(
+    pieces: &[games::CinemaPiece],
+    sequences: &[games::Sequence],
+    out: &Path,
+) -> Result<()> {
+    use ll_formats::flicker;
+    let mut listed = serde_json::Map::new();
+    for p in pieces {
+        let dir = out.join("cinema").join(p.id);
+        fs::create_dir_all(&dir)?;
+        let frames: Vec<(Vec<u8>, Vec<st::Rgb>)> = match p.kind {
+            games::CinemaKind::Anim => flicker::decode(&p.data)
+                .with_context(|| format!("cinema {}", p.id))?
+                .into_iter()
+                .take(p.frames.unwrap_or(usize::MAX))
+                .map(|f| (f.pixels, f.palette))
+                .collect(),
+            games::CinemaKind::IffAnim => ll_formats::iff_anim::decode(&p.data, p.frames)
+                .with_context(|| format!("cinema {}", p.id))?
+                .into_iter()
+                .map(|f| (f.pixels, f.palette))
+                .collect(),
+            games::CinemaKind::Picture => {
+                let pal = st::palette(&p.data[4..36], 16);
+                let screen = &p.data[128..128 + flicker::W * flicker::H / 2];
+                vec![(st::interleaved(screen, flicker::W, flicker::H, 4), pal)]
+            }
+        };
+        for (k, (px, pal)) in frames.iter().enumerate() {
+            let rgba: Vec<u8> = px
+                .iter()
+                .flat_map(|&i| {
+                    let c = pal[i as usize];
+                    [c[0], c[1], c[2], 255]
+                })
+                .collect();
+            write_png(
+                &dir.join(format!("{k:02}.png")),
+                flicker::W as u32,
+                flicker::H as u32,
+                &rgba,
+            )?;
+        }
+        let kind = match p.kind {
+            games::CinemaKind::Anim | games::CinemaKind::IffAnim => "anim",
+            games::CinemaKind::Picture => "picture",
+        };
+        let mut scrolls = Vec::new();
+        for (n, spec) in p.scrolls.iter().enumerate() {
+            let (strip, h, offsets) = scroll_strip(&frames, spec)
+                .with_context(|| format!("cinema {}: scroll {n}", p.id))?;
+            let name = format!("scroll_{n}.png");
+            write_png(&dir.join(&name), spec.window.2 as u32, h as u32, &strip)?;
+            let (x, y, w, wh) = spec.window;
+            // under the strip: the last frame, its window as the background frame's
+            let back = format!("scroll_{n}_back.png");
+            {
+                let fw = flicker::W;
+                let (last, pal) = &frames[spec.last];
+                let (bg, bpal) = &frames[spec.background];
+                let mut rgba = Vec::with_capacity(fw * flicker::H * 4);
+                for py in 0..flicker::H {
+                    for px in 0..fw {
+                        let inside = (x..x + w).contains(&px) && (y..y + wh).contains(&py);
+                        let c = if inside {
+                            bpal[bg[py * fw + px] as usize]
+                        } else {
+                            pal[last[py * fw + px] as usize]
+                        };
+                        rgba.extend_from_slice(&[c[0], c[1], c[2], 255]);
+                    }
+                }
+                write_png(&dir.join(&back), fw as u32, flicker::H as u32, &rgba)?;
+            }
+            scrolls.push(serde_json::json!({
+                "first": spec.first,
+                "last": spec.last,
+                "background": spec.background,
+                "window": [x, y, w, wh],
+                "offsets": offsets,
+                "strip": name,
+                "back": back,
+            }));
+        }
+        listed.insert(
+            p.id.to_string(),
+            serde_json::json!({"kind": kind, "frames": frames.len(), "scrolls": scrolls}),
+        );
+    }
+    // a sequence whose pieces are all here
+    let usable: Vec<&games::Sequence> = sequences
+        .iter()
+        .filter(|q| {
+            q.steps.iter().all(|s| match s {
+                games::Step::Play { piece, .. } | games::Step::Show { piece, .. } => {
+                    listed.contains_key(*piece)
+                }
+                _ => true,
+            })
+        })
+        .collect();
+    let j = serde_json::json!({"pieces": listed, "sequences": usable});
+    fs::write(out.join("cinema.json"), serde_json::to_string_pretty(&j)?)?;
+    Ok(())
+}
+
+/// A scroll stretch's strip (`games::ScrollSpec`): the text the frames scroll through the
+/// window, as one image (RGBA, the window's width, transparent where no text), its height,
+/// and each frame's offset into it (rows), for `first`..=`last` and one more: the frame after
+/// (its own offset where it still shows the text; else the last step carried on when the text
+/// is scrolling out at the window's top, or held when it stands and is then cleared).
+///
+/// A frame's text is every window pixel that differs from the background frame's; each
+/// frame's offset is the shift (0–14 rows past the previous) under which its text agrees best
+/// with the strip so far (an odd step flips the backdrop's dither under the text, so the text's
+/// black pixels show on alternate frames only: the strip takes them from wherever they show;
+/// the first frame to show a pixel gives its colour).
+fn scroll_strip(
+    frames: &[(Vec<u8>, Vec<st::Rgb>)],
+    spec: &games::ScrollSpec,
+) -> Result<(Vec<u8>, usize, Vec<i32>)> {
+    use std::collections::HashMap;
+    const W: usize = ll_formats::flicker::W;
+    let (wx, wy, ww, wh) = spec.window;
+    anyhow::ensure!(
+        spec.first > 0 && spec.first <= spec.last && spec.last < frames.len(),
+        "frames {}..={} of {}",
+        spec.first,
+        spec.last,
+        frames.len()
+    );
+    let rgb = |k: usize, x: usize, y: usize| {
+        let (px, pal) = &frames[k];
+        pal[px[(wy + y) * W + wx + x] as usize]
+    };
+    let text = |k: usize| -> Vec<((usize, usize), st::Rgb)> {
+        let mut t = Vec::new();
+        for y in 0..wh {
+            for x in 0..ww {
+                let c = rgb(k, x, y);
+                if c != rgb(spec.background, x, y) {
+                    t.push(((x, y), c));
+                }
+            }
+        }
+        t
+    };
+    let mut strip: HashMap<(usize, usize), st::Rgb> = HashMap::new();
+    let mut offsets: Vec<i32> = Vec::new();
+    let mut o = 0usize;
+    let end = (spec.last + 1).min(frames.len() - 1);
+    // the last frame's text reaches the window's top: it is scrolling out, so the frame
+    // after (with no text) carries the step on; else the text stands and then goes
+    let leaving = text(spec.last).iter().any(|&((_, y), _)| y < 3);
+    for k in spec.first..=end {
+        let t = text(k);
+        if k > spec.first {
+            let step = if t.is_empty() && k > spec.last && !leaving {
+                0
+            } else if t.is_empty() && offsets.len() >= 2 {
+                (offsets[offsets.len() - 1] - offsets[offsets.len() - 2]) as usize
+            } else {
+                // the shift under which this frame's text agrees best with the strip
+                (0..=14)
+                    .max_by_key(|&s| {
+                        let (mut agree, mut differ) = (0i64, 0i64);
+                        for &((x, y), c) in &t {
+                            match strip.get(&(x, o + s + y)) {
+                                Some(&d) if d == c => agree += 1,
+                                Some(_) => differ += 1,
+                                None => {}
+                            }
+                        }
+                        // ties: the smallest shift
+                        (agree - 3 * differ, -(s as i64))
+                    })
+                    .unwrap_or(0)
+            };
+            o += step;
+        }
+        offsets.push(o as i32);
+        if k <= spec.last {
+            for ((x, y), c) in t {
+                strip.entry((x, o + y)).or_insert(c);
+            }
+        }
+    }
+    if offsets.len() == spec.last - spec.first + 1 {
+        // no frame after it: the last step carried on if the text is leaving, else held
+        let n = offsets.len();
+        let step = if n >= 2 && leaving {
+            offsets[n - 1] - offsets[n - 2]
+        } else {
+            0
+        };
+        offsets.push(offsets[n - 1] + step);
+    }
+    let h = strip.keys().map(|&(_, r)| r + 1).max().unwrap_or(0).max(wh) + wh;
+    let mut img = vec![0u8; ww * h * 4];
+    for (&(x, r), c) in &strip {
+        let i = (r * ww + x) * 4;
+        img[i..i + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+    }
+    Ok((img, h, offsets))
 }
 
 /// The title picture (`Pieces::title`) as `ui/title.png`: opaque RGB at its native 320×200,

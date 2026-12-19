@@ -99,10 +99,15 @@ Every disk 1 image contains the same main program at the same offsets, with the 
   - Images are ST word-interleaved 4-plane, 320×200.
   - Palettes are ST 3-bit-per-channel words. The Amiga loader doubles each palette word for its 4-bit DACs.
 
+## The makers' intro (SKR and Atari ST) [static]
+- **Which versions:** SKR's stage-2 loader (blocks 22–43, `$6C000`) reads 236,700 bytes from block 1000 to `$1000` and `jsr`s it before the title (`$6C1F4`); every Atari ST disk 1 (Elite, Cynix, Replicants, uncracked) has an ST build of the same program at block 1000 and the byte-identical ANIM at block 1004. So it is the makers' own intro, from the ST release. VF, AGA and the "Teque + Domark" A disk hold `(W)XCOPY` filler there; DOS has none (`SHADOW.EXE` runs `CARDOVR.EXE`, `SHOWOVR.EXE`, which shows `TITLE.CRU`, and `MAIN.EXE`).
+- **What it shows:** icy blue mountains at night, a red-hot rock bridge; a horned shadow demon with red eyes rises behind it, conjures an orb and throws fire that lights a torch; the four party members appear on the bridge, and the red SHADOWLANDS logo forms while the torch flickers.
+- **Playback** (`$1000`–`$10DA`): frame 0 decoded and shown (black at first: the palette is set after it, without a fade), then each next frame once the vblank counter `$17FE` (a copper-raised level-1 interrupt) reaches 5: **10 frames a second**, frames 0–171 (counter `$1800` = `$AB`), about 17 s, once; frames 172–175 (DPaint's loop-back) are never shown. No input is read (unskippable), and it is silent: its ProTracker replayer is never started and it has no module; the title tune starts later in the main program.
+- Decoded and baked: assets.md, Intro. The research notes: `assets/analysis/sw/drafts/cinematics.md`.
+
 ## Open questions
 - How does each Amiga revision relate to the DOS port? (VF is the later Amiga revision, see above.)
 - What does flag 0x02 on mmap entries mean? (Possibly that saved games overwrite these slots.)
-- What does the SKR intro animation (disk 1 blocks 1000–1462) show?
 
 ## Which version can be completed
 Only the Amiga version can reasonably be completed. The DOS port has bugs that make it practically unwinnable (the user, from play, with the causes found in the code):

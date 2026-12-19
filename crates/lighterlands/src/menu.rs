@@ -1149,6 +1149,11 @@ impl MenuLayer {
         }
     }
 
+    /// The title picture alone, without the menu (the main menu's wait after the intro).
+    pub fn draw_picture(&self, gpu: &Gpu, view: &ll_render::wgpu::TextureView, w: u32, h: u32) {
+        self.picture.draw(gpu, view, w, h, 1.0);
+    }
+
     pub fn draw(&self, gpu: &Gpu, view: &ll_render::wgpu::TextureView, w: u32, h: u32) {
         if self.title {
             self.picture.draw(gpu, view, w, h, 1.0);

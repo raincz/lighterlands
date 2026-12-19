@@ -265,3 +265,28 @@ fn an_elevator_door_closes_and_reopens() {
     assert!((24..=29).contains(&shut), "shut at {shut}");
     assert!((33..=40).contains(&reopened), "open again at {reopened}");
 }
+
+/// The ending (assets/analysis/sw/drafts/cinematics.md, SW ending trigger): file 11's code-14
+/// lock 11158 taking its key (11169, carried by the type-80 boss) wins the game, as
+/// Shadowlands' code-14 lock does (`World::won`; the front end then plays the ending).
+#[test]
+fn the_ending_lock() {
+    let Some(d) = data() else { return };
+    let mut w = World::new(d, 10);
+    let find = |w: &World, id| {
+        w.level
+            .objects
+            .iter()
+            .position(|o| o.id == id)
+            .expect("object")
+    };
+    let (lock, key) = (find(&w, 11158), find(&w, 11169));
+    assert_eq!(w.level.objects[key].code, 14);
+    assert!(!w.won);
+    w.level.objects[lock].request = Some(Some(key));
+    for _ in 0..40 {
+        w.step();
+    }
+    assert!(w.level.objects[lock].on, "the lock took the key");
+    assert!(w.won, "won");
+}

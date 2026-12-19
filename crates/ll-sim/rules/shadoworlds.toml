@@ -119,8 +119,10 @@ nutrient_fills = true
 phase_ticks = [30, 1625, 30, 1625]
 
 [items]
-# Shadowlands' winning lock; Shadoworlds' ending isn't mapped (TODO shadoworlds-mechanics.md)
-ending_key_code = -1
+# shadoworlds-mechanics.md "Winning": the code-14 lock 11158 on file 11 (its key 11169 carried
+# by the type-80 boss talien3 11163) clears `game_running` $3C8A0 as Shadowlands' does, and the
+# main loop ($1AAA0) jumps to the ending ($1904A)
+ending_key_code = 14
 container_slots = 6
 # shadoworlds-ui.md "Slots": no shield slot (slot 16 has no zone and no frame; the fragment
 # that would fill it, $10D68, is never branched to). Slot 1 is the hand's partner box (a gun

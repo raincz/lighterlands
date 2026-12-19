@@ -521,6 +521,8 @@ It is the **only file the game ever writes**: `mmapNNN.pak` is never written, so
 3. plays the ending;
 4. **hangs**.
 
+The playback (`ending_play` `$16152`) takes d0 = play back afterwards, d1 = repeats, d2 = vblanks a frame (each frame held until the vblank counter `$32F9E` reaches d2, `$163A6`); the win path passes 0, 0, 50: the 66 frames forward once at one a second, silent [static]. Ours: the same timing after the same wait, skippable, then the main menu (D-C34; design.md, Intro and ending).
+
 Confirmed in play (DOS): the code-14 lock plays the ending. Confirmed on the Amiga too (O16; `tools/retail_cases/O16.py`): the key is consumed and the lock opens about 30 ticks after the use command, the ending picture ("the end") appears within about 10 s, and the screen then stays on it. `$32F9C` reads `$80` afterwards: the win check is a `bset #7` (test-and-set, `$17D8E`) that finds the bit clear, sets it and jumps to the ending. Level entry sets the flag to `$FF` (`$17CA4`).
 
 **Losing:** combat.md (all four dead → "YOU HAVE FAILED IN YOUR QUEST" → load the saved game). The game-over screen stops the tick counter (T4).

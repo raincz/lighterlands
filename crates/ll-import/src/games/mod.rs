@@ -128,6 +128,155 @@ pub struct Pieces {
     /// palette at +4) and a 320×200 ST word-interleaved screen (docs/sources.md). The bake
     /// writes it as `ui/title.png`.
     pub title: Option<Vec<u8>>,
+    /// The full-screen pieces of the game's intro and ending (docs/assets.md, Ending): the
+    /// bake writes each as frames under `cinema/<id>/` and lists them, with the sequences
+    /// that play them, in `cinema.json`.
+    pub cinema: Vec<CinemaPiece>,
+    /// How the intro and the ending play those pieces.
+    pub sequences: Vec<Sequence>,
+}
+
+/// One full-screen piece of the intro or the ending.
+pub struct CinemaPiece {
+    pub id: &'static str,
+    pub kind: CinemaKind,
+    /// The file as read (unpacked): an XOR-delta animation (`ll_formats::flicker`), an IFF
+    /// ANIM (`ll_formats::iff_anim`) or a 32,128-byte picture in the title's format.
+    pub data: Vec<u8>,
+    /// Only the first this many frames are shown (the rest baked never).
+    pub frames: Option<usize>,
+    /// Text that the animation scrolls through a window in steps, to be played smoothly
+    /// (`ScrollSpec`; design.md, Intro and ending).
+    pub scrolls: Vec<ScrollSpec>,
+}
+
+/// A stretch of an animation whose frames only scroll text up through a window, a few rows a
+/// frame (Shadowlands' ending: 7 rows a second). The bake rebuilds the text as one tall strip
+/// (every pixel of the window that differs from the background frame, from all the frames
+/// it passes through) with each frame's offset into it, so the player can move it smoothly.
+#[derive(Clone, Copy, Debug)]
+pub struct ScrollSpec {
+    /// The first and last frame that scroll.
+    pub first: usize,
+    pub last: usize,
+    /// The frame whose window shows no text: what lies under the strip in the window (the
+    /// rest of the picture is the last frame's, which may differ from it outside the window).
+    pub background: usize,
+    /// The window: x, y, width, height (pixels of the 320×200 screen).
+    pub window: (usize, usize, usize, usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CinemaKind {
+    Anim,
+    IffAnim,
+    Picture,
+}
+
+/// A sequence of pieces the game plays at one moment (`cinema.json` `sequences`): the
+/// intro before the title, the ending after the win.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct Sequence {
+    pub id: &'static str,
+    pub steps: Vec<Step>,
+    /// The music track (`audio.json` id) playing from its start, carrying on after it (an
+    /// intro's into the main menu); None: silent.
+    pub music: Option<&'static str>,
+    /// Where its timing comes from (addresses, [static] or [emulator]).
+    pub source: &'static str,
+}
+
+/// One step of a `Sequence`. Times are in 50 Hz vblanks (retail's Amiga frame counter).
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Step {
+    /// The screen black for `vblanks`.
+    Black { vblanks: u32 },
+    /// Piece `piece`'s frames in order, each held `per_frame` vblanks; with `back`, then
+    /// back down to the first again (Shadoworlds' `a`); the last frame then held `hold`.
+    Play {
+        piece: &'static str,
+        per_frame: u32,
+        back: bool,
+        hold: u32,
+    },
+    /// A picture piece faded in over `fade` vblanks, shown for `vblanks`, faded out over
+    /// `fade` (from and to black).
+    Show {
+        piece: &'static str,
+        vblanks: u32,
+        fade: u32,
+    },
+    /// The last picture stays until the player goes on (retail hangs there).
+    Stay,
+}
+
+/// The first of the data media holding one of `names` (case ignored), Pack-Ice unpacked:
+/// the file and the medium's id.
+fn data_file(s: &Sources, names: &[&str]) -> Option<(Vec<u8>, String)> {
+    for m in s.data() {
+        for n in names {
+            if let Some(d) = m.files.get(n) {
+                let d = if ll_formats::ice::is_ice(d) {
+                    ll_formats::ice::decode(d).ok()?
+                } else {
+                    d.to_vec()
+                };
+                return Some((d, m.id.clone()));
+            }
+        }
+    }
+    None
+}
+
+/// A cinema piece read from the data media: the first medium holding all of one of the
+/// alternatives' parts, joined (a `.BLK` animation split at 48 KiB); none found, a note.
+fn cinema_piece(
+    s: &Sources,
+    id: &'static str,
+    kind: CinemaKind,
+    alternatives: &[&[&str]],
+    provenance: &mut Vec<(String, String)>,
+) -> Option<CinemaPiece> {
+    for parts in alternatives {
+        let mut data = Vec::new();
+        let mut from = None;
+        for p in *parts {
+            match data_file(s, &[p]) {
+                Some((d, m)) => {
+                    data.extend(d);
+                    from.get_or_insert(m);
+                }
+                None => {
+                    from = None;
+                    break;
+                }
+            }
+        }
+        let Some(from) = from else { continue };
+        let ok = match kind {
+            CinemaKind::Anim => ll_formats::flicker::is_flicker(&data),
+            CinemaKind::IffAnim => ll_formats::iff_anim::is_anim(&data),
+            CinemaKind::Picture => data.len() == ll_formats::amiga::TITLE_LEN as usize,
+        };
+        if !ok {
+            eprintln!(
+                "warning: {from}: {} isn't a {kind:?} piece",
+                parts.join("+")
+            );
+            continue;
+        }
+        provenance.push((format!("cinema/{id}"), from));
+        return Some(CinemaPiece {
+            id,
+            kind,
+            data,
+            frames: None,
+            scrolls: Vec::new(),
+        });
+    }
+    eprintln!("note: no {id} for this source (cinema/{id})");
+    None
 }
 
 /// The type whose frames each party member draws in its own colours, and per member look the
