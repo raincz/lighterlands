@@ -58,6 +58,12 @@ game game-mount-east --game sl --wizard --level 9 --at 9.5,31.5 --mount 6.0,31.5
 game game-cinema-sl-intro --game sl --cinema intro:10 --size 1280x720
 game game-cinema-sl-ending --game sl --cinema ending:40 --size 1280x720
 game game-cinema-sl-scroll --game sl --cinema ending:13.5 --size 1280x720
+# the in-game outro (D-C35): level 13 won at night; the four casting round the bones, then Vashnar
+game game-outro-cast --game sl --wizard --level 13 --at 39.5,31.5 --time night --outro 8.5 --size 1280x720
+game game-outro-vashnar --game sl --wizard --level 13 --at 39.5,31.5 --time night --outro 11.5 --size 1280x720
+# Shadoworlds' outro: the squad planting the charges at the four pods, then watching the empty pods
+game game-outro-pods --game sw --wizard --level 11 --at 19.5,5.5 --outro 7 --size 1280x720
+game game-outro-blown --game sw --wizard --level 11 --at 19.5,5.5 --outro 14 --size 1280x720
 game game-cinema-sw-intro --game sw --cinema intro:6 --size 1280x720
 game game-cinema-sw-ending --game sw --cinema ending:7 --size 1280x720
 game game-party-assemble --game sl --press 5 --size 1280x720 --ticks 40

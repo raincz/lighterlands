@@ -202,6 +202,8 @@
 //!             day, as a new game); outdoor levels show it
 //!   --torch: a new full torch, lit, into the leader's hand
 //!   --yaw DEG: the shot's view turned DEG degrees (as Q/E turn it)
+//!   --outro SECONDS: the in-game outro (on the level its final room is, level 13 for
+//!             Shadowlands) started at once, shown SECONDS in (a shot), or played (launched)
 //!   --no-intro: start in the main menu without the intro
 //!   --cinema ID[:SECONDS]: play the bake's sequence ID (intro, ending) at start, then the
 //!             main menu; a shot shows it SECONDS in (default 0)
@@ -228,6 +230,7 @@ mod cursor;
 mod damage;
 mod hud;
 mod menu;
+mod outro;
 mod party_screen;
 mod player_panel;
 mod saves;
@@ -342,6 +345,8 @@ struct Args {
     music: Option<String>,
     /// No intro before the main menu.
     no_intro: bool,
+    /// The in-game outro started at once; for a shot the moment shown (seconds).
+    outro: Option<f32>,
     /// A cinema sequence played at start, and for a shot the moment shown (seconds).
     cinema: Option<(String, f32)>,
     shot: Option<PathBuf>,
@@ -362,6 +367,7 @@ impl Args {
             || self.hold.is_some()
             || self.torch
             || self.mount.is_some()
+            || self.outro.is_some()
             || self.walk.is_some()
             || self.hint.is_some()
             || self.picker.is_some()
@@ -418,6 +424,7 @@ fn parse_args() -> Result<Args> {
             }
             "--music" => a.music = Some(v()?),
             "--no-intro" => a.no_intro = true,
+            "--outro" => a.outro = Some(v()?.parse()?),
             "--cinema" => {
                 let s = v()?;
                 let (id, t) = match s.split_once(':') {
@@ -798,6 +805,45 @@ fn main() -> Result<()> {
         let (w, h) = size;
         let fmt = ll_render::COLOR_FORMAT;
         let menu = start_menu(&args, &world, title, false);
+        if let Some(t) = args.outro {
+            // a moment of the outro: the game won first as in play (the ending key used on
+            // its lock), then the outro run on a 60 Hz frame clock to it, the world alone
+            win_at_start(&mut world)?;
+            let mut o = outro::Outro::for_world(&world)
+                .context("--outro: no outro here (its final room's level?)")?;
+            let hz = world.rules.rules().ticks_per_second * session.tick_scale();
+            let mut shown = o.advance(&mut world, 0.0, hz);
+            let mut left = t;
+            while left > 0.0 {
+                let dt = left.min(1.0 / 60.0);
+                shown = o.advance(&mut world, dt, hz);
+                left -= dt;
+            }
+            cam.focus = Vec2::new(shown.focus.0, shown.focus.1);
+            if let Some(y) = shown.yaw {
+                cam.yaw = y;
+            }
+            if let Some(z) = shown.zoom {
+                cam.zoom = z * h as f32 / outro::ZOOM_HEIGHT;
+            }
+            cam.tick_alpha = 1.0;
+            cam.cut_from = cut_cell(&world);
+            cam.cut_ahead = cut_way(&world);
+            let px = ll_render::capture(&gpu, size, |view| {
+                r.render(&gpu, &world, &cam, view, w, h, t)?;
+                let mut layer = cinema::Layer::new(&gpu, &args.data, fmt)?;
+                if shown.flash > 0.0 {
+                    layer.draw_white(&gpu, view, w, h, shown.flash);
+                }
+                if shown.black > 0.0 {
+                    layer.draw_black(&gpu, view, w, h, shown.black);
+                }
+                Ok(())
+            })?;
+            ll_render::save_png(out, &px, size)?;
+            eprintln!("wrote {}", out.display());
+            return Ok(());
+        }
         if let Some((id, t)) = &args.cinema {
             // a moment of a cinema sequence, nothing else
             let seq = cinema::Sequence::load(&args.data, id)
@@ -1090,6 +1136,9 @@ fn main() -> Result<()> {
         ended: false,
         handover: None,
         menu_wait: None,
+        outro: None,
+        outro_black: 0.0,
+        outro_flash: 0.0,
         hint: None,
         picker: None,
         spawn: None,
@@ -1326,6 +1375,10 @@ struct App {
     /// Seconds left before the main menu comes up over the title picture (after the intro:
     /// `MENU_WAIT`); a key or button brings it at once.
     menu_wait: Option<f32>,
+    /// The in-game outro under way (`outro`), and the black over the view now.
+    outro: Option<outro::Outro>,
+    outro_black: f32,
+    outro_flash: f32,
     /// The hint a right click opened (design.md, Hints): its text and the window pixel it was
     /// asked for at; closed by the next right click, a left click or Esc.
     hint: Option<(String, (f32, f32))>,
@@ -2071,6 +2124,54 @@ impl App {
         true
     }
 
+    /// The outro's frame (`outro::Outro::advance`): its world ticks under its own clock, the
+    /// view where it looks; over, the ending.
+    fn outro_update(&mut self, dt: f32) {
+        let Some(mut o) = self.outro.take() else {
+            return;
+        };
+        let hz = self.tick_hz();
+        let shown = o.advance(&mut self.world, dt, hz);
+        self.outro_black = shown.black;
+        self.outro_flash = shown.flash;
+        self.cam.focus = Vec2::new(shown.focus.0, shown.focus.1);
+        if let Some(y) = shown.yaw {
+            self.cam.yaw = y;
+        }
+        if let Some(z) = shown.zoom {
+            let h = self.state.as_ref().map_or(720, |s| s.win.size().1) as f32;
+            self.cam.zoom = z * h / outro::ZOOM_HEIGHT;
+        }
+        self.cam.tick_alpha = if self.settings.smooth_motion() {
+            shown.tick_alpha
+        } else {
+            1.0
+        };
+        self.cam.residual = self.settings.residual_light(self.world.data.game);
+        self.cam.cut_from = cut_cell(&self.world);
+        self.cam.cut_ahead = cut_way(&self.world);
+        self.cam.highlight = None;
+        self.sound_settings();
+        self.play_sounds();
+        let _ = self.world.take_marks();
+        if shown.done {
+            self.end_outro();
+        } else {
+            self.outro = Some(o);
+        }
+    }
+
+    /// The outro is over (or skipped): the ending, its opening black left out (the outro
+    /// ends on black).
+    fn end_outro(&mut self) {
+        self.outro = None;
+        if self.play_cinema("ending", AfterCinema::Title)
+            && let Some(c) = self.cinema.as_mut()
+        {
+            c.t = c.seq.lead_in();
+        }
+    }
+
     /// The cinema sequence is over (or skipped): what follows it.
     fn finish_cinema(&mut self) {
         let Some(c) = self.cinema.take() else { return };
@@ -2135,25 +2236,31 @@ impl App {
             }
             WindowEvent::RedrawRequested => {
                 self.update();
-                let Some(c) = &self.cinema else {
-                    return false; // over this frame: the menu draws
-                };
-                let moment = c.seq.at(c.t);
-                let Some(s) = &mut self.state else {
-                    return true;
-                };
-                let size = s.win.size();
-                s.cinema.update(&s.win.gpu, &c.seq, &moment, size);
-                let Some(frame) = s.win.frame() else {
-                    return true;
-                };
-                let view = frame.texture.create_view(&Default::default());
-                s.cinema.draw(&s.win.gpu, &view, size.0, size.1);
-                s.win.present(frame);
-                true
+                // over this frame: the menu draws
+                self.draw_cinema()
             }
             _ => false,
         }
+    }
+
+    /// Draw the cinema sequence's moment this frame; false when none plays.
+    fn draw_cinema(&mut self) -> bool {
+        let Some(c) = &self.cinema else {
+            return false;
+        };
+        let moment = c.seq.at(c.t);
+        let Some(s) = &mut self.state else {
+            return true;
+        };
+        let size = s.win.size();
+        s.cinema.update(&s.win.gpu, &c.seq, &moment, size);
+        let Some(frame) = s.win.frame() else {
+            return true;
+        };
+        let view = frame.texture.create_view(&Default::default());
+        s.cinema.draw(&s.win.gpu, &view, size.0, size.1);
+        s.win.present(frame);
+        true
     }
 
     /// Setting `id` changed in the menu (or by Alt+Enter): write it to the file and apply it.
@@ -2211,6 +2318,10 @@ impl App {
                 self.finish_cinema();
             }
             self.sound_settings();
+            return;
+        }
+        if self.outro.is_some() {
+            self.outro_update(dt);
             return;
         }
         if self.title {
@@ -2339,7 +2450,23 @@ impl App {
         // the game won (Shadowlands: the code-14 lock, party.md, Winning): the ending, once
         if self.world.won && !self.ended {
             self.ended = true;
-            self.play_cinema("ending", AfterCinema::Title);
+            match outro::Outro::for_world(&self.world) {
+                // the in-game outro first (D-C35), the title tune from its start
+                Some(o) => {
+                    self.outro = Some(o);
+                    self.outro_black = 0.0;
+                    self.menu.close();
+                    self.controls.held.clear();
+                    if let Some(a) = self.audio.as_mut()
+                        && let Err(e) = a.play_music(TITLE_MUSIC)
+                    {
+                        eprintln!("title music: {e:#}");
+                    }
+                }
+                None => {
+                    self.play_cinema("ending", AfterCinema::Title);
+                }
+            }
         }
         // the leader's implied part: what a plain click would do now, pulsing
         let implied = self.implied_mode().map(|m| {
@@ -2610,6 +2737,7 @@ impl App {
         self.ended = self.world.won;
         self.cinema = None;
         self.menu_wait = None;
+        self.outro = None;
         self.flashes.clear();
         self.wizard = wizard;
         self.title = false;
@@ -4145,6 +4273,24 @@ impl ApplicationHandler for App {
         if self.cinema.is_some() && self.cinema_event(&ev) {
             return;
         }
+        // the outro: a key or button goes on to the ending
+        if self.outro.is_some() {
+            match &ev {
+                WindowEvent::KeyboardInput { event, .. } => {
+                    if event.state == ElementState::Pressed && !event.repeat {
+                        self.end_outro();
+                    }
+                    return;
+                }
+                WindowEvent::MouseInput { state, .. } => {
+                    if *state == ElementState::Pressed {
+                        self.end_outro();
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
         // the title picture's wait: a key or button brings the menu up (and does no more)
         if self.menu_wait.is_some() {
             match &ev {
@@ -4359,6 +4505,34 @@ impl ApplicationHandler for App {
             WindowEvent::RedrawRequested => {
                 self.update();
                 self.update_pointer(el);
+                // a sequence that began in this update (the ending after the outro, or the
+                // win itself): drawn now, not a frame of the game behind it
+                if self.draw_cinema() {
+                    return;
+                }
+                if self.outro.is_some() {
+                    // the outro: the world alone, no panels or pointer, the fade over it
+                    let time = self.start.elapsed().as_secs_f32();
+                    let (black, flash) = (self.outro_black, self.outro_flash);
+                    let Some(s) = &mut self.state else { return };
+                    let Some(frame) = s.win.frame() else { return };
+                    let view = frame.texture.create_view(&Default::default());
+                    let (w, h) = s.win.size();
+                    if let Err(e) =
+                        s.renderer
+                            .render(&s.win.gpu, &self.world, &self.cam, &view, w, h, time)
+                    {
+                        eprintln!("render: {e:#}");
+                    }
+                    if flash > 0.0 {
+                        s.cinema.draw_white(&s.win.gpu, &view, w, h, flash);
+                    }
+                    if black > 0.0 {
+                        s.cinema.draw_black(&s.win.gpu, &view, w, h, black);
+                    }
+                    s.win.present(frame);
+                    return;
+                }
                 if self.title {
                     // the main menu: the title picture and the menu, no world
                     let sc = self.scales();
@@ -4691,6 +4865,32 @@ fn torch_at_start(world: &mut World) -> Result<()> {
         .context("--torch: no torch type")?;
     anyhow::ensure!(world.toggle_torch(m), "--torch: the torch doesn't light");
     Ok(())
+}
+
+/// `--outro`: the game won where it stands, as in play: the ending key used on the level's
+/// ending lock (a new key, its use request), the world ticked until it is won.
+fn win_at_start(world: &mut World) -> Result<()> {
+    let code = world.rules.rules().items.ending_key_code;
+    let lock = (0..world.level.objects.len())
+        .find(|&i| {
+            let o = &world.level.objects[i];
+            o.beh.uses == Some(ll_sim::behaviour::UseOn::Key) && o.code == code
+        })
+        .context("--outro: no ending lock on this level")?;
+    let key = (0..world.level.objects.len())
+        .find(|&i| {
+            let o = &world.level.objects[i];
+            o.item_kind() == Some(ItemKind::Key) && o.code == code
+        })
+        .context("--outro: no ending key on this level")?;
+    world.level.objects[lock].request = Some(Some(key));
+    for _ in 0..400 {
+        if world.won {
+            return Ok(());
+        }
+        world.step();
+    }
+    bail!("--outro: the lock didn't win the game")
 }
 
 /// `--shoot`: the hand item goes into the pack, a new bow (50 charges) into the hand, and it

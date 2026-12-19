@@ -100,6 +100,12 @@ impl World {
         self.sound_on(sound, at, level);
     }
 
+    /// Request the game's effect for `sound` at `at` on the current level, for the front end's
+    /// own scenes (the outro).
+    pub fn play_sound(&mut self, sound: Sound, at: (i32, i32)) {
+        self.sound(sound, at);
+    }
+
     /// Request the game's effect for `sound` at `at` on `level`.
     pub(crate) fn sound_on(&mut self, sound: Sound, at: (i32, i32), level: usize) {
         let Some(r) = self.rules.rules().sounds.get(&sound) else {

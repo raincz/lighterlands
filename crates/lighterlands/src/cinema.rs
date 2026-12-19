@@ -269,6 +269,15 @@ impl Sequence {
         }
     }
 
+    /// How long the sequence's opening black lasts (seconds): a scene that ends on black
+    /// (the outro) starts it after that.
+    pub fn lead_in(&self) -> f32 {
+        match self.steps.first() {
+            Some(Step::Black { vblanks }) => *vblanks as f32 / VBLANK_HZ,
+            _ => 0.0,
+        }
+    }
+
     /// The PNG of frame `k` of `piece`.
     fn frame_path(&self, piece: &str, k: usize) -> PathBuf {
         self.dir.join(piece).join(format!("{k:02}.png"))
@@ -286,6 +295,8 @@ pub struct Playing<A> {
 pub struct Layer {
     /// Black over the whole window.
     black: Overlay,
+    /// White over the whole window (the outro's flashes).
+    white: Overlay,
     /// The frame, at the moment's opacity over the black.
     overlay: Overlay,
     shown: Option<Shown>,
@@ -313,6 +324,17 @@ impl Layer {
         let mut dot = Canvas::new(1, 1);
         dot.put(0, 0, [0, 0, 0]);
         black.set_canvas(gpu, Some(&dot));
+        let mut white = Overlay::new(gpu, data, format)?;
+        white.anchor = ll_render::ui::Anchor::Center;
+        white.backdrop = Some(Backdrop {
+            colour: [255, 255, 255],
+            alpha: 1.0,
+            solid: [1e5; 4],
+            fade: [0.0; 4],
+        });
+        let mut wdot = Canvas::new(1, 1);
+        wdot.put(0, 0, [255, 255, 255]);
+        white.set_canvas(gpu, Some(&wdot));
         let mut overlay = Overlay::new(gpu, data, format)?;
         // the largest whole scale that fits (`Overlay` shrinks a scale that doesn't)
         overlay.scale = Some(1000.0);
@@ -321,6 +343,7 @@ impl Layer {
         strip.anchor = ll_render::ui::Anchor::At(0, 0);
         Ok(Layer {
             black,
+            white,
             overlay,
             shown: None,
             strip,
@@ -435,6 +458,34 @@ impl Layer {
         if self.strip_on {
             self.strip.draw(gpu, view, w, h, 1.0);
         }
+    }
+
+    /// White over the whole window at opacity `k` (the outro's flashes).
+    pub fn draw_white(
+        &mut self,
+        gpu: &Gpu,
+        view: &ll_render::wgpu::TextureView,
+        w: u32,
+        h: u32,
+        k: f32,
+    ) {
+        self.white.opacity = k;
+        self.white.draw(gpu, view, w, h, 1.0);
+    }
+
+    /// Black over the whole window at opacity `k` (the outro's fades).
+    pub fn draw_black(
+        &mut self,
+        gpu: &Gpu,
+        view: &ll_render::wgpu::TextureView,
+        w: u32,
+        h: u32,
+        k: f32,
+    ) {
+        let o = self.black.opacity;
+        self.black.opacity = k;
+        self.black.draw(gpu, view, w, h, 1.0);
+        self.black.opacity = o;
     }
 
     /// The last picture shown, at `k` of its opacity over what the frame already holds (the
