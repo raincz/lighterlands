@@ -854,14 +854,18 @@ impl World {
                 .entry(level)
                 .or_insert_with(|| Self::build_level(data, level))
         };
-        free_spot_on(lvl, spot.0, spot.1, &avoid, 8)
-            .or_else(|| free_spot_on(lvl, spot.0, spot.1, &[], 8))
+        // only spots a straight walk from the landing point reaches: never through a wall
+        // into a locked room or out into space (an elevator two members fit in, taken by
+        // the other two, landed them there); failing that, the point itself, overlapping
+        // whoever stands there (overlapping members may walk apart, D-P10)
+        free_spot_on(lvl, spot.0, spot.1, &avoid, 8, true)
+            .or_else(|| free_spot_on(lvl, spot.0, spot.1, &[], 8, true))
             .unwrap_or(spot)
     }
 
     /// Put member `m` at its landing spot in the cell of (x, y) on `level`, without entering
     /// that level: the view follows at the end of the tick (`World::step`).
-    pub(crate) fn place_member(&mut self, m: usize, level: usize, x: i32, y: i32) {
+    pub fn place_member(&mut self, m: usize, level: usize, x: i32, y: i32) {
         let (sx, sy) = SPOT[m % 4];
         let spot = ((x & !(CELL - 1)) | sx, (y & !(CELL - 1)) | sy);
         let (px, py) = self.landing_spot(m, level, spot);
@@ -893,7 +897,7 @@ impl World {
 
     /// `free_spot_near`, also clear of member boxes centred at `avoid`.
     fn free_spot_avoiding(&self, x: i32, y: i32, avoid: &[(i32, i32)]) -> Option<(i32, i32)> {
-        free_spot_on(&self.level, x, y, avoid, 16 * 8)
+        free_spot_on(&self.level, x, y, avoid, 16 * 8, false)
     }
 
     /// Teleport member `m` to exactly (x, y) on `level` (snapped to the lattice), entering
@@ -1087,14 +1091,40 @@ fn wall_clear_near(
 /// The nearest lattice point to (x, y) on `lvl`, at most `reach` lattice steps (1/8 cell) out,
 /// where a member's box is free of walls and solid objects and of member boxes centred at
 /// `avoid` (searched in growing squares).
+/// Does a straight walk on `lvl` from `from` to `to` (8-way steps, a member's box) meet no
+/// wall?
+fn straight_reach(lvl: &crate::world::Level, from: (i32, i32), to: (i32, i32)) -> bool {
+    let half = (0x40, 0x40);
+    let mut p = from;
+    let far = (to.0 - from.0).abs().max((to.1 - from.1).abs());
+    for _ in 0..far / 0x20 + 2 {
+        let Some(dir) = direction(to.0 - p.0, to.1 - p.1) else {
+            return true;
+        };
+        let (sx, sy) = STEP[dir as usize];
+        let clamp = |s: i32, left: i32| s.signum() * s.abs().min(left.abs());
+        let next = (p.0 + clamp(sx, to.0 - p.0), p.1 + clamp(sy, to.1 - p.1));
+        if !collision::wall_free(lvl, next.0, next.1, half.0, half.1) {
+            return false;
+        }
+        p = next;
+    }
+    p == to
+}
+
+/// The nearest lattice point to (x, y) on `lvl`, up to `reach` steps out, where a member's
+/// box is clear of walls, solid objects and member boxes centred at `avoid`; with `walk`,
+/// only points a straight walk from (x, y) reaches (`straight_reach`: not beyond a wall).
 fn free_spot_on(
     lvl: &crate::world::Level,
     x: i32,
     y: i32,
     avoid: &[(i32, i32)],
     reach: i32,
+    walk: bool,
 ) -> Option<(i32, i32)> {
     let half = (0x40, 0x40);
+    let from = (snap(x), snap(y));
     let free = |px: i32, py: i32| {
         avoid
             .iter()
@@ -1106,6 +1136,7 @@ fn free_spot_on(
                     || (o.x - px).abs() >= half.0 + collision::half_extents(o).0
                     || (o.y - py).abs() >= half.1 + collision::half_extents(o).1
             })
+            && (!walk || straight_reach(lvl, from, (px, py)))
     };
     let (x, y) = (snap(x), snap(y));
     for r in 0..=reach {

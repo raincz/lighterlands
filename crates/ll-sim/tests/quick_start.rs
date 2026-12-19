@@ -740,25 +740,30 @@ fn leaders_across_levels() {
         common::run_until(w, 100, |w| w.party[m].level == dl).unwrap();
     };
     take_stairs(&mut w, 0);
-    assert_eq!(
-        (w.level.index, w.leader),
-        (0, 1),
-        "the lead passed to member 1"
-    );
-    assert!(w.set_leader(0));
-    assert_eq!(w.level.index, dl, "the leader-level check switched");
     w.step();
-    assert_eq!((w.level.index, w.leader), (dl, 0));
-    assert!(w.set_leader(2));
-    assert_eq!(w.level.index, 0);
-    take_stairs(&mut w, 1);
-    take_stairs(&mut w, 2);
-    assert_eq!((w.level.index, w.leader), (0, 3));
-    take_stairs(&mut w, 3);
     assert_eq!(
         (w.level.index, w.leader),
-        (dl, 3),
-        "the game followed the last one"
+        (dl, 0),
+        "the game followed the leader (the user's; retail passes the lead to member 1)"
+    );
+    // clicking a member on the other level takes the game there and back
+    assert!(w.set_leader(2));
+    assert_eq!(w.level.index, 0, "the leader-level check switched");
+    w.step();
+    assert_eq!((w.level.index, w.leader), (0, 2));
+    // another member taking the stairs leaves the game with the leader
+    take_stairs(&mut w, 1);
+    w.step();
+    assert_eq!((w.level.index, w.leader), (0, 2));
+    take_stairs(&mut w, 2);
+    w.step();
+    assert_eq!((w.level.index, w.leader), (dl, 2), "with the leader again");
+    take_stairs(&mut w, 3);
+    w.step();
+    assert_eq!(
+        (w.level.index, w.leader),
+        (dl, 2),
+        "the game went with the last one and stays with the leader"
     );
 
     // a dead leader: member 0 dies on level 1, the others leave
@@ -831,4 +836,43 @@ fn panel_pictures() {
     common::run_until(&mut w, 30, |w| w.party[0].life == Life::Dead).unwrap();
     assert_eq!(w.leader, 0);
     assert_eq!(w.portraits()[0], Skull);
+}
+
+/// A member landing where others already stand (an elevator two fit in, taken by the other
+/// two after them) takes a free spot only where a straight walk from the landing point
+/// reaches: never through a wall into the closed room beside the elevator; with none free,
+/// the landing point itself, overlapping (they may walk apart, D-P10).
+#[test]
+fn landings_never_cross_a_wall() {
+    // the elevator: cell (3, 2), walled (thin walls, as the levels') west, north and south,
+    // open east onto the floor
+    let map = "
+########
+#......#
+#......#
+#......#
+########
+";
+    let Some(mut w) = party_in(map, 5.5, 1.5) else {
+        return;
+    };
+    let width = w.level.width;
+    let tile = |x: i32, y: i32| (y * width + x) as usize;
+    w.level.tiles[tile(3, 2)].block_west = true;
+    w.level.tiles[tile(3, 2)].block_north = true;
+    w.level.tiles[tile(3, 3)].block_north = true;
+    // member 0's landing spot and the one east of it taken
+    let (sx, sy) = ll_sim::party::SPOT[0];
+    let spot = (3 * CELL + sx, 2 * CELL + sy);
+    w.move_member_to(1, 0, spot.0, spot.1);
+    w.move_member_to(2, 0, spot.0 + 0x80, spot.1);
+    w.move_member_to(3, 0, at(6.5), at(3.5));
+    w.place_member(0, 0, at(3.5), at(2.5));
+    let b = &w.party[0].body;
+    let cell = (b.x / CELL, b.y / CELL);
+    assert!(
+        cell.0 >= 3 && cell.1 == 2,
+        "member 0 landed in the elevator or east of it, not beyond its walls: {:x?}",
+        (b.x, b.y)
+    );
 }

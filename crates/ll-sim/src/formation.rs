@@ -237,10 +237,9 @@ impl World {
         let Some(level) = self.party.get(m).map(|mb| mb.level) else {
             return false;
         };
-        if !self.wizard_party()
-            && !self.standing(m)
-            && !(0..self.party.len()).any(|o| self.party[o].level == level && self.standing(o))
-        {
+        // never a dead member (its bones): the lead and the view belong to the living (the
+        // user, 2026-12-19; retail lets a dead portrait be clicked)
+        if !self.wizard_party() && !self.standing(m) {
             return false;
         }
         if m != self.leader {
@@ -293,8 +292,8 @@ impl World {
     /// The leader rules at the end of a tick (party.md, Levels; D-P7):
     /// - with a wizard in the party (`World::wizard_party`), the view follows the leader
     ///   wherever it goes, whoever leads (wizard mode as before the party game);
-    /// - a leader who left the level hands the lead to the lowest-numbered member still
-    ///   standing here (retail: still here, dead or alive);
+    /// - a leader still standing who left the level takes the game with it (retail: the
+    ///   lowest-numbered member still here leads, dead or alive);
     /// - with nobody standing here, the game follows the leader, or, the leader dead, the
     ///   lowest-numbered member still standing, who then leads (retail stays on the level of
     ///   a dead leader until a living portrait is clicked);
@@ -321,6 +320,23 @@ impl World {
         if self.wizard_party() {
             let l = self.party[lead].level;
             if l != here {
+                self.enter_level(l);
+            }
+            return;
+        }
+        // a leader still standing who left the level takes the game with it (the user,
+        // 2026-12-19; retail hands the lead to a member still here, P7), once nobody here is
+        // still walking (only the level shown runs: the others following it down the
+        // stairs would stop where they are)
+        if self.standing(lead) && self.party[lead].level != here {
+            let walking = (0..n).any(|m| {
+                let mb = &self.party[m];
+                mb.level == here
+                    && self.standing(m)
+                    && (mb.target.is_some() || mb.heading.is_some() || mb.order.is_some())
+            });
+            if !walking {
+                let l = self.party[lead].level;
                 self.enter_level(l);
             }
             return;
