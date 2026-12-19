@@ -6,7 +6,7 @@
 //! OPTIONS, QUIT; a game without a modelled party would have a plain NEW GAME there, a
 //! camera over the running world. Development controls live in the editor, `ll-editor`.
 //!
-//!   Q / E   rotate        wheel / Z / X   zoom        R   reset the view
+//!   Q / E   turn a quarter   wheel / Z / X   zoom (within limits)   R   reset the view
 //!   click   read a sign   Esc             close (message, cursor item, the open sheets,
 //!                                         tool), one per press; with nothing left,
 //!                                         asks whether to exit to the main menu (quit
@@ -806,6 +806,7 @@ fn main() -> Result<()> {
         world.pathfinding = session.pathfinding();
         let size = args.size.unwrap_or(session.window_size());
         let (w, h) = size;
+        cam.zoom = ll_input::default_zoom(h as f32);
         let fmt = ll_render::COLOR_FORMAT;
         let menu = start_menu(&args, &world, title, false);
         if let Some(t) = args.outro {
@@ -1113,11 +1114,13 @@ fn main() -> Result<()> {
         controls: {
             let mut c = CameraControl::new();
             c.pan_keys = !playing;
+            c.game_view = true;
             c
         },
         last: Instant::now(),
         start: Instant::now(),
         clock: 0.0,
+        zoom_fresh: true,
         acc: 0.0,
         dt: 0.0,
         cursor: None,
@@ -1311,6 +1314,9 @@ struct App {
     /// Play time in seconds: stands still while the world is paused (a message, the game
     /// menu), so a held panel button's hold doesn't run on through a pause.
     clock: f32,
+    /// The view is new (a game started): the next frame sets the default zoom for the
+    /// window's height (`ll_input::default_zoom`).
+    zoom_fresh: bool,
     acc: f32,
     /// The last frame's length in seconds (the sheets' opening).
     dt: f32,
@@ -2383,6 +2389,7 @@ impl App {
             return;
         }
         let width = self.state.as_ref().map_or(1280, |s| s.win.config.width) as f32;
+        let height = self.state.as_ref().map_or(720, |s| s.win.config.height) as f32;
         // the world waits while a message is up or the game menu is open: no ticks, and
         // the play clock (the panel buttons' holds) stands still; the view may settle
         let paused = self.paused();
@@ -2391,6 +2398,14 @@ impl App {
         }
         self.controls
             .update(&mut self.cam, &self.world, dt, width, false);
+        // the game's zoom: the default for a new view, always within the limits for the
+        // window (a resize keeps the zoom where it can)
+        if self.state.is_some() {
+            if std::mem::take(&mut self.zoom_fresh) {
+                self.cam.zoom = ll_input::default_zoom(height);
+            }
+            ll_input::limit_zoom(&mut self.cam, height);
+        }
         // the held keys' direction (renewed each frame: the view may turn): in the party game
         // the leader walks it, the party following (D-C19); in wizard mode the leader alone;
         // not while the world waits
@@ -2831,6 +2846,7 @@ impl App {
             }
         }
         self.cam = initial_camera(&self.world);
+        self.zoom_fresh = true;
         self.follow = ll_input::CameraFollow::new(self.cam.focus);
         self.follow_level = self.world.level.index;
         self.level_saved = self.world.level.index;
@@ -4262,7 +4278,10 @@ impl App {
                 }
             }
             KeyCode::KeyP if !repeat => self.open_menu(),
-            KeyCode::KeyR => ll_input::reset_view(&mut self.cam),
+            KeyCode::KeyR => {
+                self.controls.reset(&mut self.cam);
+                self.zoom_fresh = true;
+            }
             KeyCode::Comma if wizard => self.change_step(-1),
             KeyCode::Period if wizard => self.change_step(1),
             KeyCode::KeyI if playing && !repeat => {
@@ -4570,6 +4589,9 @@ impl ApplicationHandler for App {
                 };
                 if !over {
                     ll_input::wheel_zoom(&mut self.cam, d);
+                    if let Some(st) = &self.state {
+                        ll_input::limit_zoom(&mut self.cam, st.win.size().1 as f32);
+                    }
                 }
             }
             WindowEvent::RedrawRequested => {

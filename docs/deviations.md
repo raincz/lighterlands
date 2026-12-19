@@ -181,7 +181,7 @@ All past-the-end table reads are clamped to the table's last entry ([design.md](
 
 | ID | Retail | Ours | Why | Status |
 |---|---|---|---|---|
-| D-V1 | A fixed 2:1 isometric picture. [engine.md](engine.md) (Rendering) | A real 3D world with free rotation; the default view reproduces the original pixels (orthographic, pitch 30°, yaw −45°), checked pixel-exact. | design decision | decided |
+| D-V1 | A fixed 2:1 isometric picture. [engine.md](engine.md) (Rendering) | A real 3D world, rotatable; the default view reproduces the original pixels (orthographic, pitch 30°, yaw −45°), checked pixel-exact. In the game the view turns in quarter turns between the four diagonal views and zooms within limits relative to the window's height (90–480 retail rows; design.md, The game's view; since 2026-12-19); the editor rotates and zooms freely. | design decision | decided |
 | D-V2 | Lighting by palette remap tables; palette tricks glitched on transitions. [levels.md](levels.md), [design.md](design.md) (Principles) | RGB assets only; dynamic lighting (D-L1). | design decision | decided |
 | D-V3 | Doors step through flat frames. [objects.md](objects.md) (Door frames) | Doors animate in 3D. | design decision | decided |
 | D-V4 | The floor of the border cells outside the outer walls is drawn (Shadowlands a ring of floor, Shadoworlds a strip of station floor). [levels.md](levels.md), [engine.md](engine.md) | No floor outside the outer walls. | design decision | decided |
