@@ -3,7 +3,7 @@
 //! each panel with its name, face, four bars (HP, strength, food, battery), COMBAT and TECH
 //! levels, total weight and all 16 slots. Retail's side column (the formation grids B1 and
 //! B2, the presets F1–F5, LOAD / SAVE and the disk) is cut off (the user, 2026-12-19: saving
-//! and loading are in the game menu, the formation is to be redesigned; D-W13), so the screen
+//! and loading are in the game menu, the formation in its own panel; D-W13), so the screen
 //! is the members' column alone (`MEMBERS_W`), narrower and centred.
 //!
 //! Opened by a right press on a living member's face on the strip (or I, for the leader),
@@ -24,8 +24,7 @@
 //!
 //! Departures: the item on the cursor stays in its place until it is put down (D-C11), so
 //! closing the screen with one puts it back instead of dropping it at its owner's feet
-//! (D-W12); the formation grids and presets are shown but inert, the party walking in the
-//! corner formation (D-C19, D-W13).
+//! (D-W12); the side column is gone (D-W13).
 
 use crate::cursor::Held;
 use crate::damage::{self, Badges};

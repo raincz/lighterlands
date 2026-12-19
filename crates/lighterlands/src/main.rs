@@ -13,6 +13,11 @@
 //!                                         from there; a selected body part
 //!                                         stays: pressing it again deselects it)
 //!   P       pause: the game menu (P again resumes)
+//!   F1–F5   choose a formation preset   TAB   pull the formation panel out or put it back
+//!   the formation panel (bottom centre, `formation_panel.rs`): right click slides it out or
+//!   back (or puts a lifted pawn back); click a miniature to choose that preset; click a
+//!   pawn to lift it and a cell to put it (swapping with a pawn there), or drag it there;
+//!   Esc puts a lifted pawn back
 //!   Alt+Enter  fullscreen / window, anywhere (the menu's window mode, saved)
 //!   the game menu (`menu.rs`; the world is paused while it is open): Resume, Save game
 //!   (type a name; picking a listed save, or its name, overwrites it after a question),
@@ -230,6 +235,7 @@
 mod cinema;
 mod cursor;
 mod damage;
+mod formation_panel;
 mod hud;
 mod menu;
 mod outro;
@@ -294,6 +300,9 @@ struct Args {
     chests: usize,
     /// The sheets open on the SPELLS tab (`--sheet-tab spells`; the compact layout).
     spells_tab: bool,
+    /// The formation panel pulled out (`--formation open`) or put back (`closed`, the
+    /// default).
+    formation_open: bool,
     /// A new lit torch into the leader's hand.
     torch: bool,
     /// The shot's view turned this far (radians).
@@ -461,6 +470,11 @@ fn parse_args() -> Result<Args> {
             }
             "--chest" => a.chest = true,
             "--chests" => a.chests = v()?.parse()?,
+            "--formation" => {
+                let t = v()?;
+                anyhow::ensure!(t == "open" || t == "closed", "--formation open|closed");
+                a.formation_open = t == "open";
+            }
             "--sheet-tab" => {
                 let t = v()?;
                 anyhow::ensure!(
@@ -1010,6 +1024,24 @@ fn main() -> Result<()> {
                     sheets.update(&gpu, &world, &input, size, &panel_of, sc.panel, 0.0);
                 }
                 sheets.draw(&gpu, view, w, h);
+                if party_open.is_none()
+                    && let Some(mut f) = formation_panel::FormationPanel::new(&args.data, fmt)
+                {
+                    f.open = args.formation_open;
+                    let corners: Vec<_> = [2, 3]
+                        .into_iter()
+                        .filter_map(|m| match &strip {
+                            Some(q) => Some(q.rect_of(&world, m, size, sc.panel)),
+                            None => panels.as_ref().and_then(|p| p.rect_of(m, size)),
+                        })
+                        .map(|(x, y, w, h)| (x as f32, y as f32, w as f32, h as f32))
+                        .collect();
+                    let open = sheets.open_rects(size);
+                    // at once: the shot shows the panel settled
+                    let at = args.hint;
+                    f.update(&gpu, &world, size, sc.panel, &corners, &open, at, 1.0);
+                    f.draw(&gpu, view, w, h);
+                }
                 if let Some(p) = &mut panels {
                     let flipped = |m| sheets.is_open(m);
                     p.update(&gpu, &world, &controls, &shown, size, &flipped);
@@ -1132,6 +1164,7 @@ fn main() -> Result<()> {
         held,
         held_item: None,
         drag: None,
+        pawn_drag: None,
         sheet_hold: None,
         party_screen: None,
         panel_input: vec![Control::default(); members],
@@ -1342,6 +1375,8 @@ struct App {
     /// over another slot (or a member's panel) puts it there (a drag), if the press was held
     /// and travelled far enough (`Drag::counts`).
     drag: Option<Drag>,
+    /// A press that lifted a formation pawn, which may become a drag (`Drag::counts`).
+    pawn_drag: Option<Drag>,
     /// A sheet's button held: the FORCE scales, a ring arrow.
     sheet_hold: Option<SheetHold>,
     /// Shadoworlds' inventory screen, while open (`party_screen.rs`).
@@ -1534,6 +1569,8 @@ struct WindowState {
     damage: damage::Layer,
     /// The intro and the ending (`cinema`).
     cinema: cinema::Layer,
+    /// The formation panel at the bottom edge (None: a bake without the inventory art).
+    formation: Option<formation_panel::FormationPanel>,
 }
 
 /// The window's pointer.
@@ -1975,6 +2012,10 @@ impl App {
         let lines = ll_render::lines::Lines::new(&win.gpu, win.format());
         let damage = damage::Layer::new(&self.args.data, win.format());
         let cinema = cinema::Layer::new(&win.gpu, &self.args.data, win.format())?;
+        let mut formation = formation_panel::FormationPanel::new(&self.args.data, win.format());
+        if let Some(f) = &mut formation {
+            f.open = self.args.formation_open;
+        }
         self.state = Some(WindowState {
             win,
             renderer,
@@ -1987,6 +2028,7 @@ impl App {
             lines,
             damage,
             cinema,
+            formation,
         });
         if self.settings.fullscreen() {
             self.apply_window();
@@ -2603,6 +2645,7 @@ impl App {
                 self.held = None;
                 self.held_item = None;
                 self.drag = None;
+                self.pawn_drag = None;
                 self.follow.look_at(p);
                 self.cam.focus = p;
             }
@@ -2817,6 +2860,7 @@ impl App {
         self.held = None;
         self.held_item = None;
         self.drag = None;
+        self.pawn_drag = None;
         self.sheet_hold = None;
         self.party_screen = None;
         self.key_walking = false;
@@ -2967,6 +3011,7 @@ impl App {
         }
         self.held = None;
         self.drag = None;
+        self.pawn_drag = None;
         self.party_screen = Some(party_screen::Open::new(m));
     }
 
@@ -2979,6 +3024,7 @@ impl App {
         };
         self.held = None;
         self.drag = None;
+        self.pawn_drag = None;
         self.make_leader(open.shown);
     }
 
@@ -3081,6 +3127,7 @@ impl App {
             || st.sheets.covers(p, size)
             || self.party_screen.is_some()
             || st.strip.as_ref().is_some_and(|q| q.covers(p, size))
+            || st.formation.as_ref().is_some_and(|f| f.covers(p, size))
     }
 
     /// What is under the pointer, for a drag.
@@ -3212,6 +3259,13 @@ impl App {
                 // a swap leaves the swapped-out item on the cursor, in the same place
                 // (`click` then learns which item that is)
                 self.held_item = None;
+            }
+            return;
+        }
+        // the formation panel: a preset chosen, a pawn lifted or put down
+        if let Some(h) = st.formation.as_ref().and_then(|f| f.hit(c, size)) {
+            if let Some(f) = self.state.as_mut().and_then(|s| s.formation.as_mut()) {
+                f.click(&mut self.world, h);
             }
             return;
         }
@@ -4176,6 +4230,10 @@ impl App {
             self.close_screen();
             return true;
         }
+        if (self.state.as_mut().and_then(|s| s.formation.as_mut())).is_some_and(|f| f.drop_lifted())
+        {
+            return true;
+        }
         if self.picker.is_some() {
             self.picker_back();
             return true;
@@ -4280,12 +4338,33 @@ impl App {
                 }
             }
             KeyCode::KeyP if !repeat => self.open_menu(),
+            // the formation presets (retail's `formation_keys` `$E048`)
+            KeyCode::F1 | KeyCode::F2 | KeyCode::F3 | KeyCode::F4 | KeyCode::F5
+                if playing && !repeat =>
+            {
+                let n = [
+                    KeyCode::F1,
+                    KeyCode::F2,
+                    KeyCode::F3,
+                    KeyCode::F4,
+                    KeyCode::F5,
+                ]
+                .iter()
+                .position(|&k| k == code)
+                .unwrap_or(0);
+                self.world.select_formation(n);
+            }
             KeyCode::KeyR => {
                 self.controls.reset(&mut self.cam);
                 self.zoom_fresh = true;
             }
             KeyCode::Comma if wizard => self.change_step(-1),
             KeyCode::Period if wizard => self.change_step(1),
+            KeyCode::Tab if playing && !repeat => {
+                if let Some(f) = self.state.as_mut().and_then(|s| s.formation.as_mut()) {
+                    f.toggle();
+                }
+            }
             KeyCode::KeyI if playing && !repeat => {
                 if self.party_screen.is_some() {
                     self.close_screen();
@@ -4456,7 +4535,20 @@ impl ApplicationHandler for App {
                 self.hint = None;
                 let before = self.held;
                 let at = self.spot();
+                let lifted = |s: &Option<WindowState>| {
+                    s.as_ref()
+                        .and_then(|s| s.formation.as_ref())
+                        .and_then(|f| f.lifted())
+                };
+                let pawn_before = lifted(&self.state);
                 self.click();
+                // a press that lifts a pawn may become a drag too
+                self.pawn_drag =
+                    (pawn_before.is_none() && lifted(&self.state).is_some()).then(|| Drag {
+                        from: Spot::Elsewhere,
+                        at: Instant::now(),
+                        pos: self.cursor.unwrap_or_default(),
+                    });
                 self.drag = (before.is_none() && self.held.is_some() && self.cursor.is_some())
                     .then(|| Drag {
                         from: at,
@@ -4473,6 +4565,18 @@ impl ApplicationHandler for App {
                     c.release();
                 }
                 self.sheet_hold = None;
+                // a pawn dragged and let go over another cell goes there, as a click would
+                if let Some(drag) = self.pawn_drag.take()
+                    && drag.counts(self.cursor, self.scales().panel)
+                    && let (Some(st), Some(c)) = (&mut self.state, self.cursor)
+                {
+                    let size = st.win.size();
+                    if let Some(f) = st.formation.as_mut()
+                        && let Some(h @ formation_panel::Hit::Cell(..)) = f.hit(c, size)
+                    {
+                        f.click(&mut self.world, h);
+                    }
+                }
                 // a drag let go over another slot, box, mouth or member's panel puts the item
                 // there, as a click would
                 if let Some(drag) = self.drag.take()
@@ -4520,6 +4624,23 @@ impl ApplicationHandler for App {
                     self.close_screen();
                     return;
                 }
+                // on the formation panel: a lifted pawn goes back, else the panel slides out
+                // or back
+                let on_formation = match (&self.state, self.cursor) {
+                    (Some(st), Some(c)) => {
+                        let size = st.win.size();
+                        st.formation.as_ref().is_some_and(|f| f.covers(c, size))
+                    }
+                    _ => false,
+                };
+                if on_formation {
+                    if let Some(f) = self.state.as_mut().and_then(|s| s.formation.as_mut())
+                        && !f.drop_lifted()
+                    {
+                        f.toggle();
+                    }
+                    return;
+                }
                 // a right press on any member's corner opens the inventory screen on that
                 // member (on the leader's figure: the leader)
                 if let Some(h) = self.cursor.and_then(|c| self.strip_hit(c)) {
@@ -4554,6 +4675,7 @@ impl ApplicationHandler for App {
                 }
                 self.held = None;
                 self.drag = None;
+                self.pawn_drag = None;
                 if let Spot::Portrait(m) | Spot::Sheet(m, _) = self.spot() {
                     self.toggle_sheet(m);
                 }
@@ -4718,6 +4840,7 @@ impl ApplicationHandler for App {
                     .map(|(t, p)| (t.as_str(), *p))
                     .or(hover.as_ref().map(|(t, p)| (t.as_str(), *p)))
                     .filter(|_| !self.menu.is_open() && !self.paused());
+                let formation_shown = self.playing() && self.party_screen.is_none();
                 let Some(s) = &mut self.state else { return };
                 s.hud.set_scale(sc.plaque);
                 let pal = self.world.data.levels[self.world.level.index].palette;
@@ -4802,6 +4925,23 @@ impl ApplicationHandler for App {
                     .update(gpu, &self.world, &self.cam, flashes, (w, h), sc.panel);
                 s.damage.draw(&s.win.gpu, &view, w, h);
                 s.sheets.draw(&s.win.gpu, &view, w, h);
+                if let Some(f) = &mut s.formation
+                    && formation_shown
+                {
+                    let world = &self.world;
+                    let corners: Vec<_> = [2, 3]
+                        .into_iter()
+                        .filter_map(|m| match &s.strip {
+                            Some(q) => Some(q.rect_of(world, m, (w, h), sc.panel)),
+                            None => s.panels.as_ref().and_then(|p| p.rect_of(m, (w, h))),
+                        })
+                        .map(|(x, y, w, h)| (x as f32, y as f32, w as f32, h as f32))
+                        .collect();
+                    let open = s.sheets.open_rects((w, h));
+                    let at = self.cursor;
+                    f.update(&s.win.gpu, world, (w, h), sc.panel, &corners, &open, at, dt);
+                    f.draw(&s.win.gpu, &view, w, h);
+                }
                 let damage = input.damage;
                 if let Some(p) = &mut s.panels {
                     let sheets = &s.sheets;

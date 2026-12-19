@@ -628,6 +628,14 @@ impl Sheets {
         }
     }
 
+    /// The window rects (x, y, w, h) of the sheets open or opening.
+    pub fn open_rects(&self, (w, h): (u32, u32)) -> Vec<(f32, f32, f32, f32)> {
+        (self.open.iter())
+            .filter(|o| o.opening)
+            .filter_map(|o| o.overlay.as_ref()?.rect(w, h, 1.0))
+            .collect()
+    }
+
     /// Is window pixel `p` on an open sheet (so a click there isn't a click on the world)?
     pub fn covers(&self, p: (f32, f32), (w, h): (u32, u32)) -> bool {
         self.open

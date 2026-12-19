@@ -70,8 +70,8 @@ pub enum Mode {
     /// 2: walk to the clicked point, the leader alone.
     Walk,
     /// 4: walk in formation: the leader to the clicked point, the party following it, each
-    /// member to its corner around wherever the leader is (`World::order_lead_walk`;
-    /// retail's presets are replaced, D-C19).
+    /// member of its grid to its spot around wherever the leader is
+    /// (`World::order_lead_walk`; D-C19).
     Formation,
     /// 3: take the clicked item, or pull the clicked lever or brick.
     Take,

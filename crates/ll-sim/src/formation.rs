@@ -1,17 +1,22 @@
 //! The party as a whole: a new game with the quick-start party, the party following its
-//! leader in the corner formation, the leader rules across levels, and the game over
+//! leader in formation, the leader rules across levels, and the game over
 //! (party.md, The template party, Formations, Commands and the leader, Levels; combat.md,
 //! Game over).
 //!
-//! Departures (docs/deviations.md): the corner formation in map axes replaces retail's
-//! presets turned by the leader's facing, and the floor click and the held keys walk the
-//! leader with the party following (D-C19); leadership passes only to members still
+//! The formation is retail's (party.md, Formations; movement.md, Formation): two 4×4 grids
+//! of members from five presets, the leader's grid following it, each member at its grid
+//! offset from the leader's own cell, turned by the formation's facing.
+//!
+//! Departures (docs/deviations.md): the formation turns with the leader's walking direction
+//! only, once the leader has walked a moment facing a new way (`FORMATION_TURN_SECONDS`), so
+//! a route's corners and a leader's punches don't swing it (D-C19); the editor's pawn swap never loses a member (D-C36);
+//! the floor click and the held keys walk the leader with the party following (D-C19); leadership passes only to members still
 //! standing, and the game follows them (D-P7); members block each other (D-P10, in
 //! `collision`); the quick-start members have names (D-P11); a game over starts a new game
 //! (D-C10, the front end's).
 
 use crate::collision;
-use crate::party::{Member, Powers, SPOT, direction, snap};
+use crate::party::{Member, Powers, SPOT, direction};
 use crate::rules::TemplateMember;
 use crate::sheet::{Life, Sheet};
 use crate::world::World;
@@ -19,11 +24,131 @@ use crate::{CELL, behaviour::Touch, data::GameData};
 use anyhow::ensure;
 use std::sync::Arc;
 
-/// Where each member stands in the formation, from its centre (D-C19): the corners of a 3×3
-/// grid of cells, one empty cell between neighbours: member 0 north-west, 1 north-east,
-/// 2 south-west, 3 south-east, as their panels stand in the window. In map axes: not turned
-/// by the leader's facing as retail's grids are, which would swap the members around.
-pub const FORMATION: [(i32, i32); 4] = [(-CELL, -CELL), (CELL, -CELL), (-CELL, CELL), (CELL, CELL)];
+/// The five presets, retail's shapes (party.md, Formations; `$3529A`, P13) re-laid for the
+/// grids' diamond (D-C19): a cell `4 · row + column` holds member + 1 (0 empty), drawn at
+/// across `c − r`, back `c + r` from the grid's top corner, the front up (`Formation::spot`):
+/// single file (down the diagonal from the top corner), the block (retail's own cells: a
+/// compact diamond, the leader in front, two behind it either side, one at the back; the
+/// user, 2026-12-19), line abreast (across the middle), two pairs (one in each grid, so the second
+/// stays), the wide block (two in front and two behind, wider apart). Retail's lie in rows
+/// and columns, row 0 the front; Shadoworlds re-laid them for its own diamonds
+/// (shadoworlds-ui.md), as these are for ours.
+pub const PRESETS: [[[u8; 16]; 2]; 5] = [
+    [[1, 0, 0, 0, 0, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4], [0; 16]],
+    [[0, 0, 0, 0, 0, 1, 2, 0, 0, 3, 4, 0, 0, 0, 0, 0], [0; 16]],
+    [[0, 0, 0, 4, 0, 0, 3, 0, 0, 2, 0, 0, 1, 0, 0, 0], [0; 16]],
+    [
+        [0, 0, 0, 0, 0, 0, 2, 0, 0, 1, 0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0, 4, 0, 0, 3, 0, 0, 0, 0, 0, 0],
+    ],
+    [[0, 0, 2, 0, 0, 0, 0, 4, 1, 0, 0, 0, 0, 3, 0, 0], [0; 16]],
+];
+
+/// The preset a new game starts with: the 2×2 block, which keeps the party close for the
+/// pathfinding (the user, 2026-12-19; retail starts with single file).
+pub const FIRST_PRESET: usize = 1;
+
+/// A grid step on the ground: a cell. Retail's is half a cell (movement.md, Formation),
+/// members touching, which suits members that pass through each other; ours are solid to
+/// each other (D-P10), and at half a cell a block jams as its members rearrange (D-C19).
+pub const GRID_STEP: f32 = CELL as f32;
+
+/// Retail's grid step (movement.md, Formation).
+pub const RETAIL_GRID_STEP: f32 = (CELL / 2) as f32;
+
+/// How long a walking leader keeps a new facing before the formation turns with it, in
+/// seconds: a route's corners and a diagonal step round a pillar don't swing the party
+/// around (retail turns it with every facing change).
+pub const FORMATION_TURN_SECONDS: f32 = 0.4;
+
+/// The party's formation (retail's grids, `$35356`, and preset bank, `$3529A`): the five
+/// presets, each two grids, the one in use, and the facing the formation is turned to.
+/// Saved with the game.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Formation {
+    pub presets: [[[u8; 16]; 2]; 5],
+    pub current: usize,
+    /// The facing the grids are turned by (0 north, clockwise), following the leader's.
+    pub facing: u8,
+    /// A walking leader's new facing and the tick it took it, until the turn.
+    pub turning: Option<(u8, u64)>,
+}
+
+impl Default for Formation {
+    fn default() -> Formation {
+        Formation {
+            presets: PRESETS,
+            current: FIRST_PRESET,
+            facing: 1,
+            turning: None,
+        }
+    }
+}
+
+impl Formation {
+    /// The grids in use.
+    pub fn grids(&self) -> &[[u8; 16]; 2] {
+        &self.presets[self.current.min(4)]
+    }
+
+    /// Member `m`'s grid and cell in the preset in use.
+    pub fn place_of(&self, m: usize) -> Option<(usize, usize)> {
+        let want = (m + 1) as u8;
+        let g = self.grids();
+        (0..2).find_map(|k| g[k].iter().position(|&v| v == want).map(|c| (k, c)))
+    }
+
+    /// Move the pawn in `from` (grid, cell) to `to`, swapping with a pawn there (retail's
+    /// editor without its swap bug: D-C36). Whether a pawn moved.
+    pub fn move_pawn(&mut self, from: (usize, usize), to: (usize, usize)) -> bool {
+        let p = &mut self.presets[self.current.min(4)];
+        if from.0 > 1 || to.0 > 1 || from.1 > 15 || to.1 > 15 || from == to {
+            return false;
+        }
+        let a = p[from.0][from.1];
+        if a == 0 {
+            return false;
+        }
+        p[from.0][from.1] = p[to.0][to.1];
+        p[to.0][to.1] = a;
+        true
+    }
+
+    /// Where member `m` stands for a leader at `lead` (position units) in cell `lc` of the
+    /// same grid, `m` in cell `mc`: its grid offset from the leader, half a cell a step,
+    /// turned by the formation's facing, on the walking lattice (`& $FFE0`; movement.md).
+    pub fn spot(&self, lead: (i32, i32), lc: usize, mc: usize) -> (i32, i32) {
+        self.spot_at(lead, lc, mc, GRID_STEP)
+    }
+
+    /// `spot` with a grid step of `step` position units (retail's: half a cell).
+    pub fn spot_at(&self, lead: (i32, i32), lc: usize, mc: usize, step: f32) -> (i32, i32) {
+        let (dc, dr) = (
+            (mc % 4) as f32 - (lc % 4) as f32,
+            (mc / 4) as f32 - (lc / 4) as f32,
+        );
+        // the diamond as drawn, the front up: on the map a column step is south and a row step
+        // west when the formation faces north-east, which in the default view is up the
+        // screen (map x up-right, y down-right), so the party walking up the screen stands
+        // as the panel draws it (the user, 2026-12-19); turned clockwise by 45° a facing from
+        // there
+        //
+        // facing a map axis (a screen diagonal) the grid turns a further 45° and spreads by
+        // √2, so every spot is still a whole floor cell (a plain 45° turn puts members on
+        // fractions, 0.7 cells apart, where they jam): a column step is then a step on each
+        // axis
+        let (mut x, mut y) = (-dr, dc);
+        let rot = (self.facing as i32 + 7) & 7;
+        if rot % 2 == 1 {
+            (x, y) = (x - y, x + y);
+        }
+        for _ in 0..rot / 2 {
+            (x, y) = (-y, x);
+        }
+        let at = |p: i32, d: f32| ((p as f32 + d * step).floor() as i32) & !0x1f;
+        (at(lead.0, x), at(lead.1, y))
+    }
+}
 
 /// How far from its corner a member's spot may move when the corner is blocked: one cell.
 const FALLBACK_REACH: i32 = CELL;
@@ -257,53 +382,99 @@ impl World {
     }
 
     /// Where the others go around member `lead` while the party follows it (and when the
-    /// left leg is pressed): the formation whose corner for `lead` is where `lead` stands
-    /// (its centre: `lead`'s position, on the walking lattice, minus its corner offset;
-    /// `FORMATION`, in map axes), each member that follows this tick (`follows`, `lead`'s
-    /// sight) to its corner. A corner where the member can't stand (a wall, off the map,
-    /// furniture, a creature, a pit or teleporter, `lead`'s box or another member's spot)
-    /// or that a straight walk from `lead` doesn't reach (a wall between: no pathfinding,
-    /// D-C3) gives way to the nearest spot within a cell of it that it can, nearest `lead`
-    /// among equals; failing that, the corner itself, which the member walks toward until
-    /// something stops it. Every spot is clear of the others, and members left out keep
-    /// their places, which the others avoid. Empty when `lead` doesn't walk with the party
-    /// (asleep counts: retail's leader runs the formation asleep).
+    /// left leg is pressed): each member of `lead`'s grid that follows this tick (`follows`,
+    /// `lead`'s sight) to its spot in the formation (`Formation::spot`: its grid offset from
+    /// `lead`'s cell, turned by the formation's facing). Members of the other grid stay. A
+    /// spot where the member can't stand (a wall, off the map, furniture, a creature, a pit
+    /// or teleporter, `lead`'s box or another member's spot) gives way to the nearest spot
+    /// within a cell of it that it can, nearest `lead` among equals; failing that, the spot
+    /// itself, which the member walks toward until something stops it. Every spot is clear
+    /// of the others, and members left out keep their places, which the others avoid. Empty
+    /// when `lead` doesn't walk with the party (asleep counts: retail's leader runs the
+    /// formation asleep) or stands in no grid.
     pub fn follow_targets(&self, lead: usize) -> Vec<(usize, (i32, i32))> {
         let leads = self.moves_with_party(lead)
             || self.party.get(lead).is_some_and(|mb| {
                 mb.asleep && mb.life == Life::Alive && mb.level == self.level.index
             });
-        if !leads {
+        let Some((grid, lc)) = self.formation.place_of(lead).filter(|_| leads) else {
             return Vec::new();
-        }
+        };
         let seen = self.visible_cells(lead);
-        let movers: Vec<usize> = (0..self.party.len())
+        let movers: Vec<(usize, usize)> = (0..self.party.len())
             .filter(|&m| m != lead && self.follows(m, &seen))
+            .filter_map(|m| match self.formation.place_of(m) {
+                Some((g, c)) if g == grid => Some((m, c)),
+                _ => None,
+            })
             .collect();
-        let Some(&first) = movers.first() else {
+        let Some(&(first, _)) = movers.first() else {
             return Vec::new();
         };
         let half = collision::half_extents(&self.party[first].body);
         let here = self.level.index;
         let mut taken: Vec<(i32, i32)> = (self.party.iter().enumerate())
-            .filter(|&(m, mb)| !movers.contains(&m) && mb.level == here && !mb.body.hidden)
+            .filter(|&(m, mb)| {
+                !movers.iter().any(|&(k, _)| k == m) && mb.level == here && !mb.body.hidden
+            })
             .map(|(_, mb)| (mb.body.x, mb.body.y))
             .collect();
         let body = &self.party[lead].body;
         let at = (body.x, body.y);
-        let (ox, oy) = FORMATION[lead % FORMATION.len()];
-        let c = (snap(at.0) - ox, snap(at.1) - oy);
         let mut out = Vec::new();
-        for m in movers {
-            let (ox, oy) = FORMATION[m % FORMATION.len()];
-            let corner = (c.0 + ox, c.1 + oy);
+        for (m, mc) in movers {
+            let want = self.formation.spot(at, lc, mc);
             let t = self
-                .nearest_spot(corner, Some(at), half, &taken)
-                .unwrap_or(corner);
+                .nearest_spot(want, Some(at), half, &taken)
+                .unwrap_or(want);
             taken.push(t);
             out.push((m, t));
         }
         out
+    }
+
+    /// Does member `m` stand in the same grid as member `lead` (a follower of its, when the
+    /// party follows `lead`)?
+    pub fn same_grid(&self, lead: usize, m: usize) -> bool {
+        match (self.formation.place_of(lead), self.formation.place_of(m)) {
+            (Some((a, _)), Some((b, _))) => a == b,
+            _ => false,
+        }
+    }
+
+    /// Choose preset `n` (0–4; F1–F5, the formation panel): retail's `formation_select`
+    /// (`$E048`), its edits kept per preset as retail writes the grids back.
+    pub fn select_formation(&mut self, n: usize) {
+        if n < self.formation.presets.len() {
+            self.formation.current = n;
+        }
+    }
+
+    /// The formation's facing follows the leader `l`'s walking direction: once the leader has
+    /// walked `FORMATION_TURN_SECONDS` facing a new way. A leader turning on the spot, or
+    /// fighting, doesn't turn it (retail turns it with every facing change, so the party
+    /// shuffled round a leader's every punch); the formation leg takes the leader's facing
+    /// at once (`order_assemble`).
+    fn formation_turn(&mut self, l: usize) {
+        let Some(mb) = self.party.get(l) else { return };
+        let f = mb.body.facing & 7;
+        let walking = mb.target.is_some() || mb.heading.is_some();
+        let wait = (FORMATION_TURN_SECONDS * self.rules.rules().ticks_per_second).round() as u64;
+        let tick = self.tick;
+        let form = &mut self.formation;
+        if f == form.facing || !walking {
+            form.turning = None;
+            return;
+        }
+        match form.turning {
+            Some((g, t)) if g == f => {
+                if tick >= t + wait {
+                    form.facing = f;
+                    form.turning = None;
+                }
+            }
+            _ => form.turning = Some((f, tick)),
+        }
     }
 
     /// Start the party following member `lead`, now: the left leg's press (retail's
@@ -311,6 +482,10 @@ impl World {
     /// others take their corners around it at once (`follow_tick`). The spots given.
     pub fn order_assemble(&mut self, lead: usize) -> Vec<(usize, (i32, i32))> {
         self.follow = true;
+        if let Some(mb) = self.party.get(lead) {
+            self.formation.facing = mb.body.facing & 7;
+            self.formation.turning = None;
+        }
         for mb in &mut self.party {
             mb.follow_walk = None;
         }
@@ -368,6 +543,7 @@ impl World {
             self.follow = false;
             return;
         }
+        self.formation_turn(lead);
         self.follow_walks(lead);
     }
 
@@ -456,7 +632,7 @@ impl World {
         let seen = self.visible_cells(m);
         let (x, y) = (self.level.objects[i].x, self.level.objects[i].y);
         for k in 0..self.party.len() {
-            if k != m && self.follows(k, &seen) {
+            if k != m && self.same_grid(m, k) && self.follows(k, &seen) {
                 self.order_walk(k, x, y);
                 self.party[k].follow_walk = None;
             }
@@ -537,11 +713,88 @@ impl World {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// The panel's picture is the party walking up the screen (facing north-east): single
+    /// file straight behind the leader (south-west on the map), the block two abreast; and
+    /// facing east the file trails west. Spots on the walking lattice.
     #[test]
-    fn corners_match_the_panels() {
-        // member 0 top left, 1 top right, 2 bottom left, 3 bottom right
-        let f = super::FORMATION;
-        assert!(f[0].0 < 0 && f[0].1 < 0 && f[1].0 > 0 && f[1].1 < 0);
-        assert!(f[2].0 < 0 && f[2].1 > 0 && f[3].0 > 0 && f[3].1 > 0);
+    fn the_diamond_is_the_party_walking_up() {
+        let mut f = Formation {
+            current: 0,
+            ..Formation::default()
+        };
+        f.facing = 1;
+        let lead = (0x1000, 0x1000);
+        let lc = f.place_of(0).unwrap().1;
+        let file: Vec<(i32, i32)> = (1..4)
+            .map(|m| f.spot(lead, lc, f.place_of(m).unwrap().1))
+            .collect();
+        assert_eq!(
+            file,
+            [(0xf00, 0x1100), (0xe00, 0x1200), (0xd00, 0x1300)],
+            "{file:x?}"
+        );
+        // facing east (a map axis): straight behind, west, spread by √2 (a diagonal step
+        // becomes two cells along the axis); facing north, south of the leader
+        f.facing = 2;
+        let p = f.spot(lead, lc, f.place_of(1).unwrap().1);
+        assert_eq!(p, (0xe00, 0x1000), "straight behind, west: {p:x?}");
+        f.facing = 0;
+        let p = f.spot(lead, lc, f.place_of(1).unwrap().1);
+        assert_eq!(p, (0x1000, 0x1200), "straight behind, south: {p:x?}");
+        // the block, facing north-east: a diamond behind the leader, member 1 back right
+        // (south on the map), 2 back left (west), 3 straight behind (south-west)
+        f.current = 1;
+        f.facing = 1;
+        let lc = f.place_of(0).unwrap().1;
+        let spots: Vec<(i32, i32)> = (1..4)
+            .map(|m| f.spot(lead, lc, f.place_of(m).unwrap().1))
+            .collect();
+        assert_eq!(
+            spots,
+            [(0x1000, 0x1100), (0xf00, 0x1000), (0xf00, 0x1100)],
+            "{spots:x?}"
+        );
+    }
+
+    /// Retail's rotation and lattice (FORM, party.md Formations): at retail's half-cell step
+    /// in retail's frame (row 0 the front facing north), single file behind a leader at
+    /// (15.5, 18.5) facing south-east stands at −0.375, −0.75 and −1.125 cells on both axes:
+    /// the same flooring onto the lattice as ours.
+    #[test]
+    fn retail_lattice_flooring() {
+        let at = |p: i32, d: f32| ((p as f32 + d * RETAIL_GRID_STEP).floor() as i32) & !0x1f;
+        let a = 3.0 * std::f32::consts::FRAC_PI_4;
+        let (sn, cs) = a.sin_cos();
+        let got: Vec<(i32, i32)> = (1..4)
+            .map(|k| {
+                let dr = k as f32;
+                (at(0xf80, -dr * sn), at(0x1280, dr * cs))
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [(0xf20, 0x1220), (0xec0, 0x11c0), (0xe60, 0x1160)],
+            "{got:x?}"
+        );
+    }
+
+    /// A swap keeps every member in a grid (retail's bug loses one: D-C36); presets keep
+    /// their own edits.
+    #[test]
+    fn pawns_swap_and_presets_keep_edits() {
+        let mut f = Formation::default();
+        let (a, b) = (f.place_of(0).unwrap(), f.place_of(3).unwrap());
+        assert!(f.move_pawn(a, b));
+        assert_eq!((f.place_of(0), f.place_of(3)), (Some(b), Some(a)));
+        assert!(f.move_pawn(b, (1, 0)), "onto an empty cell of grid 2");
+        assert_eq!(f.place_of(0), Some((1, 0)));
+        assert!(!f.move_pawn((0, 0), (0, 1)), "an empty cell holds no pawn");
+        let edited = *f.grids();
+        f.current = 2;
+        assert_eq!(f.grids(), &PRESETS[2]);
+        f.current = FIRST_PRESET;
+        assert_eq!(f.grids(), &edited);
     }
 }

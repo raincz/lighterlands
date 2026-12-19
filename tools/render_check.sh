@@ -106,6 +106,8 @@ game game-sw-sheets-storage --game sw --wizard --level 1 --companions --chests 5
 game game-sw-sheets-lit --game sw --wizard --level 1 --chests 3 --open 0 --hold 0:2 --hint 92,64 --hurt 0:12 --size 1280x720 --ticks 5
 game game-sw-sheets-link --game sw --wizard --level 1 --chests 3 --open 0 --hint 36,166 --size 1280x720 --ticks 5
 game game-sw-sheets-medi --game sw --wizard --level 1 --chests 3 --open 0 --sheet-tab spells --size 1280x720 --ticks 5
+game game-formation-sl --game sl --formation open --size 1280x720 --ticks 20
+game game-formation-sw --game sw --formation open --size 1280x720 --ticks 20
 game game-sw-hd --game sw --size 1920x1080 --ticks 5
 game game-menu --game sl --wizard --level 3 --at 22.5,49.5 --menu main --ticks 5
 game game-menu-quit --game sl --wizard --level 3 --at 22.5,49.5 --menu quit --size 1280x720 --ticks 5

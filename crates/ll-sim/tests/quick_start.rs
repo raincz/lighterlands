@@ -4,7 +4,6 @@
 //! levels (D-P7, D-K14), death to bones and the game over.
 
 use ll_sim::collision;
-use ll_sim::formation::FORMATION;
 use ll_sim::sheet::Life;
 use ll_sim::{CELL, World};
 use serde_json::json;
@@ -12,14 +11,27 @@ use serde_json::json;
 mod common;
 use common::at;
 
-/// The quick-start party in a synthetic world, its formation centred on (x, y) cells.
+/// Where member `m` stands in the formation (the preset in use, at its facing) when member
+/// 0 stands at `lead`.
+fn spot_of(w: &World, lead: (i32, i32), m: usize) -> (i32, i32) {
+    let f = &w.formation;
+    f.spot(lead, f.place_of(0).unwrap().1, f.place_of(m).unwrap().1)
+}
+
+/// The quick-start party in a synthetic world, member 0 at (x, y) cells and the others in
+/// formation around it, everyone facing north-east (up the screen: the formation as the
+/// panel draws it, on whole cells).
 fn party_in(map: &str, x: f32, y: f32) -> Option<World> {
     let mut w = common::synthetic(map)?;
+    w.formation.facing = 1;
     let r = w.rules.rules().clone();
+    let lead = (at(x), at(y));
     w.party = (r.party.template.iter().enumerate())
         .map(|(n, t)| {
-            let (ox, oy) = FORMATION[n];
-            w.new_member(t, 0, at(x) + ox, at(y) + oy)
+            let (px, py) = spot_of(&w, lead, n);
+            let mut mb = w.new_member(t, 0, px, py);
+            mb.body.facing = 1;
+            mb
         })
         .collect();
     Some(w)
@@ -92,9 +104,11 @@ fn a_new_game() {
 /// formation whose corner for `lead` is `lead`'s spot on the lattice (D-C19).
 fn corner_around(w: &World, lead: usize, m: usize) -> (i32, i32) {
     let b = &w.party[lead].body;
-    (
-        (b.x & !0x1f) - FORMATION[lead].0 + FORMATION[m].0,
-        (b.y & !0x1f) - FORMATION[lead].1 + FORMATION[m].1,
+    let f = &w.formation;
+    f.spot(
+        (b.x, b.y),
+        f.place_of(lead).unwrap().1,
+        f.place_of(m).unwrap().1,
     )
 }
 
@@ -193,6 +207,17 @@ fn the_followers_stay_put_while_the_leader_fights() {
     let Some(mut w) = party_in(ROOM, 6.5, 3.5) else {
         return;
     };
+    // the leader at the block's back, the others ahead of it (north and east): the west free
+    let (a, b) = (
+        w.formation.place_of(0).unwrap(),
+        w.formation.place_of(3).unwrap(),
+    );
+    assert!(w.formation.move_pawn(a, b));
+    let lead = (w.party[0].body.x, w.party[0].body.y);
+    for m in 1..4 {
+        let (x, y) = spot_of(&w, lead, m);
+        w.move_member_to(m, 0, x, y);
+    }
     w.follow = true;
     for _ in 0..30 {
         w.step();
@@ -245,17 +270,18 @@ fn the_party_gathers_where_the_leader_stops() {
     let Some(mut w) = party_in(map, 3.5, 3.5) else {
         return;
     };
-    w.leader = 3; // the south-east corner: the others gather west and north of it
+    // member 0 leads from the block's front left: walking east, the others form up behind
+    // and beside it, west of the wall
     w.order_lead_walk(at(13.5), at(4.5));
     settle(&mut w, 400);
     let p = positions(&w);
     assert!(
-        p[3].0 < 8 * CELL && p[3].0 >= 8 * CELL - 0x60,
+        p[0].0 < 8 * CELL && p[0].0 >= 8 * CELL - 0x60,
         "the leader stopped at the wall: {:x?}",
-        p[3]
+        p[0]
     );
-    at_corners(&w, 3);
-    for (m, q) in p.iter().enumerate().take(3) {
+    at_corners(&w, 0);
+    for (m, q) in p.iter().enumerate().skip(1) {
         assert!(q.0 < 8 * CELL, "member {m} west of the wall");
     }
 }
@@ -287,7 +313,9 @@ fn the_party_trails_the_leader_down_a_corridor() {
             farthest = farthest.max(chebyshev(p[m], p[0]));
         }
     }
-    assert!(farthest <= 3 * CELL, "a follower fell {farthest:x} behind");
+    // (the block facing east, a map axis, is spread by √2: two cells deep and wide, so in a
+    // corridor two cells wide a side member queues behind the back one)
+    assert!(farthest <= 5 * CELL, "a follower fell {farthest:x} behind");
     settle(&mut w, 600);
     let p = positions(&w);
     assert_eq!(p[0], (at(17.5), at(3.5)));
@@ -364,6 +392,8 @@ fn the_right_leg_stops_the_following() {
     let Some(mut w) = party_in(ROOM, 4.5, 4.5) else {
         return;
     };
+    // facing north-east, as `party_in` laid the formation: the leg moves nobody
+    w.party[0].body.facing = 1;
     w.panel_press(0, Button::Formation, None);
     assert!(w.follow);
     w.panel_press(0, Button::Walk, None);
@@ -454,7 +484,7 @@ fn held_keys_keep_the_party_together() {
         w.party[m].body.facing = f;
     }
     let start = positions(&w);
-    w.order_party_heading(Some(3)); // south-east
+    w.order_party_heading(Some(1)); // north-east: up the screen, the way the formation faces
     assert!(w.follow);
     let mut farthest = 0;
     for _ in 0..16 {
@@ -467,16 +497,16 @@ fn held_keys_keep_the_party_together() {
     assert!(farthest <= CELL, "a follower fell {farthest:x} behind");
     let now = positions(&w);
     let moved = (now[0].0 - start[0].0, now[0].1 - start[0].1);
-    assert!(moved.0 > 0 && moved.0 == moved.1, "moved {moved:?}");
+    assert!(moved.0 > 0 && moved.0 == -moved.1, "moved {moved:?}");
     w.order_party_heading(None);
     assert!(w.party.iter().all(|m| m.heading.is_none()));
     settle(&mut w, 200);
     at_corners(&w, 0);
 }
 
-/// D-C19: the corners around the leader in map axes; one in the rock, or beyond a wall from
-/// the leader, gives way to the nearest spot within a cell that a member can stand on and
-/// walk to straight from the leader; spots stay apart.
+/// A formation spot in the rock, or beyond a wall from the leader, gives way to the nearest
+/// spot within a cell that a member can stand on and walk to straight from the leader;
+/// spots stay apart and on the lattice.
 #[test]
 fn follow_fallback_at_walls() {
     let map = "
@@ -487,50 +517,37 @@ fn follow_fallback_at_walls() {
 #...#....#
 ##########
 ";
-    // the west wall: member 1 leads at (2.5, 1.5), the centre (1.5, 2.5): corners 0 and 2
-    // are in the rock
     let Some(mut w) = party_in(map, 2.5, 2.5) else {
         return;
     };
-    w.move_member_to(1, 0, at(2.5), at(1.5));
-    let t = w.follow_targets(1);
-    assert_eq!(t.iter().map(|&(m, _)| m).collect::<Vec<_>>(), [0, 2, 3]);
     let half = (0x40, 0x40);
-    for &(m, p) in &t {
-        let corner = corner_around(&w, 1, m);
-        assert!(
-            collision::wall_free(&w.level, p.0, p.1, half.0, half.1),
-            "{m}"
-        );
-        assert!(
-            p.0 >= CELL + 0x40 && p.0 <= 4 * CELL - 0x40,
-            "{m} in the room: {p:x?}"
-        );
-        assert!(chebyshev(p, corner) <= CELL);
-        assert_eq!((p.0 & 0x1f, p.1 & 0x1f), (0, 0), "on the lattice");
-    }
-    for (i, &(_, a)) in t.iter().enumerate() {
-        for &(_, b) in &t[i + 1..] {
-            assert!(!collision::overlap(a, half, b, half), "{a:x?} {b:x?}");
-        }
-    }
-    // the open corner stays; the fallbacks hug the wall, as near their corners as a member
-    // fits (a box whose low-x edge touches a cell's west edge counts as crossing it)
-    assert_eq!(t[2].1, (at(2.5), at(3.5)));
-    assert_eq!(t[0].1, (CELL + 0x60, at(1.5)));
-    assert_eq!(t[1].1, (CELL + 0x60, at(3.5)));
-
-    // the inner wall: member 0 leads at (2.5, 1.5), corners 1 and 3 fall in the rock column
-    // x 4, free as points but beyond the wall; they come back to the leader's side
-    w.move_member_to(1, 0, at(2.5), at(3.5));
-    w.move_member_to(0, 0, at(2.5), at(1.5));
-    let t = w.follow_targets(0);
-    for &(m, p) in &t {
-        if m == 1 || m == 3 {
+    // member 0 leads facing west against the west wall: the block's other members would
+    // stand in the rock; then facing east by the inner wall, beyond which they'd stand
+    for (facing, lead, east_limit) in [
+        (6u8, (at(1.5), at(2.5)), 4 * CELL),
+        (2, (at(3.5), at(2.5)), 4 * CELL),
+    ] {
+        w.move_member_to(0, 0, lead.0, lead.1);
+        w.formation.facing = facing;
+        let t = w.follow_targets(0);
+        assert_eq!(t.iter().map(|&(m, _)| m).collect::<Vec<_>>(), [1, 2, 3]);
+        for &(m, p) in &t {
+            let want = corner_around(&w, 0, m);
             assert!(
-                p.0 <= 4 * CELL - 0x40,
-                "member {m} stays west of the wall: {p:x?}"
+                collision::wall_free(&w.level, p.0, p.1, half.0, half.1),
+                "{m} at {p:x?}"
             );
+            assert!(
+                p.0 >= CELL + 0x40 && p.0 <= east_limit - 0x40,
+                "{m} in the west room: {p:x?}"
+            );
+            assert!(chebyshev(p, want) <= CELL, "{m} near its spot");
+            assert_eq!((p.0 & 0x1f, p.1 & 0x1f), (0, 0), "on the lattice");
+        }
+        for (i, &(_, a)) in t.iter().enumerate() {
+            for &(_, b) in &t[i + 1..] {
+                assert!(!collision::overlap(a, half, b, half), "{a:x?} {b:x?}");
+            }
         }
     }
 }
@@ -549,11 +566,17 @@ fn the_party_follows_the_leader_down_the_stairs() {
     // the party gathered two cells south of the stairs, then the leader walks into them
     let (lx, ly) = (sx - 0x80, sy + 2 * CELL);
     w.move_member_to(0, 0, lx, ly);
-    for (m, &(fx, fy)) in FORMATION.iter().enumerate().skip(1) {
-        let (dx, dy) = (fx - FORMATION[0].0, fy - FORMATION[0].1);
-        let (x, y) = w.free_spot_near(lx + dx, ly + dy).unwrap();
+    for m in 1..w.party.len() {
+        let (sx2, sy2) = spot_of(&w, (lx, ly), m);
+        // (a spot in the rock: anywhere free near the leader; the assembly sorts them out)
+        let (x, y) = w
+            .free_spot_near(sx2, sy2)
+            .or_else(|| w.free_spot_near(lx, ly + m as i32 * CELL))
+            .unwrap();
         w.move_member_to(m, 0, x, y);
     }
+    // assembled facing the stairs (north), the others behind the leader
+    w.party[0].body.facing = 0;
     w.order_assemble(0);
     settle(&mut w, 400);
     w.order_lead_walk(sx, sy);
@@ -570,8 +593,11 @@ fn members_block_each_other() {
         return;
     };
     w.pathfinding = false;
-    // member 1 (3.5 east of 0 is 5.5, 3.5) walks west through member 0 at (3.5, 3.5)
+    // member 1 two cells east of member 0 walks west through it; 2 and 3 out of the way
     let (x0, y0) = (w.party[0].body.x, w.party[0].body.y);
+    w.move_member_to(1, 0, x0 + 2 * CELL, y0);
+    w.move_member_to(2, 0, x0, y0 + 2 * CELL);
+    w.move_member_to(3, 0, x0 + 2 * CELL, y0 + 2 * CELL);
     w.order_walk(1, x0 - 2 * CELL, y0);
     common::run_until(&mut w, 100, |w| w.party[1].target.is_none()).unwrap();
     let b = &w.party[1].body;
@@ -592,6 +618,9 @@ fn members_block_each_other() {
         return;
     };
     w.party[0].powers = ll_sim::party::Powers::WIZARD;
+    w.move_member_to(1, 0, x0 + 2 * CELL, y0);
+    w.move_member_to(2, 0, x0, y0 + 2 * CELL);
+    w.move_member_to(3, 0, x0 + 2 * CELL, y0 + 2 * CELL);
     w.order_walk(1, x0 - 2 * CELL, y0);
     common::run_until(&mut w, 100, |w| w.party[1].target.is_none()).unwrap();
     assert_eq!(w.party[1].body.x, x0 - 2 * CELL, "walked through member 0");

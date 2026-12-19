@@ -518,11 +518,13 @@ pub struct World {
     /// Members whose cast is released this tick, after the object loop (`crate::magic`).
     pub(crate) released: Vec<usize>,
     /// The party follows the leader (retail's formation-leader bit, `+0x14` bit 5: party.md,
-    /// Formations; D-C19): while set, every tick each member free to walk takes its corner
+    /// Formations; D-C19): while set, every tick each member free to walk takes its spot
     /// around the leader's current position (`World::follow_tick`). The left leg, the
     /// context cursor's floor click and the held keys set it; the right leg, a leader change
     /// and the leader's death clear it.
     pub follow: bool,
+    /// The formation: presets, the one in use, its facing (`crate::formation::Formation`).
+    pub formation: crate::formation::Formation,
     /// The day clock (`crate::light::DayClock`): runs on every level, lights only the
     /// outdoor ones.
     pub day: crate::light::DayClock,
@@ -574,6 +576,7 @@ impl World {
             won: false,
             released: Vec::new(),
             follow: false,
+            formation: crate::formation::Formation::default(),
             day,
             sounds: Vec::new(),
             marks: Vec::new(),
