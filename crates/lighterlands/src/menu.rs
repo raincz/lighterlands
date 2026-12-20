@@ -338,6 +338,9 @@ pub struct Menu {
     slot: usize,
     /// Waiting for the key to bind there (`capture`).
     capturing: bool,
+    /// The TACTICAL ACTION enhancement is off: its key isn't listed (the front end keeps
+    /// this up to date).
+    pub hide_tactical: bool,
 }
 
 impl Menu {
@@ -353,6 +356,16 @@ impl Menu {
     /// Is this the main menu (rather than the game menu)?
     pub fn in_title(&self) -> bool {
         self.stack.first().is_some_and(|&(p, _)| p == Page::Title)
+    }
+
+    /// The controls page's list (`Control::all`, less what a switched-off enhancement
+    /// hides).
+    fn controls(&self) -> Vec<Control> {
+        let mut c = Control::all();
+        if self.hide_tactical {
+            c.retain(|&c| c != Control::Bind(KeyAction::Tactical));
+        }
+        c
     }
 
     /// Is the controls page waiting for a key to bind (`capture` takes the next)?
@@ -477,7 +490,7 @@ impl Menu {
     /// The items of page `p`'s list.
     fn list_len(&self, p: Page) -> usize {
         match p {
-            Page::Controls => Control::all().len(),
+            Page::Controls => self.controls().len(),
             _ => self.saves.len(),
         }
     }
@@ -490,7 +503,7 @@ impl Menu {
     /// The control on line `sel` of page `p`.
     fn control_at(&self, p: Page, sel: usize) -> Option<Control> {
         match self.rows(p).get(sel) {
-            Some(&Row::Control(i)) => Control::all().get(i).copied(),
+            Some(&Row::Control(i)) => self.controls().get(i).copied(),
             _ => None,
         }
     }
@@ -650,7 +663,7 @@ impl Menu {
                 r
             }
             Page::Controls => {
-                let n = Control::all().len();
+                let n = self.controls().len();
                 let mut r = vec![Row::Title("CONTROLS"), Row::More(true)];
                 let end = (self.scroll + CONTROL_ROWS).min(n);
                 r.extend((self.scroll..end).map(Row::Control));
@@ -1048,7 +1061,7 @@ impl Menu {
             Row::Entry { help, .. } => help.to_string(),
             Row::Setting(id) => id.setting().help.to_string(),
             Row::Name => "TYPE A NAME; ENTER SAVES".to_string(),
-            Row::Control(i) => Control::all()
+            Row::Control(i) => self.controls()
                 .get(i)
                 .map_or(String::new(), |c| c.help().to_string()),
             Row::Save(i) => {
@@ -1121,7 +1134,7 @@ impl Menu {
                 // room for the whole name and the caret after it
                 Row::Name => format!("{NAME_LABEL}{:<w$}", self.name, w = NAME_MAX + 1),
                 Row::Control(i) => {
-                    let c = Control::all()[i];
+                    let c = self.controls()[i];
                     if !matches!(c, Control::Bind(_)) {
                         dim |= 1 << k;
                     }
@@ -1182,7 +1195,7 @@ impl Menu {
         let list_helps = (self.saves.iter().enumerate())
             .filter(|_| matches!(p, Page::Save | Page::Load))
             .map(|(i, _)| self.help_of(p, &Row::Save(i)).len());
-        let control_helps = (Control::all().into_iter())
+        let control_helps = (self.controls().into_iter())
             .filter(|_| p == Page::Controls)
             .map(|c| c.help().len());
         let banner = if p == Page::Title {
@@ -1208,6 +1221,7 @@ impl Menu {
             title: p != Page::Title,
             // retail's stone plaque, as its title and pause menus (user, 2026-12-07)
             look: ui::Look::Stone,
+            split: None,
         };
         (lines, style)
     }
@@ -1995,6 +2009,11 @@ mod tests {
         m.key(Key::Down, &mut s);
         assert_eq!(m.key(Key::Enter, &mut s), Outcome::KeysChanged);
         assert_eq!(s.keys, Bindings::default());
+        // the TACTICAL ACTION enhancement off: its key isn't listed
+        let n = m.controls().len();
+        m.hide_tactical = true;
+        assert_eq!(m.controls().len(), n - 1);
+        assert!(!m.controls().contains(&Control::Bind(A::Tactical)));
     }
 
     /// The lines: values in one column, Auto with its choice, inert lines greyed, the

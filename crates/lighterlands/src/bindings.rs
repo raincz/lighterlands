@@ -35,6 +35,7 @@ pub enum Action {
     NextItem,
     EatDrink,
     Torch,
+    Tactical,
     FormationPanel,
     Formation1,
     Formation2,
@@ -68,7 +69,7 @@ const fn two(a: KeyCode, b: KeyCode) -> [Option<KeyCode>; 2] {
 }
 
 /// Every action, in menu order.
-pub const ACTIONS: [Binding; 21] = [
+pub const ACTIONS: [Binding; 22] = [
     Binding {
         action: Action::MoveUp,
         key: "move_up",
@@ -179,6 +180,14 @@ pub const ACTIONS: [Binding; 21] = [
         label: "TORCH",
         default: one(KeyCode::KeyT),
         help: "LIGHT OR PUT OUT THE LEADER'S TORCH",
+        locked: false,
+    },
+    Binding {
+        action: Action::Tactical,
+        key: "tactical",
+        label: "TACTICAL ACTION",
+        default: one(KeyCode::Space),
+        help: "PLAN ORDERS, THEN LAUNCH THEM AT ONCE",
         locked: false,
     },
     Binding {

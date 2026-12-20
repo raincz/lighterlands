@@ -68,14 +68,26 @@ pub enum Style {
     /// dark colour: inert entries, notes; a greyed line selected is drawn in the face colour on
     /// the dark band). Lines past 63 take no rule or dimming. With `title`, the first line is
     /// a heading: drawn on a slightly darker band (`PLAQUE_TITLE`) so it doesn't read as an
-    /// entry. `look` picks the plaque's colours and frame.
+    /// entry. `look` picks the plaque's colours and frame. `split`: a line of two buttons
+    /// side by side (`Split`).
     Menu {
         selected: Option<usize>,
         rules: u64,
         dim: u64,
         title: bool,
         look: Look,
+        split: Option<Split>,
     },
+}
+
+/// A menu line drawn as two buttons: a divider (the rules' colour) down the middle of text
+/// column `col`, and, with `lit`, only that half on the selection band (false the left, true
+/// the right); the line's `selected` is then ignored.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Split {
+    pub row: usize,
+    pub col: usize,
+    pub lit: Option<bool>,
 }
 
 /// A menu plaque's look.
@@ -806,7 +818,7 @@ impl Sprites {
 fn compose_menu(
     font: Option<&Font>,
     lines: &[String],
-    selected: Option<usize>,
+    (selected, split): (Option<usize>, Option<Split>),
     rules: u64,
     dim: u64,
     title: bool,
@@ -854,7 +866,41 @@ fn compose_menu(
     let rule = gh + (pitch - gh) / 2;
     for (r, line) in padded.iter().enumerate() {
         let y0 = e + MY + r as i32 * pitch;
-        let sel = selected == Some(r);
+        let split_here = split.filter(|s| s.row == r);
+        let sel = selected == Some(r) && split_here.is_none();
+        if let Some(s) = split_here {
+            // the divider down the middle of its column; the lit half on the band, its text
+            // light, the other's dark
+            let dx = e + MX + s.col as i32 * adv + adv / 2 - 1;
+            let band = (y0 - (pitch - rule), y0 + rule);
+            if let Some(right) = s.lit {
+                let xs = if right { dx + 1..pw - e } else { e..dx };
+                for y in band.0..band.1 {
+                    for x in xs.clone() {
+                        put(x, y, p.band);
+                    }
+                }
+            }
+            for y in band.0..band.1 {
+                put(dx, y, p.rule);
+            }
+            if let Some(f) = font {
+                let cut = s.col.min(line.chars().count());
+                let left: String = line.chars().take(cut).collect();
+                let right: String = format!("{:cut$}{}", "", line.chars().skip(cut).collect::<String>());
+                for (half, text) in [(false, left), (true, right)] {
+                    let ink = if s.lit == Some(half) { p.band_ink } else { p.ink };
+                    let one = [format!("{text:<w$}", w = cols as usize)];
+                    draw_text(f, &one, (e + MX, y0), tw, &mut |x, y| put(x, y, ink));
+                }
+            }
+            if bit(rules, r) {
+                for x in e + 1..pw - e - 1 {
+                    put(x, y0 + rule, p.rule);
+                }
+            }
+            continue;
+        }
         if title && r == 0 {
             // from the frame down to the rule under the heading
             for y in e..y0 + rule {
@@ -1007,7 +1053,16 @@ impl Overlay {
                 dim,
                 title,
                 look,
-            } => compose_menu(self.font.as_ref(), lines, selected, rules, dim, title, look),
+                split,
+            } => compose_menu(
+                self.font.as_ref(),
+                lines,
+                (selected, split),
+                rules,
+                dim,
+                title,
+                look,
+            ),
         };
         self.upload(gpu, w, h, &px, lines.to_vec(), Some(style));
     }

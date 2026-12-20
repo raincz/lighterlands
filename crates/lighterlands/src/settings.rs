@@ -84,6 +84,7 @@ pub enum Id {
     Pathfinding,
     GiveReach,
     ChestStorage,
+    TacticalAction,
     RoutePreview,
     TickRate,
     ShowHidden,
@@ -133,7 +134,7 @@ const VOLUMES: &[(&str, &str)] = &[
 ];
 
 /// Every setting, in menu order within its page.
-pub const SETTINGS: [Setting; 18] = [
+pub const SETTINGS: [Setting; 19] = [
     // read by main.rs (`App::apply_window`): at start and when changed
     Setting {
         id: Id::WindowMode,
@@ -336,6 +337,17 @@ pub const SETTINGS: [Setting; 18] = [
         help: "CHESTS AND BOOKS OPEN ON A COMPACT SHEET",
         inert: false,
     },
+    // read by main.rs (`App::tactical`); design.md, Tactical action
+    Setting {
+        id: Id::TacticalAction,
+        key: "tactical_action",
+        label: "TACTICAL ACTION",
+        group: Group::Enhancements,
+        choices: &[("on", "ON"), ("off", "OFF (RETAIL)")],
+        default: 0,
+        help: "PLAN ORDERS, THEN LAUNCH THEM AT ONCE",
+        inert: false,
+    },
     // read by main.rs (`App::route_line`); design.md, Pathfinding
     Setting {
         id: Id::RoutePreview,
@@ -516,6 +528,11 @@ impl Settings {
     }
 
     /// ROUTE PREVIEW (debug): the way a walk would take, under the pointer.
+    /// TACTICAL ACTION: its key opens the plan (`tactics`).
+    pub fn tactical_action(&self) -> bool {
+        self.get(Id::TacticalAction) == 0
+    }
+
     pub fn route_preview(&self) -> bool {
         self.get(Id::RoutePreview) == 1
     }

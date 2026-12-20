@@ -227,6 +227,7 @@
 //!             --title, the main menu's page
 //!   --music ID: play the bake's music ID (looping; `title`) from the start of a game (the
 //!             main menu plays the title tune itself)
+//!   --tactics: start with the tactical action open (a shot shows it with sample orders)
 //!   --title: start in the main menu even in a shot (no flag that sets up a game with it)
 //!   --saves DIR: the saves directory (else the platform's; a shot lists none without it)
 //!   --save-name NAME: type NAME into the save page's name (shots of `--menu save`)
@@ -253,6 +254,7 @@ mod sheets;
 mod strip;
 mod sw_art;
 mod sw_sheet;
+mod tactics;
 
 /// The simulation tests' helpers (a wizard on a synthetic level, items to give), for the
 /// front end's own tests.
@@ -312,6 +314,8 @@ struct Args {
     formation_open: bool,
     /// A new lit torch into the leader's hand.
     torch: bool,
+    /// The tactical action open at start (`--tactics`; in a shot with sample orders).
+    tactics: bool,
     /// The shot's view turned this far (radians).
     yaw: Option<f32>,
     /// The leader hangs a new lit torch on the wall here (cells).
@@ -476,6 +480,7 @@ fn parse_args() -> Result<Args> {
                 a.place.push((m.parse()?, x.parse()?, y.parse()?));
             }
             "--chest" => a.chest = true,
+            "--tactics" => a.tactics = true,
             "--chests" => a.chests = v()?.parse()?,
             "--formation" => {
                 let t = v()?;
@@ -1119,6 +1124,22 @@ fn run() -> Result<()> {
                     q.update(&gpu, &world, open, held, &shown, size, sc.panel);
                     q.draw(&gpu, view, w, h);
                 }
+                if args.tactics {
+                    let mut plan = tactics::Plan::default();
+                    for (m, action) in [(0, "ATTACK GIANT RAT"), (2, "WALK")] {
+                        if let Some(mb) = world.party.get(m) {
+                            let text = format!("{}: {action}", mb.sheet.name.to_uppercase());
+                            plan.set(m, WorldClick::Walk((0, 0)), text);
+                        }
+                    }
+                    let mut layer = tactics::PlanLayer::new(&gpu, &args.data, fmt)?;
+                    // twice: the pointer's line is judged against the plaque laid out
+                    for _ in 0..2 {
+                        let at = args.hint;
+                        layer.update(&gpu, Some(&plan), Some("SPACE"), sc.plaque, size, at);
+                    }
+                    layer.draw(&gpu, view, w, h);
+                }
                 let hint = args.hint.and_then(|c| {
                     let at = HintAt {
                         world: &world,
@@ -1179,6 +1200,7 @@ fn run() -> Result<()> {
     }
     let playing = !world.party.is_empty() && !title;
     let args_tool = args.tool.filter(|_| args.wizard).map(|k| TOOLS[k].0);
+    let tactics_open = args.tactics && playing;
     let menu = start_menu(&args, &world, title, true);
     let saves_dir = saves_dir(&args, &world);
     let members = world.party.len();
@@ -1212,6 +1234,7 @@ fn run() -> Result<()> {
         dt: 0.0,
         cursor: None,
         key_walking: false,
+        tactics: tactics_open.then(tactics::Plan::default),
         shown: None,
         shown_sign: None,
         tool: args_tool,
@@ -1415,6 +1438,8 @@ struct App {
     cursor: Option<(f32, f32)>,
     /// The wizard is walking because WASD / arrows are held.
     key_walking: bool,
+    /// The tactical action's plan, while it is open (`tactics`).
+    tactics: Option<tactics::Plan>,
     /// The message shown (a sign's text, an inspection); the world waits while it is up.
     shown: Option<Vec<String>>,
     /// For a sign's message: the level's palette and whether the sign's cell is dark (it
@@ -1585,6 +1610,7 @@ fn picker_lines(w: &World, p: &Picker) -> (Vec<String>, ui::Style) {
         dim: 0,
         title: true,
         look: ui::Look::Orange,
+        split: None,
     };
     (lines, style)
 }
@@ -1647,6 +1673,8 @@ struct WindowState {
     cinema: cinema::Layer,
     /// The formation panel at the bottom edge (None: a bake without the inventory art).
     formation: Option<formation_panel::FormationPanel>,
+    /// The tactical action's plaque.
+    tactics: tactics::PlanLayer,
 }
 
 /// The window's pointer.
@@ -2088,6 +2116,7 @@ impl App {
         let lines = ll_render::lines::Lines::new(&win.gpu, win.format());
         let damage = damage::Layer::new(&self.args.data, win.format());
         let cinema = cinema::Layer::new(&win.gpu, &self.args.data, win.format())?;
+        let tactics = tactics::PlanLayer::new(&win.gpu, &self.args.data, win.format())?;
         let mut formation = formation_panel::FormationPanel::new(&self.args.data, win.format());
         if let Some(f) = &mut formation {
             f.open = self.args.formation_open;
@@ -2105,6 +2134,7 @@ impl App {
             damage,
             cinema,
             formation,
+            tactics,
         });
         if self.settings.fullscreen() {
             self.apply_window();
@@ -2450,6 +2480,10 @@ impl App {
     /// The scales and smooth movement are read every frame.
     fn setting_changed(&mut self, id: Id) {
         self.saved.set(id, self.settings.get(id));
+        // switched off, an open plan goes
+        if id == Id::TacticalAction && !self.settings.tactical_action() {
+            self.tactics = None;
+        }
         if let Some(p) = &self.settings_path {
             self.saved.save(p);
         }
@@ -2525,6 +2559,7 @@ impl App {
     }
 
     fn update(&mut self) {
+        self.menu.hide_tactical = !self.settings.tactical_action();
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f32().min(0.25);
         self.last = now;
@@ -3012,6 +3047,7 @@ impl App {
         self.sheet_hold = None;
         self.party_screen = None;
         self.key_walking = false;
+        self.tactics = None;
         self.acc = 0.0;
         self.tool = None;
         self.picker = None;
@@ -3276,6 +3312,7 @@ impl App {
             || self.party_screen.is_some()
             || st.strip.as_ref().is_some_and(|q| q.covers(p, size))
             || st.formation.as_ref().is_some_and(|f| f.covers(p, size))
+            || (self.tactics.is_some() && st.tactics.contains(p, size))
     }
 
     /// What is under the pointer, for a drag.
@@ -3410,6 +3447,16 @@ impl App {
             }
             return;
         }
+        // the tactical action's plaque: LAUNCH; it takes every click on it
+        if st.tactics.contains(c, size) {
+            let hit = self.tactics.as_ref().and_then(|p| st.tactics.hit(p, c, size));
+            match hit {
+                Some(tactics::Hit::Launch) => self.tactical(),
+                Some(tactics::Hit::Cancel) => self.tactics = None,
+                _ => {}
+            }
+            return;
+        }
         // the formation panel: a preset chosen, a pawn lifted or put down
         if let Some(h) = st.formation.as_ref().and_then(|f| f.hit(c, size)) {
             if let Some(f) = self.state.as_mut().and_then(|s| s.formation.as_mut()) {
@@ -3488,13 +3535,98 @@ impl App {
 
     /// A click on the world with the normal cursor (no tool): what `planned_click` says, and
     /// in a forced cursor mode the mode's `acted` once it gave an order.
+    /// With the tactical action open (and no item on the cursor), the order goes into its
+    /// plan instead, for the member it is for.
     fn world_click(&mut self) {
         let Some(plan) = self.planned_click() else {
             return;
         };
         let forced = self.mode().is_some();
-        if self.act(plan) && forced {
+        let me = self.actor();
+        if self.tactics.is_some() && self.held.is_none() {
+            let text = self.describe_order(me, plan);
+            if let Some(t) = &mut self.tactics {
+                t.set(me, plan, text);
+            }
+            if forced {
+                self.panel_input[self.world.leader].acted();
+            }
+            return;
+        }
+        if self.act_as(me, plan) && forced {
             self.panel_input[self.world.leader].acted();
+        }
+    }
+
+    /// How the tactical action's plaque says member `me`'s order `plan`: `NAME: ACTION`
+    /// and its target's name, if it has one.
+    fn describe_order(&self, me: usize, plan: WorldClick) -> String {
+        let name = |i: usize| self.world.name_of(i).map(|n| n.to_uppercase());
+        let with = |verb: &str, i: usize| match name(i) {
+            Some(n) => format!("{verb} {n}"),
+            None => verb.to_string(),
+        };
+        let bow = self.world.slot(me, HAND).is_some_and(|i| {
+            self.world.level.objects[i].item_kind() == Some(ItemKind::Bow)
+        });
+        let action = match plan {
+            WorldClick::Cast(aim) => {
+                let spell = self.spell_item_of(me).and_then(|i| {
+                    let o = &self.world.level.objects[i];
+                    let s = o.params.get("spell").and_then(|v| v.as_u64())?;
+                    let r = self.world.rules.rules();
+                    r.magic.spells.get(s as usize).map(|s| s.name.to_uppercase())
+                });
+                let verb = spell.map_or("CAST".to_string(), |s| format!("CAST {s}"));
+                match aim.target {
+                    Some(ll_sim::magic::CastTarget::Object(i)) => with(&verb, i),
+                    Some(ll_sim::magic::CastTarget::Member(m)) => {
+                        let n = self.world.party.get(m).map_or("", |mb| mb.sheet.name.as_str());
+                        format!("{verb} {}", n.to_uppercase())
+                    }
+                    None => verb,
+                }
+            }
+            WorldClick::Intent(Intent::Attack(i)) => with("ATTACK", i),
+            WorldClick::Intent(Intent::Take(i)) => with("TAKE", i),
+            WorldClick::Intent(Intent::Operate(_)) => "OPERATE".to_string(),
+            WorldClick::Intent(Intent::Use(_)) => "USE THE HAND ITEM".to_string(),
+            WorldClick::Intent(Intent::Read(_)) => "READ".to_string(),
+            WorldClick::Intent(Intent::Drink(i)) => with("EAT OR DRINK", i),
+            WorldClick::Walk(_) => "WALK".to_string(),
+            WorldClick::Formation(_) => "LEAD THE PARTY".to_string(),
+            WorldClick::Put(_) | WorldClick::PutOrThrow(_) => "PUT OR THROW".to_string(),
+            WorldClick::Mount(_) => "HANG THE TORCH".to_string(),
+            WorldClick::ShootOrWalk(_) if bow => "SHOOT".to_string(),
+            WorldClick::ShootOrWalk(_) => "WALK".to_string(),
+        };
+        let who = self.world.party.get(me).map_or("", |mb| mb.sheet.name.as_str());
+        format!("{}: {action}", who.to_uppercase())
+    }
+
+    /// Open the tactical action, or with it open launch its plan: every order given at once
+    /// (a party walk first, so the formation doesn't take back a member's own order), for
+    /// members still standing on this level; an order that no longer can be (its creature
+    /// dead, its item taken) is passed over.
+    fn tactical(&mut self) {
+        let Some(plan) = self.tactics.take() else {
+            self.tactics = Some(tactics::Plan::default());
+            return;
+        };
+        let mut entries = plan.entries;
+        entries.sort_by_key(|e| !matches!(e.order, WorldClick::Formation(_)));
+        for e in entries {
+            let here = self.world.party.get(e.member).is_some_and(|mb| {
+                mb.alive() && mb.level == self.world.level.index
+            });
+            if !here {
+                continue;
+            }
+            // a party walk is led by its member
+            if matches!(e.order, WorldClick::Formation(_)) {
+                self.make_leader(e.member);
+            }
+            self.act_as(e.member, e.order);
         }
     }
 
@@ -3828,19 +3960,19 @@ impl App {
         None
     }
 
-    /// Carry out a planned world click (`planned_click`). Whether it gave an order.
-    fn act(&mut self, plan: WorldClick) -> bool {
-        let me = self.actor();
+    /// Carry out a planned world click (`planned_click`) for member `me` (the click's
+    /// `actor`, or a tactical action's member). Whether it gave an order.
+    fn act_as(&mut self, me: usize, plan: WorldClick) -> bool {
+        let bring = |s: &mut Self| cursor::bring_to_hand(&mut s.world, me, &mut s.held);
         match plan {
-            WorldClick::Cast(aim) => self.cast_click(aim),
+            WorldClick::Cast(aim) => self.cast_click(me, aim),
             // reading walks to the sign first; its message shows on arrival (`play_reads`)
             WorldClick::Intent(Intent::Read(i)) => self.world.order_read(me, i),
             WorldClick::Intent(Intent::Attack(i)) => self.world.order_attack(me, i),
             WorldClick::Intent(Intent::Take(i)) => self.world.order_take(me, i),
             WorldClick::Intent(Intent::Operate(i)) => self.world.order_operate(me, i),
             WorldClick::Intent(Intent::Use(i)) => {
-                (self.bring_to_hand() || self.world.slot(me, HAND).is_none())
-                    && self.world.order_use(me, i)
+                (bring(self) || self.world.slot(me, HAND).is_none()) && self.world.order_use(me, i)
             }
             WorldClick::Intent(Intent::Drink(i)) => self.world.order_examine(me, i),
             WorldClick::Walk((x, y)) => {
@@ -3855,10 +3987,10 @@ impl App {
                 self.world.order_lead_walk(x, y);
                 true
             }
-            WorldClick::Put((x, y)) => self.bring_to_hand() && self.world.order_put(me, x, y),
-            WorldClick::Mount((x, y)) => self.bring_to_hand() && self.world.order_mount(me, x, y),
+            WorldClick::Put((x, y)) => bring(self) && self.world.order_put(me, x, y),
+            WorldClick::Mount((x, y)) => bring(self) && self.world.order_mount(me, x, y),
             WorldClick::PutOrThrow((x, y)) => {
-                self.bring_to_hand() && self.world.order_put_or_throw(me, x, y)
+                bring(self) && self.world.order_put_or_throw(me, x, y)
             }
             // command 6 at a floor point: the bow shoots there, anything else walks there
             // (the attack with no target, `ui_cmd_attack`; interaction.md, O12)
@@ -4092,22 +4224,21 @@ impl App {
         self.pointer = Some(want);
     }
 
-    /// Put the item on the cursor into its owner's hand (`cursor::bring_to_hand`).
-    fn bring_to_hand(&mut self) -> bool {
-        let me = self.actor();
-        cursor::bring_to_hand(&mut self.world, me, &mut self.held)
-    }
-
     /// The spell item a cast click would use (magic.md, The click): the item on the cursor
     /// (the click puts it into the hand first), else the hand item, if it is a scroll or a
     /// book and the game has magic.
     fn spell_item(&self) -> Option<usize> {
+        self.spell_item_of(self.world.leader)
+    }
+
+    /// `spell_item` for member `me`: the item on the cursor, else `me`'s hand item.
+    fn spell_item_of(&self, me: usize) -> Option<usize> {
         if !self.world.rules.rules().magic.available {
             return None;
         }
         let item = match self.held {
             Some((m, p)) => self.world.item_at(m, p)?,
-            None => self.world.slot(self.world.leader, HAND)?,
+            None => self.world.slot(me, HAND)?,
         };
         let kind = self.world.level.objects[item].item_kind();
         matches!(kind, Some(ItemKind::Scroll | ItemKind::Book)).then_some(item)
@@ -4232,16 +4363,16 @@ impl App {
     /// the cursor goes into the hand, then `World::order_cast`. A click the sim would refuse
     /// (not visible, spent, above the caster's level) does nothing, as retail. Whether it did
     /// something.
-    fn cast_click(&mut self, aim: ll_input::CastAim) -> bool {
-        let Some(item) = self.spell_item() else {
+    fn cast_click(&mut self, me: usize, aim: ll_input::CastAim) -> bool {
+        let Some(item) = self.spell_item_of(me) else {
             return false;
         };
         let (x, y) = aim.point;
-        let me = self.actor();
         if self.world.cast_click(me, item, x, y, aim.target) == CastClick::Refused {
             return false;
         }
-        self.bring_to_hand() && self.world.order_cast(me, x, y, aim.target) != CastClick::Refused
+        cursor::bring_to_hand(&mut self.world, me, &mut self.held)
+            && self.world.order_cast(me, x, y, aim.target) != CastClick::Refused
     }
 
     /// A click on a panel.
@@ -4372,6 +4503,10 @@ impl App {
     /// stays (a second press of its part deselects it, D-C23).
     fn escape(&mut self) -> bool {
         if self.hint.take().is_some() || self.shown.take().is_some() || self.held.take().is_some() {
+            return true;
+        }
+        // the tactical action's plan is dropped
+        if self.tactics.take().is_some() {
             return true;
         }
         if self.party_screen.is_some() {
@@ -4565,6 +4700,11 @@ impl App {
             }
             Action::Torch if playing && !repeat => {
                 self.world.toggle_torch(self.world.leader);
+            }
+            Action::Tactical
+                if playing && !repeat && !self.game_over() && self.settings.tactical_action() =>
+            {
+                self.tactical()
             }
             Action::PrevItem if playing => self.world.rotate_ring(self.world.leader, -1),
             Action::NextItem if playing => self.world.rotate_ring(self.world.leader, 1),
@@ -4814,6 +4954,17 @@ impl ApplicationHandler for App {
                 // flip it back to the panel; at the game over, any button opens its menu
                 if self.game_over() {
                     self.game_over_menu();
+                    return;
+                }
+                // on the tactical action's plaque: the order under it taken out
+                if let (Some(st), Some(c)) = (&self.state, self.cursor)
+                    && st.tactics.contains(c, st.win.size())
+                {
+                    let hit = (self.tactics.as_ref())
+                        .and_then(|p| st.tactics.hit(p, c, st.win.size()));
+                    if let (Some(plan), Some(tactics::Hit::Entry(k))) = (&mut self.tactics, hit) {
+                        plan.remove(k);
+                    }
                     return;
                 }
                 // Shadoworlds: a right press closes the inventory screen anywhere
@@ -5179,6 +5330,12 @@ impl ApplicationHandler for App {
                 s.hud
                     .update(&s.win.gpu, &self.world, &v, (w, h), self.cam.zoom);
                 s.hud.draw(&s.win.gpu, &view, w, h, self.cam.zoom);
+                let key = (self.settings.keys.keys(Action::Tactical)[0])
+                    .and_then(bindings::key_label);
+                let plan = self.tactics.as_ref().filter(|_| !self.menu.is_open());
+                let gpu = &s.win.gpu;
+                s.tactics.update(gpu, plan, key, sc.plaque, (w, h), self.cursor);
+                s.tactics.draw(&s.win.gpu, &view, w, h);
                 s.menu.draw(&s.win.gpu, &view, w, h);
                 s.win.present(frame);
             }
@@ -5523,6 +5680,7 @@ fn menu_style(tool: Option<usize>, magic: bool, spawn: Option<bool>) -> ui::Styl
         dim: 0,
         title: false,
         look: ui::Look::Orange,
+        split: None,
     }
 }
 
