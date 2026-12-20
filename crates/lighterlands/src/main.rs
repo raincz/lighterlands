@@ -263,6 +263,7 @@ mod tactics;
 mod common;
 
 use anyhow::{Context, Result, bail};
+use bindings::Action;
 use hud::{Hud, View, Zone};
 use ll_input::{CameraControl, Intent, pick, pick_any, pick_intent, pick_mode_intent, pick_where};
 use ll_render::glam::Vec2;
@@ -278,7 +279,6 @@ use ll_sim::spawn::Spawnable;
 use ll_sim::{CELL, Game, World};
 use menu::{Menu, MenuLayer, Outcome, Page};
 use player_panel::{Control, Panels, Seat};
-use bindings::Action;
 use settings::{Id, Scales, Settings};
 use sheets::{Sheets, Target};
 use std::collections::HashMap;
@@ -2643,8 +2643,9 @@ impl App {
         if self.playing() && !paused {
             // a dead leader moves nobody (C8), the held keys included
             // nor while the inventory screen is up (modal: the release still stops a walk)
-            let held = ll_input::walk_direction(&self.cam, &self.controls.held, &self.controls.keys)
-                .filter(|_| !self.leader_down() && self.party_screen.is_none());
+            let held =
+                ll_input::walk_direction(&self.cam, &self.controls.held, &self.controls.keys)
+                    .filter(|_| !self.leader_down() && self.party_screen.is_none());
             let me = self.world.leader;
             // the following belongs to the formation walk: with another part chosen, or
             // none, it ends at once (the others finish a walk under way, but take no more;
@@ -3486,7 +3487,10 @@ impl App {
         }
         // the tactical action's plaque: LAUNCH; it takes every click on it
         if st.tactics.contains(c, size) {
-            let hit = self.tactics.as_ref().and_then(|p| st.tactics.hit(p, c, size));
+            let hit = self
+                .tactics
+                .as_ref()
+                .and_then(|p| st.tactics.hit(p, c, size));
             match hit {
                 Some(tactics::Hit::Launch) => self.tactical(),
                 Some(tactics::Hit::Cancel) => self.tactics = None,
@@ -3603,22 +3607,30 @@ impl App {
             Some(n) => format!("{verb} {n}"),
             None => verb.to_string(),
         };
-        let bow = self.world.slot(me, HAND).is_some_and(|i| {
-            self.world.level.objects[i].item_kind() == Some(ItemKind::Bow)
-        });
+        let bow = self
+            .world
+            .slot(me, HAND)
+            .is_some_and(|i| self.world.level.objects[i].item_kind() == Some(ItemKind::Bow));
         let action = match plan {
             WorldClick::Cast(aim) => {
                 let spell = self.spell_item_of(me).and_then(|i| {
                     let o = &self.world.level.objects[i];
                     let s = o.params.get("spell").and_then(|v| v.as_u64())?;
                     let r = self.world.rules.rules();
-                    r.magic.spells.get(s as usize).map(|s| s.name.to_uppercase())
+                    r.magic
+                        .spells
+                        .get(s as usize)
+                        .map(|s| s.name.to_uppercase())
                 });
                 let verb = spell.map_or("CAST".to_string(), |s| format!("CAST {s}"));
                 match aim.target {
                     Some(ll_sim::magic::CastTarget::Object(i)) => with(&verb, i),
                     Some(ll_sim::magic::CastTarget::Member(m)) => {
-                        let n = self.world.party.get(m).map_or("", |mb| mb.sheet.name.as_str());
+                        let n = self
+                            .world
+                            .party
+                            .get(m)
+                            .map_or("", |mb| mb.sheet.name.as_str());
                         format!("{verb} {}", n.to_uppercase())
                     }
                     None => verb,
@@ -3637,7 +3649,11 @@ impl App {
             WorldClick::ShootOrWalk(_) if bow => "SHOOT".to_string(),
             WorldClick::ShootOrWalk(_) => "WALK".to_string(),
         };
-        let who = self.world.party.get(me).map_or("", |mb| mb.sheet.name.as_str());
+        let who = self
+            .world
+            .party
+            .get(me)
+            .map_or("", |mb| mb.sheet.name.as_str());
         format!("{}: {action}", who.to_uppercase())
     }
 
@@ -3653,9 +3669,11 @@ impl App {
         let mut entries = plan.entries;
         entries.sort_by_key(|e| !matches!(e.order, WorldClick::Formation(_)));
         for e in entries {
-            let here = self.world.party.get(e.member).is_some_and(|mb| {
-                mb.alive() && mb.level == self.world.level.index
-            });
+            let here = self
+                .world
+                .party
+                .get(e.member)
+                .is_some_and(|mb| mb.alive() && mb.level == self.world.level.index);
             if !here {
                 continue;
             }
@@ -5000,8 +5018,8 @@ impl ApplicationHandler for App {
                 if let (Some(st), Some(c)) = (&self.state, self.cursor)
                     && st.tactics.contains(c, st.win.size())
                 {
-                    let hit = (self.tactics.as_ref())
-                        .and_then(|p| st.tactics.hit(p, c, st.win.size()));
+                    let hit =
+                        (self.tactics.as_ref()).and_then(|p| st.tactics.hit(p, c, st.win.size()));
                     if let (Some(plan), Some(tactics::Hit::Entry(k))) = (&mut self.tactics, hit) {
                         plan.remove(k);
                     }
@@ -5370,11 +5388,12 @@ impl ApplicationHandler for App {
                 s.hud
                     .update(&s.win.gpu, &self.world, &v, (w, h), self.cam.zoom);
                 s.hud.draw(&s.win.gpu, &view, w, h, self.cam.zoom);
-                let key = (self.settings.keys.keys(Action::Tactical)[0])
-                    .and_then(bindings::key_label);
+                let key =
+                    (self.settings.keys.keys(Action::Tactical)[0]).and_then(bindings::key_label);
                 let plan = self.tactics.as_ref().filter(|_| !self.menu.is_open());
                 let gpu = &s.win.gpu;
-                s.tactics.update(gpu, plan, key, sc.plaque, (w, h), self.cursor);
+                s.tactics
+                    .update(gpu, plan, key, sc.plaque, (w, h), self.cursor);
                 s.tactics.draw(&s.win.gpu, &view, w, h);
                 s.menu.draw(&s.win.gpu, &view, w, h);
                 s.win.present(frame);
@@ -5769,7 +5788,9 @@ mod tests {
         };
         assert_eq!(steps_in(0.2), 1, "a click: one point");
         assert!((2..=10).contains(&steps_in(1.0)), "{}", steps_in(1.0));
-        let full = (1..=300).find(|&k| steps_in(k as f32 / 60.0) >= 49).unwrap();
+        let full = (1..=300)
+            .find(|&k| steps_in(k as f32 / 60.0) >= 49)
+            .unwrap();
         assert!(full as f32 / 60.0 < 3.0, "49 in {} s", full as f32 / 60.0);
         assert_eq!(force_rate(FORCE_DELAY + FORCE_RAMP + 1.0), FORCE_HZ);
     }

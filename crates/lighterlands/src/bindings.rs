@@ -275,11 +275,27 @@ impl Action {
 /// The controls that can't be rebound, shown under the actions on the controls page: the
 /// label, the keys, the help.
 pub const FIXED: [(&str, &str, &str); 6] = [
-    ("CLOSE OR LEAVE", "ESC", "CLOSE WHAT IS OPEN, ELSE LEAVE THE GAME"),
+    (
+        "CLOSE OR LEAVE",
+        "ESC",
+        "CLOSE WHAT IS OPEN, ELSE LEAVE THE GAME",
+    ),
     ("CLOSE MESSAGE", "ENTER", "CLOSE THE MESSAGE SHOWN"),
-    ("FULLSCREEN", "ALT+ENTER", "SWITCH BETWEEN WINDOW AND FULLSCREEN"),
-    ("ACT", "LEFT BUTTON", "THE ACTION FOR WHAT IS UNDER THE POINTER"),
-    ("CANCEL", "RIGHT BUTTON", "LET GO OF THE ACTION CHOSEN, OR THE ITEM"),
+    (
+        "FULLSCREEN",
+        "ALT+ENTER",
+        "SWITCH BETWEEN WINDOW AND FULLSCREEN",
+    ),
+    (
+        "ACT",
+        "LEFT BUTTON",
+        "THE ACTION FOR WHAT IS UNDER THE POINTER",
+    ),
+    (
+        "CANCEL",
+        "RIGHT BUTTON",
+        "LET GO OF THE ACTION CHOSEN, OR THE ITEM",
+    ),
     ("ZOOM", "WHEEL", "ZOOM THE VIEW; OVER A LIST, SCROLL IT"),
 ];
 
@@ -365,9 +381,7 @@ impl Bindings {
     pub fn bind(&mut self, a: Action, slot: usize, k: Option<KeyCode>) -> bool {
         let slot = slot.min(1);
         let locked = |b: Option<Action>| b.is_some_and(|b| b.binding().locked);
-        if locked(Some(a))
-            || k.is_some_and(|k| key_name(k).is_none() || locked(self.action(k)))
-        {
+        if locked(Some(a)) || k.is_some_and(|k| key_name(k).is_none() || locked(self.action(k))) {
             return false;
         }
         let old = self.0[a as usize][slot];

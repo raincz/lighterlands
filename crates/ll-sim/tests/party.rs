@@ -131,7 +131,11 @@ fn one_cell_corridor() {
         common::run_until(&mut w, 200, |w| w.party[0].target.is_none()).unwrap();
         if pathfinding {
             let b = &w.party[0].body;
-            assert_eq!((b.x, b.y), (2 * CELL + 0x40, CELL + 0x80), "by the centre, through");
+            assert_eq!(
+                (b.x, b.y),
+                (2 * CELL + 0x40, CELL + 0x80),
+                "by the centre, through"
+            );
         } else {
             assert_eq!(
                 w.party[0].body.y >> 8,

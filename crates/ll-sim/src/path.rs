@@ -283,11 +283,15 @@ pub(crate) fn plan(
     // to a doorway's frame, a hair off its line). Then the walk goes by that spot first, or
     // last into the goal: the start cell's spot the start reaches, the goal cell's spot
     // that reaches the goal
-    let in_cell = |c: (i32, i32)| CELL_SPOTS.iter().map(move |&(x, y)| (c.0 * CELL + x, c.1 * CELL + y));
-    let start_spot =
-        in_cell(start).find(|&p| p != from && obs.free(lvl, p, half) && obs.reaches(lvl, from, p, half));
-    let end_spot =
-        in_cell(end).find(|&p| p != goal && obs.free(lvl, p, half) && obs.reaches(lvl, p, goal, half));
+    let in_cell = |c: (i32, i32)| {
+        CELL_SPOTS
+            .iter()
+            .map(move |&(x, y)| (c.0 * CELL + x, c.1 * CELL + y))
+    };
+    let start_spot = in_cell(start)
+        .find(|&p| p != from && obs.free(lvl, p, half) && obs.reaches(lvl, from, p, half));
+    let end_spot = in_cell(end)
+        .find(|&p| p != goal && obs.free(lvl, p, half) && obs.reaches(lvl, p, goal, half));
     // per cell, how the step into it was made: by the start cell's spot (bit 0), into the
     // goal by its cell's spot (bit 1)
     const BY_START: u8 = 1;
@@ -375,7 +379,9 @@ pub(crate) fn plan(
         pts.insert(pts.len() - 1, e);
     }
     // (start and goal in one cell: no step between, nothing to go by)
-    if let Some(s) = start_spot.filter(|_| cells.get(1).is_some_and(|&c| by[idx(c)] & BY_START != 0)) {
+    if let Some(s) =
+        start_spot.filter(|_| cells.get(1).is_some_and(|&c| by[idx(c)] & BY_START != 0))
+    {
         pts.insert(1, s);
     }
     // pull the string: from each stretch's start, the farthest point a straight walk reaches

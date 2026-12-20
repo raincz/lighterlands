@@ -478,9 +478,17 @@ impl World {
                         )
                 })
         };
-        let kept = mb.attack.and_then(|a| a.side).map(usize::from).filter(|&s| free(s));
+        let kept = mb
+            .attack
+            .and_then(|a| a.side)
+            .map(usize::from)
+            .filter(|&s| free(s));
         let dist = |p: (i32, i32)| (p.0 - pos.0).abs().max((p.1 - pos.1).abs());
-        let side = kept.or_else(|| (0..SIDES.len()).filter(|&s| free(s)).min_by_key(|&s| dist(spot(s))));
+        let side = kept.or_else(|| {
+            (0..SIDES.len())
+                .filter(|&s| free(s))
+                .min_by_key(|&s| dist(spot(s)))
+        });
         if let Some(a) = self.party[m].attack.as_mut() {
             a.side = side.map(|s| s as u8);
         }

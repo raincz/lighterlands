@@ -402,7 +402,11 @@ fn food_and_water_rates() {
         }
         assert_eq!(food_drops[..2], food, "{rates:?}");
         assert_eq!(water_drops[..2], water, "{rates:?}");
-        assert_eq!(hp_rises[..2], [700, 1400], "regeneration unchanged at {rates:?}");
+        assert_eq!(
+            hp_rises[..2],
+            [700, 1400],
+            "regeneration unchanged at {rates:?}"
+        );
     }
     let Some(mut w) = common::wizard_in(ROOM, 5.5, 3.5) else {
         return;

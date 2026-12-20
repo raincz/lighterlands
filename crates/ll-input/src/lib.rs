@@ -721,7 +721,10 @@ impl Default for CamKeys {
 impl CamKeys {
     /// Is a key of `k` among `held`?
     pub fn held(&self, k: CamKey, held: &HashSet<KeyCode>) -> bool {
-        self.0[k as usize].iter().flatten().any(|c| held.contains(c))
+        self.0[k as usize]
+            .iter()
+            .flatten()
+            .any(|c| held.contains(c))
     }
 
     /// The direction on screen the held move keys point (x right, y down), unnormalized.

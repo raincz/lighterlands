@@ -1203,10 +1203,17 @@ fn attackers_spread_around_the_creature() {
         assert!(side.is_some(), "member {m} took a side");
         sides.push(side);
         assert!(w.in_melee_reach(m, i), "member {m} in reach");
-        assert!(mb.attack.and_then(|a| a.swing).is_some() || mb.blows > 0, "member {m} swings");
+        assert!(
+            mb.attack.and_then(|a| a.swing).is_some() || mb.blows > 0,
+            "member {m} swings"
+        );
         let rel = (mb.body.x - o.x, mb.body.y - o.y);
         for (k, other) in w.party.iter().enumerate().skip(m + 1) {
-            assert_ne!((mb.body.x, mb.body.y), (other.body.x, other.body.y), "{m} on {k}, {rel:?}");
+            assert_ne!(
+                (mb.body.x, mb.body.y),
+                (other.body.x, other.body.y),
+                "{m} on {k}, {rel:?}"
+            );
         }
     }
     sides.sort();

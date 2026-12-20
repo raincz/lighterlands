@@ -231,9 +231,7 @@ impl PlanLayer {
             && self
                 .overlay
                 .rect(w, h, 1.0)
-                .is_some_and(|(x, y, rw, rh)| {
-                    p.0 >= x && p.0 < x + rw && p.1 >= y && p.1 < y + rh
-                })
+                .is_some_and(|(x, y, rw, rh)| p.0 >= x && p.0 < x + rw && p.1 >= y && p.1 < y + rh)
     }
 }
 
@@ -257,7 +255,9 @@ mod tests {
         assert_eq!(p.hit(2, Some(0), l, c), Some(Hit::Launch));
         assert_eq!(p.hit(2, Some(div), l, c), None);
         assert_eq!(p.hit(2, Some(div + 1), l, c), Some(Hit::Cancel));
-        let ui::Style::Menu { split, rules, .. } = style else { panic!() };
+        let ui::Style::Menu { split, rules, .. } = style else {
+            panic!()
+        };
         assert_eq!(split.map(|s| (s.row, s.col, s.lit)), Some((2, div, None)));
         assert_eq!(rules, 0b11, "under the title, over the buttons");
         // orders: one per member, a new one in place of the old
@@ -268,7 +268,12 @@ mod tests {
         assert_eq!(lines[1], "NANOCK: ATTACK RAT", "replaced in place");
         assert_eq!(lines[2], "HELVER: WALK");
         assert_eq!(p.hit(2, None, l, c), Some(Hit::Entry(1)));
-        let ui::Style::Menu { split, selected, .. } = style else { panic!() };
+        let ui::Style::Menu {
+            split, selected, ..
+        } = style
+        else {
+            panic!()
+        };
         assert_eq!(split.and_then(|s| s.lit), Some(true), "CANCEL lit");
         assert_eq!(selected, None);
         p.remove(0);

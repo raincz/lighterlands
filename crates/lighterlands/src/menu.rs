@@ -164,8 +164,14 @@ pub enum Control {
 impl Control {
     /// The controls page's list: the actions to rebind, then what can't be.
     pub fn all() -> Vec<Control> {
-        let free = ACTIONS.iter().filter(|b| !b.locked).map(|b| Control::Bind(b.action));
-        let locked = ACTIONS.iter().filter(|b| b.locked).map(|b| Control::Locked(b.action));
+        let free = ACTIONS
+            .iter()
+            .filter(|b| !b.locked)
+            .map(|b| Control::Bind(b.action));
+        let locked = ACTIONS
+            .iter()
+            .filter(|b| b.locked)
+            .map(|b| Control::Locked(b.action));
         free.chain(locked)
             .chain((0..FIXED.len()).map(Control::Fixed))
             .collect()
@@ -189,7 +195,11 @@ impl Control {
 /// The controls page's columns: the labels' width and a key's (the widest label a key
 /// can have; a fixed control's keys run across both columns).
 fn control_widths() -> (usize, usize) {
-    let label = Control::all().iter().map(|c| c.label().len()).max().unwrap_or(0);
+    let label = Control::all()
+        .iter()
+        .map(|c| c.label().len())
+        .max()
+        .unwrap_or(0);
     let key = KEYS.iter().map(|k| k.2.len()).max().unwrap_or(0);
     (label, key)
 }
@@ -279,10 +289,7 @@ const fn button(label: &'static str, action: Action, help: &'static str) -> Butt
 
 /// A question's answers: No (back, `no` its help) and Yes (`yes`, its help).
 fn no_yes(no: &'static str, yes: Action, yes_help: &'static str) -> Row {
-    Row::Buttons(
-        button("NO", Action::Back, no),
-        button("YES", yes, yes_help),
-    )
+    Row::Buttons(button("NO", Action::Back, no), button("YES", yes, yes_help))
 }
 
 /// Lines the game's name takes at the top of the main menu: the name in letters twice the
@@ -701,7 +708,10 @@ impl Menu {
             ],
             Page::Options => {
                 let mut r = vec![Row::Title("OPTIONS")];
-                for g in Group::ALL.into_iter().filter(|g| self.advanced || !g.advanced()) {
+                for g in Group::ALL
+                    .into_iter()
+                    .filter(|g| self.advanced || !g.advanced())
+                {
                     r.push(entry(g.title(), Action::Open(Page::Group(g)), ""));
                     if g == Group::Interface {
                         r.push(entry(
@@ -1011,16 +1021,17 @@ impl Menu {
                 self.target.take().map_or(Outcome::None, Outcome::Delete)
             }
             Action::MainMenu => Outcome::MainMenu,
-            Action::LoadLatest => {
-                saves::latest(&self.saves).map_or(Outcome::None, Outcome::Load)
-            }
+            Action::LoadLatest => saves::latest(&self.saves).map_or(Outcome::None, Outcome::Load),
             Action::SaveTyped => self.save_typed(),
             Action::ToggleAdvanced => {
                 settings.cycle(Id::Advanced, 1);
                 self.advanced = settings.advanced();
                 // the pages listed change: the switch stays chosen
                 if let Some((p, _)) = self.page()
-                    && let Some(k) = self.rows(p).iter().position(|r| matches!(r, Row::Buttons(..)))
+                    && let Some(k) = self
+                        .rows(p)
+                        .iter()
+                        .position(|r| matches!(r, Row::Buttons(..)))
                 {
                     self.stack.last_mut().unwrap().1 = k;
                     self.slot = 1;
@@ -1197,12 +1208,11 @@ impl Menu {
                 format!("{}, LEVEL {level}, {}", s.name(), s.when)
             }),
             Row::Entry { help, .. } => help.to_string(),
-            Row::Buttons(left, right) => if self.slot == 1 { right } else { left }
-                .help
-                .to_string(),
+            Row::Buttons(left, right) => if self.slot == 1 { right } else { left }.help.to_string(),
             Row::Setting(id) => id.setting().help.to_string(),
             Row::Name => "TYPE A NAME; ENTER SAVES".to_string(),
-            Row::Control(i) => self.controls()
+            Row::Control(i) => self
+                .controls()
                 .get(i)
                 .map_or(String::new(), |c| c.help().to_string()),
             Row::Save(i) => {
@@ -1380,7 +1390,12 @@ impl Menu {
                 lines[k] = line;
                 let lit = (k == sel).then_some(self.slot == 1);
                 let dim = [!left.enabled, !right.enabled];
-                split = Some(ui::Split { row: k, col, lit, dim });
+                split = Some(ui::Split {
+                    row: k,
+                    col,
+                    lit,
+                    dim,
+                });
             }
         }
         let style = ui::Style::Menu {
@@ -1417,10 +1432,7 @@ impl Menu {
                 } else {
                     t(1)
                 };
-                (
-                    [t(0), second],
-                    matches!(c, Control::Bind(_)),
-                )
+                ([t(0), second], matches!(c, Control::Bind(_)))
             }
             Control::Fixed(i) => return format!("{:<lw$}   {}", c.label(), FIXED[i].1),
         };
@@ -1785,8 +1797,16 @@ mod tests {
         m.key(Key::Right, &mut s);
         assert_eq!(m.key(Key::Enter, &mut s), Outcome::None);
         let (lines, style) = m.lines(&s, &sc());
-        let ui::Style::Menu { split: Some(sp), .. } = style else { panic!() };
-        assert_eq!((sp.row, sp.lit, sp.dim), (BANNER_ROWS, Some(true), [false, true]));
+        let ui::Style::Menu {
+            split: Some(sp), ..
+        } = style
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (sp.row, sp.lit, sp.dim),
+            (BANNER_ROWS, Some(true), [false, true])
+        );
         let b = &lines[BANNER_ROWS];
         assert!(b[..sp.col].trim() == "QUICK START" && b[sp.col + 1..].trim() == "NEW PARTY");
         m.key(Key::Down, &mut s);
@@ -2045,15 +2065,28 @@ mod tests {
         let sc = sc();
         m.open_alone(Page::ConfirmExit);
         let (lines, style) = m.lines(&s, &sc);
-        let ui::Style::Menu { split: Some(sp), .. } = style else { panic!() };
+        let ui::Style::Menu {
+            split: Some(sp), ..
+        } = style
+        else {
+            panic!()
+        };
         assert_eq!((sp.row, sp.lit), (1, Some(false)), "No lit");
         let b = &lines[1];
-        assert!(b[..sp.col].trim() == "NO" && b[sp.col + 1..].trim() == "YES", "{b:?}");
+        assert!(
+            b[..sp.col].trim() == "NO" && b[sp.col + 1..].trim() == "YES",
+            "{b:?}"
+        );
         assert_eq!(lines.last().unwrap().trim(), "STAY IN THE GAME");
         m.key(Key::Down, &mut s);
         m.key(Key::Right, &mut s);
         let (lines, style) = m.lines(&s, &sc);
-        let ui::Style::Menu { split: Some(sp), .. } = style else { panic!() };
+        let ui::Style::Menu {
+            split: Some(sp), ..
+        } = style
+        else {
+            panic!()
+        };
         assert_eq!(sp.lit, Some(true), "Yes lit");
         assert_eq!(lines.last().unwrap().trim(), LOST);
         m.key(Key::Left, &mut s);
@@ -2079,11 +2112,17 @@ mod tests {
         m.open_at(Page::Save);
         let row = m.rows(Page::Save).len() - 1;
         let split = |m: &Menu, s: &Settings| match m.lines(s, &sc).1 {
-            ui::Style::Menu { split: Some(sp), .. } => sp,
+            ui::Style::Menu {
+                split: Some(sp), ..
+            } => sp,
             _ => panic!(),
         };
         assert_eq!(split(&m, &s).row, row);
-        assert_eq!(split(&m, &s).dim, [true, false], "nothing typed: SAVE greyed");
+        assert_eq!(
+            split(&m, &s).dim,
+            [true, false],
+            "nothing typed: SAVE greyed"
+        );
         m.hover(row);
         assert_eq!(m.key(Key::Enter, &mut s), Outcome::None);
         m.type_text("crypt");
@@ -2108,7 +2147,10 @@ mod tests {
         m.open_at(Page::Options);
         let titles = |m: &Menu, s: &Settings| {
             let (lines, _) = m.lines(s, &sc);
-            lines.iter().map(|l| l.trim().to_string()).collect::<Vec<_>>()
+            lines
+                .iter()
+                .map(|l| l.trim().to_string())
+                .collect::<Vec<_>>()
         };
         let t = titles(&m, &s);
         assert!(t.contains(&"DISPLAY".to_string()) && t.contains(&"CONTROLS".to_string()));
@@ -2127,7 +2169,11 @@ mod tests {
             assert!(t.contains(&shown.to_string()), "{shown} shown: {t:?}");
         }
         let row = m.rows(Page::Options).len() - 1;
-        assert_eq!(m.page(), Some((Page::Options, row)), "the switch stays chosen");
+        assert_eq!(
+            m.page(),
+            Some((Page::Options, row)),
+            "the switch stays chosen"
+        );
         assert!(m.lines(&s, &sc).0[row].contains("[X] ADVANCED"));
         // BACK on the left
         m.key(Key::Left, &mut s);
@@ -2218,10 +2264,18 @@ mod tests {
         let mut s = Settings::default();
         let sc = sc();
         m.open_at(Page::Controls);
-        assert_eq!(m.page(), Some((Page::Controls, 2)), "MOVE UP, under the title");
+        assert_eq!(
+            m.page(),
+            Some((Page::Controls, 2)),
+            "MOVE UP, under the title"
+        );
         let (lines, _) = m.lines(&s, &sc);
         assert!(lines[2].starts_with("MOVE UP "), "{lines:?}");
-        assert!(lines[2].contains("<W>") && lines[2].contains(" UP "), "{}", lines[2]);
+        assert!(
+            lines[2].contains("<W>") && lines[2].contains(" UP "),
+            "{}",
+            lines[2]
+        );
         // the second key, then Enter: waiting
         m.key(Key::Right, &mut s);
         assert_eq!(m.key(Key::Enter, &mut s), Outcome::None);
@@ -2238,7 +2292,10 @@ mod tests {
         // E onto MOVE UP's second key: TURN VIEW RIGHT gets the arrow
         m.key(Key::Enter, &mut s);
         assert_eq!(m.capture(KeyCode::KeyE, &mut s), Outcome::KeysChanged);
-        assert_eq!(s.keys.keys(A::MoveUp), [Some(KeyCode::KeyW), Some(KeyCode::KeyE)]);
+        assert_eq!(
+            s.keys.keys(A::MoveUp),
+            [Some(KeyCode::KeyW), Some(KeyCode::KeyE)]
+        );
         assert_eq!(s.keys.keys(A::TurnRight), [Some(KeyCode::ArrowUp), None]);
         assert_eq!(m.notice.as_deref(), Some("E TAKEN FROM TURN VIEW RIGHT"));
         // the game menu's key and Enter can't be taken
@@ -2271,7 +2328,9 @@ mod tests {
         assert_eq!(m.control_at(p, sel), Some(Control::Fixed(FIXED.len() - 1)));
         let (lines, style) = m.lines(&s, &sc);
         assert!(lines[sel].starts_with("ZOOM ") && lines[sel].trim_end().ends_with(" WHEEL"));
-        let ui::Style::Menu { dim, .. } = style else { panic!() };
+        let ui::Style::Menu { dim, .. } = style else {
+            panic!()
+        };
         assert!(dim & (1 << sel) != 0, "greyed");
         m.key(Key::Enter, &mut s);
         assert!(!m.capturing());

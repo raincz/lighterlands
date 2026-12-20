@@ -611,7 +611,11 @@ fn members_pass_through_each_other() {
             w.party[0].target.is_none() && w.party[1].target.is_none()
         })
         .unwrap();
-        assert_eq!(w.party[0].body.x, x0 - 2 * CELL, "pathfinding {pathfinding}");
+        assert_eq!(
+            w.party[0].body.x,
+            x0 - 2 * CELL,
+            "pathfinding {pathfinding}"
+        );
         assert_eq!(w.party[1].body.x, x0, "pathfinding {pathfinding}");
         assert_eq!(w.party[1].body.y, y0, "straight, not around");
     }
@@ -920,7 +924,12 @@ fn the_party_follows_through_a_doorway() {
                     .filter(|(_, m)| !through(m))
                     .map(|(k, m)| (k, (m.body.x, m.body.y)))
                     .collect();
-                assert!(behind.is_empty(), "from {:?} to {:?}: {behind:?} behind", (sx, sy), (tx, ty));
+                assert!(
+                    behind.is_empty(),
+                    "from {:?} to {:?}: {behind:?} behind",
+                    (sx, sy),
+                    (tx, ty)
+                );
             }
         }
     }

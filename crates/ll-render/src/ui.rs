@@ -118,7 +118,11 @@ pub fn buttons_line(left: &str, right: &str, width: usize) -> (String, usize) {
     let centre = |t: &str, w: usize, toward_left: bool| {
         let n = t.chars().count();
         let spare = w.saturating_sub(n);
-        let l = if toward_left { spare.div_ceil(2) } else { spare / 2 };
+        let l = if toward_left {
+            spare.div_ceil(2)
+        } else {
+            spare / 2
+        };
         format!("{:l$}{t}{:r$}", "", "", r = spare - l)
     };
     let line = format!(
@@ -926,7 +930,8 @@ fn compose_menu(
             if let Some(f) = font {
                 let cut = s.col.min(line.chars().count());
                 let left: String = line.chars().take(cut).collect();
-                let right: String = format!("{:cut$}{}", "", line.chars().skip(cut).collect::<String>());
+                let right: String =
+                    format!("{:cut$}{}", "", line.chars().skip(cut).collect::<String>());
                 for (half, text) in [(false, left), (true, right)] {
                     let ink = match (s.lit == Some(half), s.dim[half as usize]) {
                         (true, true) => p.band_dim,
@@ -1343,7 +1348,10 @@ mod tests {
         assert_eq!((l[..div].trim(), l[div + 1..].trim()), ("NO", "YES"));
         let (l, div) = buttons_line("QUICK START", "NEW PARTY", 25);
         assert_eq!((l.len(), div), (25, 12));
-        assert_eq!((l[..div].trim(), l[div + 1..].trim()), ("QUICK START", "NEW PARTY"));
+        assert_eq!(
+            (l[..div].trim(), l[div + 1..].trim()),
+            ("QUICK START", "NEW PARTY")
+        );
     }
     use super::*;
 

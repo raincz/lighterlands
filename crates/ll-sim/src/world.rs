@@ -569,7 +569,9 @@ impl Rate {
     pub fn period(self, period: u32, awake: u32) -> Option<u32> {
         match self {
             Rate::Retail => Some(period.max(1)),
-            Rate::Every(n) => Some(((period as u64 * n as u64) / awake.max(1) as u64).max(1) as u32),
+            Rate::Every(n) => {
+                Some(((period as u64 * n as u64) / awake.max(1) as u64).max(1) as u32)
+            }
             Rate::Never => None,
         }
     }

@@ -84,8 +84,14 @@ fn only_visible_floor_is_clicked() {
     };
     let sight = Sight::of(&w, 0);
     assert!(sight.floor(Vec2::new(6.5, 0.5), false).is_some(), "6 cells");
-    assert!(sight.floor(Vec2::new(12.5, 0.5), false).is_some(), "12 cells");
-    assert!(sight.floor(Vec2::new(12.5, 12.5), false).is_some(), "12 diagonal");
+    assert!(
+        sight.floor(Vec2::new(12.5, 0.5), false).is_some(),
+        "12 cells"
+    );
+    assert!(
+        sight.floor(Vec2::new(12.5, 12.5), false).is_some(),
+        "12 diagonal"
+    );
     assert_eq!(sight.floor(Vec2::new(13.5, 0.5), false), None, "13 cells");
     assert_eq!(
         sight.floor(Vec2::new(-0.5, 0.5), false),

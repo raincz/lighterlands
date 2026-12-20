@@ -826,7 +826,11 @@ impl World {
                 // in step with the player's LIGHT rate (`World::balance`): the hold scaled as
                 // a torch's period is (off: it holds while `light_tick` sees it off)
                 let burn = self.rules.rules().torch.burn_ticks;
-                let ticks = self.balance.light.period(l.ticks.max(0) as u32, burn).unwrap_or(1);
+                let ticks = self
+                    .balance
+                    .light
+                    .period(l.ticks.max(0) as u32, burn)
+                    .unwrap_or(1);
                 let mb = &mut self.party[k];
                 mb.light = Some(match mb.light {
                     Some(s) => SpellLight {

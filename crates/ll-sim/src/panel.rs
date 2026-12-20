@@ -254,7 +254,9 @@ impl World {
         };
         let mut out = Vec::new();
         for slot in 0..crate::items::RING {
-            let Some(i) = self.slot(m, slot) else { continue };
+            let Some(i) = self.slot(m, slot) else {
+                continue;
+            };
             let o = &self.level.objects[i];
             if !(o.lit && o.glow.is_some()) {
                 continue;

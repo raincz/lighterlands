@@ -1207,11 +1207,18 @@ fn a_fixed_inventory_never_shifts() {
     let d = give(&mut w, 0, "tfood", 15, json!({"charges": 50}));
     let all = |w: &World| w.party[0].slots[..16].to_vec();
     let slots = |w: &World| -> Vec<Option<usize>> {
-        [HAND, 1, 2, 3, 15].iter().map(|&s| w.party[0].slots[s]).collect()
+        [HAND, 1, 2, 3, 15]
+            .iter()
+            .map(|&s| w.party[0].slots[s])
+            .collect()
     };
     let start = all(&w);
     // the user's example: [A] B C -> A [B] C -> A B [C]
-    assert_eq!(w.ring_gap(0), Some((None, Some(1))), "the hand at the first cell");
+    assert_eq!(
+        w.ring_gap(0),
+        Some((None, Some(1))),
+        "the hand at the first cell"
+    );
     w.rotate_ring(0, 1);
     assert_eq!(slots(&w), [Some(b), Some(a), Some(c), None, Some(d)]);
     assert_eq!(w.ring_gap(0), Some((Some(1), Some(2))));
@@ -1220,7 +1227,11 @@ fn a_fixed_inventory_never_shifts() {
     // right again: past the empty cells to d, the last
     w.rotate_ring(0, 1);
     assert_eq!(slots(&w), [Some(d), Some(a), Some(b), Some(c), None]);
-    assert_eq!(w.ring_gap(0), Some((Some(15), None)), "the hand at the last cell");
+    assert_eq!(
+        w.ring_gap(0),
+        Some((Some(15), None)),
+        "the hand at the last cell"
+    );
     // and round to the first: everything back where it started
     w.rotate_ring(0, 1);
     assert_eq!(all(&w), start, "a full round: no drift");
@@ -1248,12 +1259,19 @@ fn a_fixed_inventory_never_shifts() {
     assert!(w.move_slot(0, 2, HAND));
     assert_eq!(w.ring_gap(0), Some((None, Some(1))), "reset by the mouse");
     let after = all(&w);
-    assert_eq!((after[HAND], after[2]), (before[2], before[HAND]), "only the swap itself");
+    assert_eq!(
+        (after[HAND], after[2]),
+        (before[2], before[HAND]),
+        "only the swap itself"
+    );
     // retail, for comparison: the whole ring turns, every item moving a slot
     w.fixed_ring = false;
     let next = w.party[0].slots[1];
     w.rotate_ring(0, 1);
-    assert_eq!(w.party[0].slots[HAND], next, "retail: slot 1 to the hand, all shifted");
+    assert_eq!(
+        w.party[0].slots[HAND], next,
+        "retail: slot 1 to the hand, all shifted"
+    );
 }
 
 /// FIXED INVENTORY ORDER in Shadoworlds: slot 1 is the off-hand (a gun's barrel goes
@@ -1298,16 +1316,27 @@ fn a_used_item_hands_back_to_the_weapon() {
         let start = w.party[0].slots[..16].to_vec();
         assert!(w.ring_hand_from(0, 3));
         assert_eq!(w.party[0].slots[HAND], Some(key));
-        assert_eq!(w.party[0].slots[3], Some(sword), "the sword waits in the key's slot");
+        assert_eq!(
+            w.party[0].slots[3],
+            Some(sword),
+            "the sword waits in the key's slot"
+        );
         if spent {
             // used up (eaten: the same consumption as a key in its lock, `consume_item`): the
             // sword comes back
             assert!(w.consume(0, HAND));
             let s = &w.party[0].slots;
-            assert_eq!((s[HAND], s[1], s[3], s[5]), (Some(sword), Some(a), None, Some(b)));
+            assert_eq!(
+                (s[HAND], s[1], s[3], s[5]),
+                (Some(sword), Some(a), None, Some(b))
+            );
         } else {
             w.rotate_ring(0, 1);
-            assert_eq!(w.party[0].slots[..16].to_vec(), start, "one arrow: as before");
+            assert_eq!(
+                w.party[0].slots[..16].to_vec(),
+                start,
+                "one arrow: as before"
+            );
         }
     }
 }

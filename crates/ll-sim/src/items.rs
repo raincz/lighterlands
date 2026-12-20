@@ -1022,7 +1022,11 @@ impl World {
     /// The first pack slot of the fixed ring: 1, or 2 where slot 1 is an off-hand
     /// (Shadoworlds: a gun's barrel goes there, `crate::guns`).
     fn ring_first(&self) -> usize {
-        if self.rules.rules().guns.is_some() { 2 } else { 1 }
+        if self.rules.rules().guns.is_some() {
+            2
+        } else {
+            1
+        }
     }
 
     /// Where the hand points in the fixed ring (`Member::ring`; the user, 2026-12-20): the
@@ -2091,15 +2095,17 @@ impl World {
     pub(crate) fn consume_item(&mut self, i: usize) {
         // with FIXED INVENTORY ORDER a hand item used up is spent: the hand moves on to the
         // next item (`ring_evict`), where it stood read before it is cleared
-        let spent: Option<(usize, usize)> = self.fixed_ring.then(|| {
-            (0..self.party.len())
-                .find(|&m| {
-                    self.party[m].level == self.level.index
-                        && self.party[m].slots[HAND] == Some(i)
-                })
-                .map(|m| (m, self.ring_index(m)))
-        })
-        .flatten();
+        let spent: Option<(usize, usize)> = self
+            .fixed_ring
+            .then(|| {
+                (0..self.party.len())
+                    .find(|&m| {
+                        self.party[m].level == self.level.index
+                            && self.party[m].slots[HAND] == Some(i)
+                    })
+                    .map(|m| (m, self.ring_index(m)))
+            })
+            .flatten();
         // slots index their member's own level: only members here can hold object i
         let here = self.level.index;
         for mb in self.party.iter_mut().filter(|mb| mb.level == here) {

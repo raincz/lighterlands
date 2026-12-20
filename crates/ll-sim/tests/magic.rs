@@ -148,7 +148,11 @@ fn only_visible_cells_are_cast_at() {
         return;
     };
     let s = scroll(&mut w, 0, 0, LIGHTENING);
-    assert_eq!(cast_at(&mut w, 23.5, 7.5), CastClick::Refused, "13 cells east");
+    assert_eq!(
+        cast_at(&mut w, 23.5, 7.5),
+        CastClick::Refused,
+        "13 cells east"
+    );
     assert!(!w.casting(0));
     assert_eq!(w.level.objects[s].charges, 50);
     // behind a wall (S9)
@@ -1051,7 +1055,10 @@ fn the_light_rate_sets_the_light_spell_s_hold() {
         holds.push((l.hold, l.full));
     }
     assert!(holds[0].0 > 10, "{holds:?}");
-    assert!(holds[1].0.abs_diff(2 * holds[0].0) <= 2, "twice the hold: {holds:?}");
+    assert!(
+        holds[1].0.abs_diff(2 * holds[0].0) <= 2,
+        "twice the hold: {holds:?}"
+    );
     assert_eq!(holds[0].1, holds[1].1, "the same brightness");
     let Some(mut w) = caster(10.5, 7.5, 4) else {
         return;
@@ -1084,7 +1091,10 @@ fn the_light_spell_lights_the_panel_s_flame() {
     assert!(w.gives_light(0), "the spell lights the flame");
     let s = w.light_status(0);
     assert_eq!(s.len(), 1, "{s:?}");
-    assert!(s[0].starts_with("LIGHT SPELL: ABOUT ") && s[0].ends_with(" LEFT"), "{s:?}");
+    assert!(
+        s[0].starts_with("LIGHT SPELL: ABOUT ") && s[0].ends_with(" LEFT"),
+        "{s:?}"
+    );
     // a lit torch beside it: a line each, the torch first
     let t = common::give(&mut w, 0, "ttorch", 1, serde_json::json!({"charges": 30}));
     w.level.objects[t].lit = true;
