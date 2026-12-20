@@ -2236,7 +2236,13 @@ fn build_sprites(
         }
         // The wall an object hangs on comes from its position (placement); if its frame has a
         // straightened copy whose slant agrees, draw that as a plain rectangle on the wall.
-        let (mode, anchor, offset) = placement(o, info.lies_flat);
+        let (mode, anchor, mut offset) = placement(o, info.lies_flat);
+        // creatures (members, monsters) stand in front of the objects where they stand (a
+        // chest they pick up, an item they walk over), their poses included: else the two
+        // upright cards are coplanar and the depth test flickers between them
+        if mode == 0 && (look.is_some() || o.beh.monster) {
+            offset = CREATURE_OFFSET;
+        }
         // The frame's offsets are relative to the object's position; a wall decal is anchored
         // on its wall line instead (e.g. x.875 → the edge at x + 1). Re-express the image
         // relative to the anchor: (sx, sy) is the anchor's original screen offset from the
@@ -2442,6 +2448,11 @@ fn placement(o: &ll_sim::Object, lies_flat: bool) -> (u32, [f32; 3], f32) {
     }
     (0, [x, 0.0, y], 0.02)
 }
+
+/// How far toward the camera (cells) a creature's upright card stands: in front of an
+/// upright object's (`placement`: 0.02) at the same spot. The shader also lifts the part of
+/// its picture that lies on the floor above every floor layer (`place`, mode 0).
+const CREATURE_OFFSET: f32 = 0.04;
 
 /// Sprite flag (`extra.w`): 1 = doors stay in the cutaway (they show their outline frame).
 fn keep_flag(o: &ll_sim::Object) -> f32 {

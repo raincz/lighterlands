@@ -328,7 +328,11 @@ fn place(mode: i32, anchor: vec3<f32>, px: vec2<f32>, off: f32) -> vec3<f32> {
     // Sprites crossing the ground line are split into two instances, so each stays planar.
     let side = anchor + g.cam_right.xyz * (px.x * g.params.x) + g.cam_back.xyz * off;
     if (px.y < 0.0) {
-        return side + g.cam_back.xyz * (-px.y * g.params.y * 1.7320508) + vec3<f32>(0.0, 0.003, 0.0);
+        // the flat-lying base: an object's at 0.003 (over floor fixtures, under floor decals);
+        // a creature's (off 0.04, render.rs CREATURE_OFFSET) at 0.005, over everything on
+        // the floor, so a member on a chest's spot never flickers against its base
+        let foot = select(0.003, 0.005, off > 0.03);
+        return side + g.cam_back.xyz * (-px.y * g.params.y * 1.7320508) + vec3<f32>(0.0, foot, 0.0);
     }
     return side + vec3<f32>(0.0, px.y * g.params.y, 0.0);
 }
