@@ -779,7 +779,15 @@ impl World {
                 {
                     self.monster_alert(i, m);
                 }
+                // a melee attacker on its way to its side of the creature it attacks goes
+                // around it at once (`World::attack_side`)
+                let to_side = self.party[m].attack.is_some_and(|a| a.side.is_some());
                 match creature {
+                    Some(i) if routed && attacked == Some(i) && to_side => {
+                        let o = &self.level.objects[i];
+                        let around = [((o.x, o.y), collision::half_extents(o))];
+                        self.reroute(m, &around);
+                    }
                     Some(i) if routed && attacked != Some(i) => {
                         let mb = &mut self.party[m];
                         mb.waited = mb.waited.saturating_add(1);

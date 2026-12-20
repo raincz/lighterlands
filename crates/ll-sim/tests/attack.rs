@@ -1170,3 +1170,58 @@ fn walking_off_from_a_fight() {
     w.step();
     assert_eq!(w.party[0].body.anim.script, 0, "standing");
 }
+
+/// With PATHFINDING, attackers spread around their creature (`World::attack_side`): four
+/// ordered onto one from the same side end on four sides of it, each touching it, none on
+/// top of another, all swinging (the user, 2026-12-20: a gang-up from all directions, not
+/// the party in one spot now that members pass through each other).
+#[test]
+fn attackers_spread_around_the_creature() {
+    let Some(mut w) = common::synthetic(ROOM) else {
+        return;
+    };
+    let r = w.rules.rules().clone();
+    w.party = (r.party.template.iter().enumerate())
+        .map(|(n, t)| {
+            let mut mb = w.new_member(t, 0, common::at(2.5 + n as f32 * 0.5), common::at(4.5));
+            mb.sheet.hp = 999;
+            mb
+        })
+        .collect();
+    let i = monster(&mut w, "monster5", 7.5, 4.5, json!({"hp": 3000}));
+    w.level.objects[i].frozen = true;
+    for m in 0..4 {
+        assert!(w.order_attack(m, i));
+    }
+    for _ in 0..200 {
+        w.step();
+    }
+    let o = &w.level.objects[i];
+    let mut sides = Vec::new();
+    for (m, mb) in w.party.iter().enumerate() {
+        let side = mb.attack.and_then(|a| a.side);
+        assert!(side.is_some(), "member {m} took a side");
+        sides.push(side);
+        assert!(w.in_melee_reach(m, i), "member {m} in reach");
+        assert!(mb.attack.and_then(|a| a.swing).is_some() || mb.blows > 0, "member {m} swings");
+        let rel = (mb.body.x - o.x, mb.body.y - o.y);
+        for (k, other) in w.party.iter().enumerate().skip(m + 1) {
+            assert_ne!((mb.body.x, mb.body.y), (other.body.x, other.body.y), "{m} on {k}, {rel:?}");
+        }
+    }
+    sides.sort();
+    sides.dedup();
+    assert_eq!(sides.len(), 4, "four sides: {sides:?}");
+    // with PATHFINDING off: retail's walk straight at it, no sides
+    let Some(mut w) = common::wizard_in(ROOM, 4.5, 4.5) else {
+        return;
+    };
+    w.pathfinding = false;
+    let i = monster(&mut w, "monster5", 7.5, 4.5, json!({"hp": 3000}));
+    w.level.objects[i].frozen = true;
+    w.order_attack(0, i);
+    for _ in 0..60 {
+        w.step();
+    }
+    assert_eq!(w.party[0].attack.and_then(|a| a.side), None);
+}

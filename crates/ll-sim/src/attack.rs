@@ -3,8 +3,9 @@
 //! arrows. Monster blows on the party, missiles and area damage are in `crate::combat`.
 //!
 //! **Melee.** An attack order on a creature (`World::order_attack`, retail command 6) walks
-//! the member to it in a straight line (no pathfinding yet: design.md, Controls), following
-//! it as it moves, for as long as it lives. In reach, the member swings with the weapon in
+//! the member to it, following it as it moves, for as long as it lives: with PATHFINDING to
+//! a side of it no other attacker has taken (`World::attack_side`), so a party ganging up
+//! surrounds it; off, straight at it (retail). In reach, the member swings with the weapon in
 //! its hand (16 ticks a swing, the blow at 11) or punches with an empty hand (14, the blow at
 //! 3). Each blow: combat XP +20, the weapon worn 1 in 4 blows (never below 1), then, with the
 //! creature still in reach, `monster_alert` and the to-hit roll; a hit does the rules' damage
@@ -79,7 +80,28 @@ pub struct Attack {
     /// Shadoworlds: a gun volley (`crate::guns`).
     #[serde(default)]
     pub gun: Option<crate::guns::Volley>,
+    /// Melee: the side of the creature it takes (an index into `SIDES`), so attackers
+    /// spread around it instead of piling up where they arrive (`World::attack_side`).
+    #[serde(default)]
+    pub side: Option<u8>,
 }
+
+/// The eight sides of a creature a melee attacker can take: the four beside it, then the
+/// four diagonal (axis signs).
+const SIDES: [(i32, i32); 8] = [
+    (-1, 0),
+    (1, 0),
+    (0, -1),
+    (0, 1),
+    (-1, -1),
+    (1, -1),
+    (-1, 1),
+    (1, 1),
+];
+
+/// How far apart an attacker's box stays from its creature's at its side: touching, as a
+/// walk into it ends.
+const SIDE_GAP: i32 = 0;
 
 /// A swing (script 2) or punch (script `$12`) under way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -104,6 +126,7 @@ impl Attack {
             last: false,
             stop: false,
             gun: None,
+            side: None,
         }
     }
 }
@@ -372,16 +395,96 @@ impl World {
                 return false;
             }
         }
-        if self.in_melee_reach(m, i) {
+        // its side of the creature (attackers spread around it), and whether it stands on
+        // another member here: then it walks on to its side, unless it can't get there
+        let side = self.attack_side(m, i);
+        let mb = &self.party[m];
+        let crowded = self.party.iter().enumerate().any(|(k, other)| {
+            k != m
+                && other.level == mb.level
+                && other.alive()
+                && !other.body.hidden
+                && collision::overlap(
+                    (mb.body.x, mb.body.y),
+                    collision::half_extents(&mb.body),
+                    (other.body.x, other.body.y),
+                    collision::half_extents(&other.body),
+                )
+        });
+        let at_side = side.is_some_and(|p| p == (mb.body.x, mb.body.y));
+        if self.in_melee_reach(m, i) && (!crowded || side.is_none() || at_side || mb.stalled) {
             self.start_swing(m, i);
             return true;
         }
-        // walk to it: its position is the walk target every tick (`$102B8`); the walk's
-        // bump into it alerts it (`party_bump_creature` `$10CB4`)
+        // walk to it: its side, else its position, is the walk target every tick (`$102B8`);
+        // the walk's bump into it alerts it (`party_bump_creature` `$10CB4`)
         let o = &self.level.objects[i];
-        let to = (snap(o.x), snap(o.y));
+        let to = side.unwrap_or((snap(o.x), snap(o.y)));
         self.party[m].target = Some(to);
         false
+    }
+
+    /// Where member `m` stands to attack creature `i`: the side it took, if it is still
+    /// free, else the nearest free side (`SIDES`), taken. A side is free where the member's
+    /// box stands clear of walls and solids, the creature in reach, and no other member
+    /// attacking it has taken it, nor stands there. None when no side is free (the member
+    /// then walks at the creature, as retail's). With PATHFINDING only (off: retail's walk
+    /// straight at it).
+    fn attack_side(&mut self, m: usize, i: usize) -> Option<(i32, i32)> {
+        if !self.pathfinding {
+            return None;
+        }
+        let o = self.level.objects.get(i)?;
+        let (c, ch) = ((o.x, o.y), collision::half_extents(o));
+        let mb = &self.party[m];
+        let (pos, half) = ((mb.body.x, mb.body.y), collision::half_extents(&mb.body));
+        let spot = |s: usize| {
+            let (dx, dy) = SIDES[s];
+            (
+                c.0 + dx * (ch.0 + half.0 + SIDE_GAP),
+                c.1 + dy * (ch.1 + half.1 + SIDE_GAP),
+            )
+        };
+        let taken: Vec<u8> = (self.party.iter().enumerate())
+            .filter(|&(k, other)| k != m && other.level == mb.level)
+            .filter_map(|(_, other)| other.attack.filter(|a| a.target == Some(i))?.side)
+            .collect();
+        let free = |s: usize| {
+            let p = spot(s);
+            !taken.contains(&(s as u8))
+                && bodies_in_reach(&self.level, p, half, c, ch)
+                && collision::probe(
+                    &self.level,
+                    &self.party,
+                    Mover::Member(m),
+                    p,
+                    pos,
+                    half,
+                    |k, _| k != i,
+                    |_| {},
+                )
+                .is_none()
+                && !(self.party.iter().enumerate()).any(|(k, other)| {
+                    k != m
+                        && other.level == mb.level
+                        && other.alive()
+                        && !other.body.hidden
+                        && other.attack.is_none_or(|a| a.target != Some(i))
+                        && collision::overlap(
+                            p,
+                            half,
+                            (other.body.x, other.body.y),
+                            collision::half_extents(&other.body),
+                        )
+                })
+        };
+        let kept = mb.attack.and_then(|a| a.side).map(usize::from).filter(|&s| free(s));
+        let dist = |p: (i32, i32)| (p.0 - pos.0).abs().max((p.1 - pos.1).abs());
+        let side = kept.or_else(|| (0..SIDES.len()).filter(|&s| free(s)).min_by_key(|&s| dist(spot(s))));
+        if let Some(a) = self.party[m].attack.as_mut() {
+            a.side = side.map(|s| s as u8);
+        }
+        side.map(spot)
     }
 
     /// A melee attack walk whose step from `from` to `to` was blocked: where the member can
