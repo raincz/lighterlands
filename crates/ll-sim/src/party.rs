@@ -120,6 +120,11 @@ pub struct Member {
     /// The party's follow walked it: when it and the leader come to rest, it takes the
     /// leader's facing, once (`World::follow_face`, D-C20).
     pub face_leader: bool,
+    /// FIXED INVENTORY ORDER (`World::fixed_ring`): where the hand floats between the pack
+    /// slots (just before slot `at`) and the item the ring left in it; any other hand
+    /// content puts it back before the first slot (`World::ring_index`).
+    #[serde(default)]
+    pub ring: Ring,
     /// It followed the leader last tick: with PATHFINDING it keeps following out of the
     /// leader's sight (`World::follows`, D-C19), so a doorway's corner doesn't lose it.
     #[serde(default)]
@@ -179,6 +184,14 @@ pub const STEP: [(i32, i32); 8] = [
     (-0x20, 0),
     (-0x20, -0x20),
 ];
+
+/// Where the hand floats (`Member::ring`; FIXED INVENTORY ORDER): just before pack slot
+/// `at`, valid while the hand holds `item`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct Ring {
+    pub at: u8,
+    pub item: Option<usize>,
+}
 
 /// Ticks a routed walk waits for a creature in its way before it goes around it.
 const CREATURE_WAIT: u8 = 8;
@@ -271,6 +284,7 @@ impl Member {
             heading_hold: false,
             face_leader: false,
             trailing: false,
+            ring: Ring::default(),
             gun_burst: false,
             gun_reload: 0,
             sleep_pose: false,

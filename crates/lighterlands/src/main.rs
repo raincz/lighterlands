@@ -815,6 +815,10 @@ fn run() -> Result<()> {
     let saved = path.as_deref().map(Settings::load).unwrap_or_default();
     let session = session_settings(&args, &saved);
     if let Some(out) = &args.shot {
+        // the settings that change how the world plays, before anything acts in it
+        world.pathfinding = session.pathfinding();
+        world.balance = session.balance();
+        world.fixed_ring = session.fixed_inventory();
         // the presses before the ticks, as a player's would come
         let mut controls = vec![Control::default(); world.party.len()];
         // the leader's ground, faded in (D-V18)
@@ -863,8 +867,6 @@ fn run() -> Result<()> {
         cam.cut_ahead = cut_way(&world);
         let reach = session.give_reach();
         world.rules.rules_mut().items.give_reach = [reach, reach];
-        world.pathfinding = session.pathfinding();
-        world.balance = session.balance();
         let size = args.size.unwrap_or(session.window_size());
         let (w, h) = size;
         cam.zoom = ll_input::default_zoom(h as f32);
@@ -1916,8 +1918,8 @@ fn button_hint(world: &World, m: usize, b: Button, mode: Option<Mode>) -> &'stat
         .and_then(|o| o.item_kind());
     let attack = mode == Some(Mode::AttackUse);
     match b {
-        Button::RingForward => "NEXT ITEM",
-        Button::RingBack => "PREVIOUS ITEM",
+        Button::RingForward => world.ring_arrow_hint(true),
+        Button::RingBack => world.ring_arrow_hint(false),
         Button::Walk => "WALK",
         Button::Formation => "LEAD THE PARTY",
         Button::AttackUse => "ATTACK OR USE",
@@ -2878,6 +2880,7 @@ impl App {
         self.world.footsteps = self.settings.footsteps();
         self.world.pathfinding = self.settings.pathfinding();
         self.world.balance = self.settings.balance();
+        self.world.fixed_ring = self.settings.fixed_inventory();
         let v = (
             self.settings.get(Id::MusicVolume),
             self.settings.get(Id::EffectsVolume),
@@ -2983,7 +2986,7 @@ impl App {
             Target::Ring(n) => {
                 if now - h.last >= player_panel::HOLD {
                     h.last = now;
-                    self.world.rotate_ring(h.member, n);
+                    self.world.ring_arrow(h.member, n > 0);
                 }
             }
             _ => self.sheet_hold = None,
@@ -3827,7 +3830,7 @@ impl App {
         // Shadoworlds' strip: the figure's parts and the leader's ring arrows
         match self.strip_hit(c) {
             Some(strip::Hit::Figure(Some(b))) => {
-                return Some((strip::button_hint(b).to_string(), c));
+                return Some((strip::button_hint(&self.world, b).to_string(), c));
             }
             Some(_) => return None,
             None => {}
@@ -4128,7 +4131,7 @@ impl App {
                 w.set_asleep(m, !asleep);
             }
             Target::Ring(n) => {
-                w.rotate_ring(m, n);
+                w.ring_arrow(m, n > 0);
                 self.sheet_hold = Some(SheetHold {
                     member: m,
                     target: t,

@@ -255,6 +255,7 @@ impl World {
             footsteps: s.footsteps,
             pathfinding: s.pathfinding,
             balance: crate::world::Balance::default(),
+            fixed_ring: false,
             read: s.read,
         })
     }

@@ -926,7 +926,7 @@ impl World {
         match act {
             Act::Take(i) => self.pickup(m, i),
             Act::Put(x, y) => {
-                if let Some(i) = self.shift_out(m) {
+                if let Some(i) = self.hand_out(m) {
                     self.lay_down(i, x, y);
                 }
             }
@@ -1005,6 +1005,128 @@ impl World {
         self.carry_sync();
     }
 
+    /// Take the hand item out of the ring, as it is spent (put down, hung, thrown, dropped):
+    /// retail's shift (`shift_out`), or with FIXED INVENTORY ORDER an eviction: the next
+    /// item in line comes into the hand, its slot left empty (`ring_evict`).
+    fn hand_out(&mut self, m: usize) -> Option<usize> {
+        if !self.fixed_ring {
+            return self.shift_out(m);
+        }
+        // where the hand is, read while it still holds the item the ring left in it
+        let at = self.ring_index(m);
+        let i = self.party.get_mut(m)?.slots[HAND].take()?;
+        self.ring_evict(m, at);
+        Some(i)
+    }
+
+    /// The first pack slot of the fixed ring: 1, or 2 where slot 1 is an off-hand
+    /// (Shadoworlds: a gun's barrel goes there, `crate::guns`).
+    fn ring_first(&self) -> usize {
+        if self.rules.rules().guns.is_some() { 2 } else { 1 }
+    }
+
+    /// Where the hand points in the fixed ring (`Member::ring`; the user, 2026-12-20): the
+    /// carried things are 16 cells in a fixed order, the hand a pointer to one of them, the
+    /// pack drawing the others in order. Kept as the slot after the hand, `first..=RING`:
+    /// `first` the first cell (the default), `RING` the last (after pack slot 15). Pack
+    /// slots before the hand hold the cells before it, the rest their own. The hand goes
+    /// back to the first cell when it holds anything else than the ring left in it (any
+    /// handling of it with the mouse): every pack slot keeps what it shows, the cells
+    /// renumbered around it.
+    pub fn ring_index(&self, m: usize) -> usize {
+        let first = self.ring_first();
+        self.party.get(m).map_or(first, |mb| {
+            let at = mb.ring.at as usize;
+            if mb.slots[HAND] == mb.ring.item && (first..=RING).contains(&at) {
+                at
+            } else {
+                first
+            }
+        })
+    }
+
+    /// Where the hand sits between the pack slots, for the sheet's marker (FIXED INVENTORY
+    /// ORDER): the slot before it and the slot after it (none at either end).
+    pub fn ring_gap(&self, m: usize) -> Option<(Option<usize>, Option<usize>)> {
+        if !self.fixed_ring || m >= self.party.len() {
+            return None;
+        }
+        let at = self.ring_index(m);
+        let first = self.ring_first();
+        Some(((at > first).then(|| at - 1), (at < RING).then_some(at)))
+    }
+
+    /// The hand's item and place as the ring left them (`ring_index`).
+    fn ring_set(&mut self, m: usize, at: usize) {
+        let mb = &mut self.party[m];
+        mb.ring = crate::party::Ring {
+            at: at as u8,
+            item: mb.slots[HAND],
+        };
+    }
+
+    /// The pointer one cell on (`dir` +1) or back: the hand item swaps with the pack slot
+    /// it passes; from the last cell on to the first (or back), the hand passes everything,
+    /// so every slot takes its neighbour's item and the pack is as it was at the first cell.
+    /// The new place.
+    fn ring_move(&mut self, m: usize, at: usize, dir: i32) -> usize {
+        let first = self.ring_first();
+        let mb = &mut self.party[m];
+        let cells: Vec<usize> = std::iter::once(HAND).chain(first..RING).collect();
+        if dir >= 0 {
+            if at < RING {
+                mb.slots.swap(HAND, at);
+                return at + 1;
+            }
+            // last cell to first: hand <- first slot, each slot <- the next, last <- hand
+            let items: Vec<_> = cells.iter().map(|&s| mb.slots[s]).collect();
+            for (k, &s) in cells.iter().enumerate() {
+                mb.slots[s] = items[(k + 1) % items.len()];
+            }
+            first
+        } else {
+            if at > first {
+                mb.slots.swap(HAND, at - 1);
+                return at - 1;
+            }
+            // first cell back to last: the inverse
+            let items: Vec<_> = cells.iter().map(|&s| mb.slots[s]).collect();
+            let n = items.len();
+            for (k, &s) in cells.iter().enumerate() {
+                mb.slots[s] = items[(k + n - 1) % n];
+            }
+            RING
+        }
+    }
+
+    /// The hand emptied as its item was spent: the pointer moves on to the next carried
+    /// item (empty cells passed); the cell left empty shows as an empty pack slot. None
+    /// left, the hand stays empty.
+    fn ring_evict(&mut self, m: usize, at: usize) {
+        let mut at = at;
+        for _ in self.ring_first()..=RING {
+            at = self.ring_move(m, at, 1);
+            if self.party[m].slots[HAND].is_some() {
+                break;
+            }
+        }
+        self.ring_set(m, at);
+    }
+
+    /// One arrow step of the fixed ring (`dir` +1 right, −1 left): the pointer to the next
+    /// carried item that way (`ring_move`, empty cells passed). The cells keep their order,
+    /// so a full round brings every item back to the slot it started in.
+    fn ring_step(&mut self, m: usize, dir: i32) {
+        let mut at = self.ring_index(m);
+        for _ in self.ring_first()..=RING {
+            at = self.ring_move(m, at, dir);
+            if self.party[m].slots[HAND].is_some() {
+                break;
+            }
+        }
+        self.ring_set(m, at);
+    }
+
     /// Take the hand item out of the ring (`inv_shift_out` `$13DE8`): slots 1–15 move up,
     /// so slot 1 becomes the hand.
     fn shift_out(&mut self, m: usize) -> Option<usize> {
@@ -1050,7 +1172,7 @@ impl World {
             Some(i) if self.can_mount(i, x, y) => {}
             _ => return,
         }
-        let Some(i) = self.shift_out(m) else {
+        let Some(i) = self.hand_out(m) else {
             return;
         };
         let o = &mut self.level.objects[i];
@@ -1072,7 +1194,7 @@ impl World {
             return false;
         }
         let i = if s == HAND {
-            self.shift_out(m)
+            self.hand_out(m)
         } else {
             self.party[m].slots[s].take()
         };
@@ -1298,11 +1420,40 @@ impl World {
     }
 
     /// Rotate member `m`'s ring (slots 0–15, empty ones too) by `steps`: positive moves
-    /// every item one slot down, so slot 1 becomes the hand (panel buttons 0 and 1).
+    /// every item one slot down, so slot 1 becomes the hand (panel buttons 0 and 1). With
+    /// FIXED INVENTORY ORDER the pack stays put: a step per `steps` of the fixed ring
+    /// (`ring_step`).
     pub fn rotate_ring(&mut self, m: usize, steps: i32) {
+        if self.fixed_ring {
+            if m < self.party.len() {
+                for _ in 0..steps.unsigned_abs() {
+                    self.ring_step(m, steps.signum());
+                }
+            }
+            return;
+        }
         if let Some(mb) = self.party.get_mut(m) {
             let n = steps.rem_euclid(RING as i32) as usize;
             mb.slots[..RING].rotate_left(n);
+        }
+    }
+
+    /// A ring arrow on a panel or sheet: `forward` the one that brings retail's slot 1 into
+    /// the hand (the pack sliding toward it). With FIXED INVENTORY ORDER the pack stands
+    /// still and the hand's pointer travels across it, so the arrows read the other way: the
+    /// forward arrow takes the previous item (the user, 2026-12-20). The keys PREVIOUS /
+    /// NEXT ITEM mean pack order and call `rotate_ring` straight.
+    pub fn ring_arrow(&mut self, m: usize, forward: bool) {
+        let step = if forward == self.fixed_ring { -1 } else { 1 };
+        self.rotate_ring(m, step);
+    }
+
+    /// What ring arrow `forward` brings into the hand, for its hint (`ring_arrow`).
+    pub fn ring_arrow_hint(&self, forward: bool) -> &'static str {
+        if forward == self.fixed_ring {
+            "PREVIOUS ITEM"
+        } else {
+            "NEXT ITEM"
         }
     }
 
@@ -1595,7 +1746,7 @@ impl World {
     /// `cmd_throw` (`$135BA`): face the point, take the hand item out of the ring and send
     /// it at 0x40 a tick for `octlen(d) >> 6` ticks, capped by strength and weight.
     fn throw_hand(&mut self, m: usize, x: i32, y: i32) {
-        let Some(i) = self.shift_out(m) else {
+        let Some(i) = self.hand_out(m) else {
             return;
         };
         let (bx, by) = (self.party[m].body.x, self.party[m].body.y);

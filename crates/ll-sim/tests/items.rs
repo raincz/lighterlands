@@ -1185,3 +1185,95 @@ fn the_light_rate_sets_a_torch_s_burn() {
         }
     }
 }
+
+/// FIXED INVENTORY ORDER (`World::fixed_ring`, the user, 2026-12-20): the carried things
+/// are 16 cells in a fixed order and the hand a pointer to one of them; the pack shows the
+/// others in order. Right, the pointer moves to the next carried item (empty cells passed),
+/// the hand item showing in the slot it passes; from the last cell it goes round to the
+/// first and every item is back in the slot it started in: no drift, however often it goes
+/// round. Left is the inverse. Spending the hand item moves the pointer on, its cell left
+/// empty. Any mouse handling of the hand makes it the first cell again, nothing moving.
+/// Nothing is reserved: 16 places, as retail's.
+#[test]
+fn a_fixed_inventory_never_shifts() {
+    let Some(mut w) = common::wizard_in(ROOM, 4.5, 4.5) else {
+        return;
+    };
+    w.fixed_ring = true;
+    w.party[0].slots = Default::default();
+    let a = give(&mut w, 0, "tfood", HAND, json!({"charges": 50}));
+    let b = give(&mut w, 0, "tfood", 1, json!({"charges": 50}));
+    let c = give(&mut w, 0, "tfood", 2, json!({"charges": 50}));
+    let d = give(&mut w, 0, "tfood", 15, json!({"charges": 50}));
+    let all = |w: &World| w.party[0].slots[..16].to_vec();
+    let slots = |w: &World| -> Vec<Option<usize>> {
+        [HAND, 1, 2, 3, 15].iter().map(|&s| w.party[0].slots[s]).collect()
+    };
+    let start = all(&w);
+    // the user's example: [A] B C -> A [B] C -> A B [C]
+    assert_eq!(w.ring_gap(0), Some((None, Some(1))), "the hand at the first cell");
+    w.rotate_ring(0, 1);
+    assert_eq!(slots(&w), [Some(b), Some(a), Some(c), None, Some(d)]);
+    assert_eq!(w.ring_gap(0), Some((Some(1), Some(2))));
+    w.rotate_ring(0, 1);
+    assert_eq!(slots(&w), [Some(c), Some(a), Some(b), None, Some(d)]);
+    // right again: past the empty cells to d, the last
+    w.rotate_ring(0, 1);
+    assert_eq!(slots(&w), [Some(d), Some(a), Some(b), Some(c), None]);
+    assert_eq!(w.ring_gap(0), Some((Some(15), None)), "the hand at the last cell");
+    // and round to the first: everything back where it started
+    w.rotate_ring(0, 1);
+    assert_eq!(all(&w), start, "a full round: no drift");
+    for _ in 0..12 {
+        w.rotate_ring(0, 1);
+    }
+    assert_eq!(all(&w), start, "three more rounds: still none");
+    // left: the inverse, round the other way
+    w.rotate_ring(0, -1);
+    assert_eq!(slots(&w), [Some(d), Some(a), Some(b), Some(c), None]);
+    w.rotate_ring(0, 1);
+    assert_eq!(all(&w), start);
+    // put a down (spent): the pointer moves on to b, a's cell showing empty
+    w.order_put(0, at(5.5), at(4.5));
+    run_order(&mut w, 0, 200);
+    assert!(!w.level.objects[a].carried, "a put down");
+    assert_eq!(slots(&w), [Some(b), None, Some(c), None, Some(d)]);
+    // a new item while b is in the hand: into the first free slot, nothing reserved
+    let e = w.place("tfood", at(4.5), at(5.5), json!({"charges": 50}));
+    w.order_take(0, e);
+    run_order(&mut w, 0, 200);
+    assert_eq!(slots(&w), [Some(b), Some(e), Some(c), None, Some(d)]);
+    // mouse handling of the hand (a swap with slot 2): the first cell again, nothing moves
+    let before = all(&w);
+    assert!(w.move_slot(0, 2, HAND));
+    assert_eq!(w.ring_gap(0), Some((None, Some(1))), "reset by the mouse");
+    let after = all(&w);
+    assert_eq!((after[HAND], after[2]), (before[2], before[HAND]), "only the swap itself");
+    // retail, for comparison: the whole ring turns, every item moving a slot
+    w.fixed_ring = false;
+    let next = w.party[0].slots[1];
+    w.rotate_ring(0, 1);
+    assert_eq!(w.party[0].slots[HAND], next, "retail: slot 1 to the hand, all shifted");
+}
+
+/// FIXED INVENTORY ORDER in Shadoworlds: slot 1 is the off-hand (a gun's barrel goes
+/// there), so the arrows leave it alone and start at slot 2.
+#[test]
+fn a_fixed_inventory_leaves_shadoworlds_off_hand() {
+    let Some(data) = common::data(ll_sim::Game::Shadoworlds) else {
+        return;
+    };
+    let Some(base) = common::synthetic(ROOM) else {
+        return;
+    };
+    let mut w = World::with_level(data, base.level);
+    let r = w.rules.rules().clone();
+    w.party = vec![w.new_member(&r.party.template[0], 0, at(4.5), at(4.5))];
+    w.fixed_ring = true;
+    w.party[0].slots = Default::default();
+    let off = give(&mut w, 0, "tfood", 1, json!({"charges": 50}));
+    let next = give(&mut w, 0, "tfood", 2, json!({"charges": 50}));
+    w.rotate_ring(0, 1);
+    assert_eq!(w.party[0].slots[HAND], Some(next));
+    assert_eq!(w.party[0].slots[1], Some(off), "the off-hand stays");
+}

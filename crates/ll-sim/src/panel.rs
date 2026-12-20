@@ -185,7 +185,7 @@ impl World {
         let attack = mode == Some(Mode::AttackUse);
         match b {
             Button::RingForward | Button::RingBack => {
-                self.rotate_ring(m, if b == Button::RingForward { 1 } else { -1 });
+                self.ring_arrow(m, b == Button::RingForward);
                 None
             }
             Button::Walk => {

@@ -543,6 +543,10 @@ pub struct World {
     pub pathfinding: bool,
     /// The player's balancing (the front end's BALANCING page): retail's at the defaults.
     pub balance: Balance,
+    /// FIXED INVENTORY ORDER (an Enhancement; off here, retail's, unless the front end sets
+    /// it): the pack never shifts; the hand takes items from their slots and puts them back
+    /// (`World::rotate_ring`, `World::hand_out`).
+    pub fixed_ring: bool,
     /// A sign whose message a read reached (`World::order_read`, `take_read`).
     pub(crate) read: Option<usize>,
 }
@@ -624,6 +628,7 @@ impl World {
             footsteps: true,
             pathfinding: true,
             balance: Balance::default(),
+            fixed_ring: false,
             read: None,
         };
         w.sync_day_light();

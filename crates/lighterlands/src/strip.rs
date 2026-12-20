@@ -762,10 +762,10 @@ pub(crate) fn damage_badge(sheet: &mut Sheet, d: &DamageSpec, v: u32) -> Option<
 
 /// What the figure's part for button `b` does, for its hover hint (the head's examine; its
 /// held head lamp isn't modelled yet).
-pub fn button_hint(b: Button) -> &'static str {
+pub fn button_hint(world: &World, b: Button) -> &'static str {
     match b {
-        Button::RingForward => "NEXT ITEM",
-        Button::RingBack => "PREVIOUS ITEM",
+        Button::RingForward => world.ring_arrow_hint(true),
+        Button::RingBack => world.ring_arrow_hint(false),
         Button::Walk => "WALK",
         Button::Formation => "LEAD THE PARTY",
         Button::AttackUse => "ATTACK OR USE",

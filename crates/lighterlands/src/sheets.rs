@@ -1391,6 +1391,23 @@ impl Draw<'_> {
         }
     }
 
+    /// The worn shield's frame's lighter beige (its piece's brightest pixel), for the
+    /// hand's marker between the pack slots.
+    fn light_ink(&self) -> [u8; 3] {
+        self.art
+            .and_then(|a| a.image("slot_frame_portrait"))
+            .and_then(|img| {
+                img.rgba
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .filter(|p| p[3] > 127)
+                    .max_by_key(|p| p[0] as u32 + p[1] as u32 + p[2] as u32)
+                    .map(|p| [p[0], p[1], p[2]])
+            })
+            .unwrap_or(self.ink.label)
+    }
+
     /// Piece `name` in one colour (a lit frame).
     fn tinted(&mut self, name: &str, x: i32, y: i32, ink: [u8; 3]) -> bool {
         let Some(img) = self.art.and_then(|a| a.image(name)) else {
@@ -1476,6 +1493,17 @@ impl Draw<'_> {
                 _ => self.ink.rope,
             };
             corners(&mut self.c, x - 1, y - 1, 18, 18, ink);
+        }
+        // FIXED INVENTORY ORDER: the hand floats between two pack slots; the corners of
+        // theirs facing it wear the worn shield's lighter beige (the user, 2026-12-20)
+        if let Some((before, after)) = world.ring_gap(m).filter(|_| here && s != HAND) {
+            let ink = self.light_ink();
+            if before == Some(s) {
+                half_corners(&mut self.c, x - 1, y - 1, 18, 18, ink, true);
+            }
+            if after == Some(s) {
+                half_corners(&mut self.c, x - 1, y - 1, 18, 18, ink, false);
+            }
         }
         if let Some(i) = world.slot(m, s).filter(|_| here) {
             self.item(world, m, i, (x, y), held == Some(Place::Slot(s)));
@@ -1763,6 +1791,18 @@ pub(crate) fn storage_rows(world: &World, m: usize, spells: bool) -> Vec<(usize,
 }
 
 /// Retail's slot frame drawn plainly: the four corners of the box (x, y, w, h).
+/// The two corners of the box at (x, y) of size w×h on one side (`right`, else left), as
+/// `corners` draws them: the hand's marker between two pack slots.
+fn half_corners(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, ink: [u8; 3], right: bool) {
+    let (cx, dx) = if right { (x + w - 1, -1) } else { (x, 1) };
+    for (cy, dy) in [(y, 1), (y + h - 1, -1)] {
+        for k in 0..3 {
+            c.put(cx + dx * k, cy, ink);
+            c.put(cx, cy + dy * k, ink);
+        }
+    }
+}
+
 fn corners(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, ink: [u8; 3]) {
     for (cx, cy, dx, dy) in [
         (x, y, 1, 1),

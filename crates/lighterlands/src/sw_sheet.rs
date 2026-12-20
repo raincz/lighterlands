@@ -466,6 +466,16 @@ impl SwSheet {
         if !here {
             return;
         }
+        // FIXED INVENTORY ORDER: the hand floats between two pack slots; their sides facing
+        // it are drawn light
+        if let Some((before, after)) = world.ring_gap(m).filter(|_| s > 1) {
+            if before == Some(s) {
+                c.fill(at.0 + PITCH - 2, at.1, 2, PITCH, HOME_INK);
+            }
+            if after == Some(s) {
+                c.fill(at.0, at.1, 2, PITCH, HOME_INK);
+            }
+        }
         let Some(i) = world.slot(m, s) else { return };
         let Some(o) = world.level.objects.get(i) else {
             return;
@@ -482,6 +492,9 @@ impl SwSheet {
         }
     }
 }
+
+/// The sides of the two pack slots the hand floats between (FIXED INVENTORY ORDER).
+const HOME_INK: [u8; 3] = [170, 220, 170];
 
 /// A one-pixel rectangle outline.
 fn frame(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, ink: [u8; 3]) {

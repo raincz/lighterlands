@@ -100,6 +100,7 @@ pub enum Id {
     Pathfinding,
     GiveReach,
     ChestStorage,
+    FixedInventory,
     TacticalAction,
     RoutePreview,
     TickRate,
@@ -198,7 +199,7 @@ const VOLUMES: &[(&str, &str)] = &[
 ];
 
 /// Every setting, in menu order within its page.
-pub const SETTINGS: [Setting; 23] = [
+pub const SETTINGS: [Setting; 24] = [
     // read by main.rs (`App::apply_window`): at start and when changed
     Setting {
         id: Id::WindowMode,
@@ -399,6 +400,18 @@ pub const SETTINGS: [Setting; 23] = [
         choices: &[("on", "ON"), ("off", "OFF (RETAIL)")],
         default: 0,
         help: "CHESTS AND BOOKS OPEN ON A COMPACT SHEET",
+        inert: false,
+    },
+    // read by main.rs (`App::sound_settings`, into `World::fixed_ring`); design.md, Fixed
+    // inventory order
+    Setting {
+        id: Id::FixedInventory,
+        key: "fixed_inventory",
+        label: "FIXED INVENTORY ORDER",
+        group: Group::Enhancements,
+        choices: &[("on", "ON"), ("off", "OFF (RETAIL)")],
+        default: 0,
+        help: "THE PACK NEVER SHIFTS ITS ITEMS",
         inert: false,
     },
     // read by main.rs (`App::tactical`); design.md, Tactical action
@@ -639,6 +652,11 @@ impl Settings {
     }
 
     /// ROUTE PREVIEW (debug): the way a walk would take, under the pointer.
+    /// FIXED INVENTORY ORDER: the pack never shifts (`World::fixed_ring`).
+    pub fn fixed_inventory(&self) -> bool {
+        self.get(Id::FixedInventory) == 0
+    }
+
     /// TACTICAL ACTION: its key opens the plan (`tactics`).
     pub fn tactical_action(&self) -> bool {
         self.get(Id::TacticalAction) == 0
