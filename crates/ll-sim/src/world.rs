@@ -541,8 +541,47 @@ pub struct World {
     /// The party's walks find their way (`crate::path`, the PATHFINDING Enhancement, D-C3);
     /// off, they go straight as retail's.
     pub pathfinding: bool,
+    /// The player's balancing (the front end's BALANCING page): retail's at the defaults.
+    pub balance: Balance,
     /// A sign whose message a read reached (`World::order_read`, `take_read`).
     pub(crate) read: Option<usize>,
+}
+
+/// One balancing knob: retail's rule, a period of the player's, or never.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Rate {
+    /// The rules' period.
+    #[default]
+    Retail,
+    /// One point every this many game ticks (awake; asleep in retail's ratio).
+    Every(u32),
+    /// Never (a troubleshooting aid).
+    Never,
+}
+
+impl Rate {
+    /// The period for the rules' `period`, whose awake value is `awake` (so an asleep period
+    /// keeps retail's ratio to it); None: never.
+    pub fn period(self, period: u32, awake: u32) -> Option<u32> {
+        match self {
+            Rate::Retail => Some(period.max(1)),
+            Rate::Every(n) => Some(((period as u64 * n as u64) / awake.max(1) as u64).max(1) as u32),
+            Rate::Never => None,
+        }
+    }
+}
+
+/// The player's balancing knobs (the front end's BALANCING page), retail's by default. Not
+/// saved with a game: the front end sets them from its settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Balance {
+    /// Food lost, 1 per period (`World::metabolism`).
+    pub food: Rate,
+    /// Water lost, 1 per period (where it drains at all).
+    pub water: Rate,
+    /// A torch's fuel burnt, 1 per period; the LIGHT spell's hold in step with it
+    /// (`World::torch_tick`, `World::member_spell`, `World::light_tick`).
+    pub light: Rate,
 }
 
 /// The settling mute after a level entry, in ticks: the rest of the entering tick and the
@@ -584,6 +623,7 @@ impl World {
             gun_sound: None,
             footsteps: true,
             pathfinding: true,
+            balance: Balance::default(),
             read: None,
         };
         w.sync_day_light();

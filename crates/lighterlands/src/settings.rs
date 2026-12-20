@@ -30,18 +30,32 @@ pub enum Group {
     Sound,
     Interface,
     Enhancements,
+    /// Knobs of the game's balance, retail's at their defaults (the user, 2026-12-20: to be
+    /// grouped into named presets later). Chosen at a game's start: changing them in play
+    /// is cheating, so the page hides behind ADVANCED.
+    Balancing,
     /// Aids for troubleshooting, all off by default.
     Debug,
+    /// Settings on no page of their own (ADVANCED, the options page's switch).
+    Menu,
 }
 
 impl Group {
-    pub const ALL: [Group; 5] = [
+    /// The settings pages, in the options page's order.
+    pub const ALL: [Group; 6] = [
         Group::Display,
         Group::Sound,
         Group::Interface,
         Group::Enhancements,
+        Group::Balancing,
         Group::Debug,
     ];
+
+    /// Shown only with ADVANCED on (the options page's switch): what isn't for normal
+    /// tweaking.
+    pub fn advanced(self) -> bool {
+        matches!(self, Group::Enhancements | Group::Balancing | Group::Debug)
+    }
 
     /// The page's title (and its entry on the options page).
     pub fn title(self) -> &'static str {
@@ -50,7 +64,9 @@ impl Group {
             Group::Sound => "SOUND",
             Group::Interface => "INTERFACE",
             Group::Enhancements => "ENHANCEMENTS",
+            Group::Balancing => "BALANCING",
             Group::Debug => "DEBUG",
+            Group::Menu => "",
         }
     }
 
@@ -88,6 +104,10 @@ pub enum Id {
     RoutePreview,
     TickRate,
     ShowHidden,
+    FoodRate,
+    WaterRate,
+    LightRate,
+    Advanced,
 }
 
 /// One setting: how it is stored, shown and offered.
@@ -119,6 +139,50 @@ pub const WINDOW_SIZES: [(u32, u32); 5] = [
     (2560, 1440),
 ];
 
+/// FOOD, WATER and LIGHT: one point lost every N game ticks (awake; asleep in retail's
+/// ratio), retail's marked, OFF last (never: a troubleshooting aid). Both games share these
+/// periods (Shadoworlds inherits them; its water never drains).
+const FOOD: &[(&str, &str)] = &[
+    ("150", "1 PER 150 TICKS"),
+    ("300", "1 PER 300 TICKS"),
+    ("450", "1 PER 450 TICKS"),
+    ("600", "1 PER 600 TICKS (RETAIL)"),
+    ("900", "1 PER 900 TICKS"),
+    ("1200", "1 PER 1200 TICKS"),
+    ("1800", "1 PER 1800 TICKS"),
+    ("2400", "1 PER 2400 TICKS"),
+    ("off", "OFF"),
+];
+const WATER: &[(&str, &str)] = &[
+    ("125", "1 PER 125 TICKS"),
+    ("250", "1 PER 250 TICKS"),
+    ("375", "1 PER 375 TICKS"),
+    ("500", "1 PER 500 TICKS (RETAIL)"),
+    ("750", "1 PER 750 TICKS"),
+    ("1000", "1 PER 1000 TICKS"),
+    ("1500", "1 PER 1500 TICKS"),
+    ("2000", "1 PER 2000 TICKS"),
+    ("off", "OFF"),
+];
+const LIGHT: &[(&str, &str)] = &[
+    ("23", "1 PER 23 TICKS"),
+    ("46", "1 PER 46 TICKS"),
+    ("69", "1 PER 69 TICKS"),
+    ("92", "1 PER 92 TICKS (RETAIL)"),
+    ("138", "1 PER 138 TICKS"),
+    ("184", "1 PER 184 TICKS"),
+    ("276", "1 PER 276 TICKS"),
+    ("368", "1 PER 368 TICKS"),
+    ("off", "OFF"),
+];
+
+/// A balancing choice's file value as the sim's rate: a number of ticks, or `off`.
+fn rate(value: &str) -> ll_sim::Rate {
+    value
+        .parse()
+        .map_or(ll_sim::Rate::Never, ll_sim::Rate::Every)
+}
+
 const VOLUMES: &[(&str, &str)] = &[
     ("0", "0"),
     ("10", "10"),
@@ -134,7 +198,7 @@ const VOLUMES: &[(&str, &str)] = &[
 ];
 
 /// Every setting, in menu order within its page.
-pub const SETTINGS: [Setting; 19] = [
+pub const SETTINGS: [Setting; 23] = [
     // read by main.rs (`App::apply_window`): at start and when changed
     Setting {
         id: Id::WindowMode,
@@ -391,6 +455,53 @@ pub const SETTINGS: [Setting; 19] = [
         help: "DRAW AND INSPECT HIDDEN OBJECTS, TINTED",
         inert: false,
     },
+    // read by main.rs (`App::sound_settings`, into `World::balance`): food's countdown
+    // (`World::metabolism`)
+    Setting {
+        id: Id::FoodRate,
+        key: "food_rate",
+        label: "FOOD",
+        group: Group::Balancing,
+        choices: FOOD,
+        default: 3,
+        help: "FOOD LOST BY EVERY MEMBER",
+        inert: false,
+    },
+    // as FOOD: water's countdown (Shadoworlds' water never drains)
+    Setting {
+        id: Id::WaterRate,
+        key: "water_rate",
+        label: "WATER",
+        group: Group::Balancing,
+        choices: WATER,
+        default: 3,
+        help: "WATER LOST BY EVERY MEMBER",
+        inert: false,
+    },
+    // read by main.rs (`App::sound_settings`, into `World::balance`): torches' fuel, the
+    // LIGHT spell's hold in step
+    Setting {
+        id: Id::LightRate,
+        key: "light_rate",
+        label: "LIGHT",
+        group: Group::Balancing,
+        choices: LIGHT,
+        default: 3,
+        help: "TORCH FUEL BURNT; THE LIGHT SPELL IN STEP",
+        inert: false,
+    },
+    // read by menu.rs (`Menu::advanced`): the options page shows the advanced pages
+    // (`Group::advanced`); switched there, on no page of its own
+    Setting {
+        id: Id::Advanced,
+        key: "advanced",
+        label: "ADVANCED",
+        group: Group::Menu,
+        choices: &[("off", "OFF"), ("on", "ON")],
+        default: 0,
+        help: "SHOW ENHANCEMENTS, BALANCING AND DEBUG",
+        inert: false,
+    },
 ];
 
 impl Id {
@@ -531,6 +642,21 @@ impl Settings {
     /// TACTICAL ACTION: its key opens the plan (`tactics`).
     pub fn tactical_action(&self) -> bool {
         self.get(Id::TacticalAction) == 0
+    }
+
+    /// The BALANCING knobs, for `World::balance`.
+    pub fn balance(&self) -> ll_sim::Balance {
+        let value = |id: Id| id.setting().choices[self.get(id)].0;
+        ll_sim::Balance {
+            food: rate(value(Id::FoodRate)),
+            water: rate(value(Id::WaterRate)),
+            light: rate(value(Id::LightRate)),
+        }
+    }
+
+    /// ADVANCED: the options page shows the advanced pages.
+    pub fn advanced(&self) -> bool {
+        self.get(Id::Advanced) == 1
     }
 
     pub fn route_preview(&self) -> bool {

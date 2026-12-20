@@ -235,22 +235,25 @@ impl World {
     }
 
     /// Metabolism (`$FB62`): the food, water and regeneration countdowns, awake or asleep.
+    /// Food and water at the player's FOOD and WATER rates (`World::balance`; off: never).
     fn metabolism(&mut self, m: usize) {
         let r = self.rules.rules();
         let s = r.survival.clone();
         let asleep = self.party[m].asleep as usize;
+        let b = self.balance;
         let periods = [
-            s.food_period[asleep],
-            s.water_period[asleep],
-            s.regen_period[asleep],
+            b.food.period(s.food_period[asleep], s.food_period[0]),
+            b.water.period(s.water_period[asleep], s.water_period[0]),
+            Some(s.regen_period[asleep]),
         ];
         let mut fired = [false; 3];
         let sh = &mut self.party[m].sheet;
         for k in 0..3 {
+            let Some(period) = periods[k] else { continue };
             // asleep, the countdowns run at the short periods at once
-            sh.countdowns[k] = sh.countdowns[k].min(periods[k]).saturating_sub(1);
+            sh.countdowns[k] = sh.countdowns[k].min(period).saturating_sub(1);
             if sh.countdowns[k] == 0 {
-                sh.countdowns[k] = periods[k].max(1);
+                sh.countdowns[k] = period.max(1);
                 fired[k] = true;
             }
         }

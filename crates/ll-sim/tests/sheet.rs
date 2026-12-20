@@ -364,3 +364,56 @@ fn potions_and_food() {
     assert!(w.consume(0, 5) && w.consume(0, 6));
     assert_eq!((w.party[0].sheet.water, w.party[0].sheet.hp), (70, 20));
 }
+
+/// BALANCING (`World::balance`): FOOD and WATER set their periods (1 per 1200 and 1000
+/// ticks, or 300 and 250); regeneration keeps retail's 700. A countdown already running
+/// finishes first when the period grows (a new member's starts at retail's), and is cut
+/// short at once when it shrinks. OFF: nothing is lost, regeneration goes on.
+#[test]
+fn food_and_water_rates() {
+    use ll_sim::Rate::{Every, Never};
+    for (rates, food, water) in [
+        ((1200, 1000), [600, 1800], [500, 1500]),
+        ((300, 250), [300, 600], [250, 500]),
+    ] {
+        let Some(mut w) = common::wizard_in(ROOM, 5.5, 3.5) else {
+            return;
+        };
+        w.balance.food = Every(rates.0);
+        w.balance.water = Every(rates.1);
+        w.party[0].sheet.hp = 10;
+        let (mut food_drops, mut water_drops, mut hp_rises) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut f, mut wa, mut hp) = (70, 70, 10);
+        for t in 1..=2400u32 {
+            w.step();
+            let s = &w.party[0].sheet;
+            if s.food != f {
+                food_drops.push(t);
+                f = s.food;
+            }
+            if s.water != wa {
+                water_drops.push(t);
+                wa = s.water;
+            }
+            if s.hp != hp {
+                hp_rises.push(t);
+                hp = s.hp;
+            }
+        }
+        assert_eq!(food_drops[..2], food, "{rates:?}");
+        assert_eq!(water_drops[..2], water, "{rates:?}");
+        assert_eq!(hp_rises[..2], [700, 1400], "regeneration unchanged at {rates:?}");
+    }
+    let Some(mut w) = common::wizard_in(ROOM, 5.5, 3.5) else {
+        return;
+    };
+    w.balance.food = Never;
+    w.balance.water = Never;
+    w.party[0].sheet.hp = 10;
+    for _ in 0..3000 {
+        w.step();
+    }
+    let s = &w.party[0].sheet;
+    assert_eq!((s.food, s.water), (70, 70), "off: nothing lost");
+    assert!(s.hp > 10, "regeneration goes on");
+}

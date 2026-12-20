@@ -85,7 +85,7 @@ pub enum Page {
 
 impl Page {
     /// For `--menu`: main, quit, options, display, sound, interface, controls,
-    /// enhancements, debug, save, load, exit, gameover.
+    /// enhancements, balancing, debug, save, load, exit, gameover.
     pub fn parse(s: &str) -> Option<Page> {
         Some(match s {
             "main" => Page::Main,
@@ -96,6 +96,7 @@ impl Page {
             "interface" => Page::Group(Group::Interface),
             "controls" => Page::Controls,
             "enhancements" => Page::Group(Group::Enhancements),
+            "balancing" => Page::Group(Group::Balancing),
             "debug" => Page::Group(Group::Debug),
             "save" => Page::Save,
             "load" => Page::Load,
@@ -145,6 +146,8 @@ pub enum Action {
     ResetKeys,
     /// Save under the name typed (as Enter on it).
     SaveTyped,
+    /// Switch ADVANCED (the options page's corner).
+    ToggleAdvanced,
 }
 
 /// A line of the controls page's list.
@@ -380,6 +383,9 @@ pub struct Menu {
     /// The TACTICAL ACTION enhancement is off: its key isn't listed (the front end keeps
     /// this up to date).
     pub hide_tactical: bool,
+    /// ADVANCED is on: the options page lists the advanced pages (`Group::advanced`; the
+    /// front end keeps this up to date).
+    pub advanced: bool,
 }
 
 impl Menu {
@@ -695,7 +701,7 @@ impl Menu {
             ],
             Page::Options => {
                 let mut r = vec![Row::Title("OPTIONS")];
-                for g in Group::ALL {
+                for g in Group::ALL.into_iter().filter(|g| self.advanced || !g.advanced()) {
                     r.push(entry(g.title(), Action::Open(Page::Group(g)), ""));
                     if g == Group::Interface {
                         r.push(entry(
@@ -706,7 +712,19 @@ impl Menu {
                     }
                 }
                 r.push(Row::Gap);
-                r.push(entry("BACK", Action::Back, ""));
+                // BACK, and in the corner the switch that shows the advanced pages
+                r.push(Row::Buttons(
+                    button("BACK", Action::Back, ""),
+                    button(
+                        if self.advanced {
+                            "[X] ADVANCED"
+                        } else {
+                            "[ ] ADVANCED"
+                        },
+                        Action::ToggleAdvanced,
+                        "SHOW ENHANCEMENTS, BALANCING AND DEBUG",
+                    ),
+                ));
                 r
             }
             Page::Group(g) => {
@@ -997,6 +1015,18 @@ impl Menu {
                 saves::latest(&self.saves).map_or(Outcome::None, Outcome::Load)
             }
             Action::SaveTyped => self.save_typed(),
+            Action::ToggleAdvanced => {
+                settings.cycle(Id::Advanced, 1);
+                self.advanced = settings.advanced();
+                // the pages listed change: the switch stays chosen
+                if let Some((p, _)) = self.page()
+                    && let Some(k) = self.rows(p).iter().position(|r| matches!(r, Row::Buttons(..)))
+                {
+                    self.stack.last_mut().unwrap().1 = k;
+                    self.slot = 1;
+                }
+                Outcome::Changed(Id::Advanced)
+            }
             Action::ResetKeys => {
                 settings.keys = Bindings::default();
                 self.notice = Some("EVERY KEY IS BACK TO ITS DEFAULT".into());
@@ -2068,6 +2098,43 @@ mod tests {
         assert_eq!(m.page().unwrap().0, Page::Main);
     }
 
+    /// The options page hides ENHANCEMENTS, BALANCING and DEBUG until the ADVANCED switch,
+    /// beside BACK in its corner, is on; switching it keeps it chosen and is a setting
+    /// change (saved).
+    #[test]
+    fn advanced_switch() {
+        let (mut m, mut s) = open();
+        let sc = sc();
+        m.open_at(Page::Options);
+        let titles = |m: &Menu, s: &Settings| {
+            let (lines, _) = m.lines(s, &sc);
+            lines.iter().map(|l| l.trim().to_string()).collect::<Vec<_>>()
+        };
+        let t = titles(&m, &s);
+        assert!(t.contains(&"DISPLAY".to_string()) && t.contains(&"CONTROLS".to_string()));
+        for hidden in ["ENHANCEMENTS", "BALANCING", "DEBUG"] {
+            assert!(!t.contains(&hidden.to_string()), "{hidden} hidden: {t:?}");
+        }
+        let row = m.rows(Page::Options).len() - 1;
+        let b = m.lines(&s, &sc).0[row].clone();
+        assert!(b.contains("BACK") && b.contains("[ ] ADVANCED"), "{b:?}");
+        m.hover(row);
+        m.key(Key::Right, &mut s);
+        assert_eq!(m.key(Key::Enter, &mut s), Outcome::Changed(Id::Advanced));
+        assert!(s.advanced() && m.advanced);
+        let t = titles(&m, &s);
+        for shown in ["ENHANCEMENTS", "BALANCING", "DEBUG"] {
+            assert!(t.contains(&shown.to_string()), "{shown} shown: {t:?}");
+        }
+        let row = m.rows(Page::Options).len() - 1;
+        assert_eq!(m.page(), Some((Page::Options, row)), "the switch stays chosen");
+        assert!(m.lines(&s, &sc).0[row].contains("[X] ADVANCED"));
+        // BACK on the left
+        m.key(Key::Left, &mut s);
+        m.key(Key::Enter, &mut s);
+        assert_eq!(m.page().unwrap().0, Page::Main);
+    }
+
     /// Esc goes back a page, and from the main page closes; Resume closes.
     #[test]
     fn back_and_close() {
@@ -2289,6 +2356,7 @@ mod tests {
             Page::Group(Group::Sound),
             Page::Group(Group::Interface),
             Page::Group(Group::Enhancements),
+            Page::Group(Group::Balancing),
             Page::Controls,
             Page::Save,
             Page::Load,

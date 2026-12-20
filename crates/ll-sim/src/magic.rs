@@ -823,7 +823,10 @@ impl World {
                 // intensity by level, duration by power; a recast adds the duration and only
                 // ever raises the intensity, and one during the fade rises again (magic.md)
                 let l = magic.light(level, p);
-                let ticks = l.ticks.max(0) as u32;
+                // in step with the player's LIGHT rate (`World::balance`): the hold scaled as
+                // a torch's period is (off: it holds while `light_tick` sees it off)
+                let burn = self.rules.rules().torch.burn_ticks;
+                let ticks = self.balance.light.period(l.ticks.max(0) as u32, burn).unwrap_or(1);
                 let mb = &mut self.party[k];
                 mb.light = Some(match mb.light {
                     Some(s) => SpellLight {
@@ -902,6 +905,8 @@ impl World {
             }
         } else if l.intensity < l.full {
             l.intensity = (l.intensity + rise.max(1)).min(l.full);
+        } else if self.balance.light == crate::world::Rate::Never {
+            // LIGHT off: it holds
         } else if l.hold > 0 {
             l.hold -= 1;
             if l.hold == 0 {

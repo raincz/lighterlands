@@ -1733,14 +1733,16 @@ impl World {
     /// fuel, and at fuel 1 it goes out (party.md, Torches).
     pub(crate) fn torch_tick(&mut self, i: usize) {
         let tr = &self.rules.rules().torch;
-        let (burn_ticks, step, min_fuel) = (tr.burn_ticks, tr.fade_per_tick, tr.lit_min_fuel);
+        // at the player's LIGHT rate (`World::balance`; off: it never burns down)
+        let burn_ticks = self.balance.light.period(tr.burn_ticks, tr.burn_ticks);
+        let (step, min_fuel) = (tr.fade_per_tick, tr.lit_min_fuel);
         let o = &self.level.objects[i];
         if !o.lit {
             return;
         }
         let mut fuel = o.charges;
         let mut burn = o.burn;
-        if !o.on_wall() {
+        if let Some(burn_ticks) = burn_ticks.filter(|_| !o.on_wall()) {
             if burn == 0 {
                 burn = burn_ticks.max(1);
             }

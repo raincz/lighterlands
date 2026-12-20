@@ -32,7 +32,7 @@ pub mod sound;
 pub mod spawn;
 pub mod world;
 
-pub use world::{Object, Tile, World};
+pub use world::{Balance, Object, Rate, Tile, World};
 
 /// One map cell in position units.
 pub const CELL: i32 = 256;

@@ -1163,3 +1163,25 @@ fn a_torch_hangs_on_any_wall_face() {
     let q = mount_point((5, 1), false, false, at(5.99));
     assert_eq!(q.0 & 0xff, 0xc0);
 }
+
+/// BALANCING (`World::balance`): LIGHT at 1 fuel per 184 ticks burns a taken torch out
+/// twice as late as retail's (`a_taken_torch_burns_out`); OFF, it never burns down.
+#[test]
+fn the_light_rate_sets_a_torch_s_burn() {
+    for rate in [ll_sim::Rate::Every(184), ll_sim::Rate::Never] {
+        let Some(mut w) = common::bare_wizard_on(0, 61.5, 1.5) else {
+            return;
+        };
+        w.balance.light = rate;
+        let torch = by_id(&w, 11644);
+        assert!(w.order_take(0, torch));
+        common::run_until(&mut w, 200, |w| w.slot(0, HAND) == Some(torch)).unwrap();
+        let out = common::run_until(&mut w, 8000, |w| !w.level.objects[torch].lit);
+        if rate == ll_sim::Rate::Never {
+            assert_eq!(out, None, "off: still lit");
+            assert_eq!(w.level.objects[torch].charges, 36, "no fuel burnt");
+        } else {
+            assert_eq!(out, Some(35 * 184 - 1));
+        }
+    }
+}

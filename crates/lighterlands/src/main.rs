@@ -222,8 +222,8 @@
 //!   --set KEY=VALUE: a setting for this run only, as the settings file writes it
 //!             (e.g. --set player_panel_scale=3, --set plaque_scale=auto)
 //!   --menu PAGE: start with the game menu open at PAGE (main, quit, options, display,
-//!             sound, interface, controls, enhancements, debug, save, load, exit,
-//!             gameover); with
+//!             sound, interface, controls, enhancements, balancing, debug, save, load,
+//!             exit, gameover); with
 //!             --title, the main menu's page
 //!   --music ID: play the bake's music ID (looping; `title`) from the start of a game (the
 //!             main menu plays the title tune itself)
@@ -864,11 +864,12 @@ fn run() -> Result<()> {
         let reach = session.give_reach();
         world.rules.rules_mut().items.give_reach = [reach, reach];
         world.pathfinding = session.pathfinding();
+        world.balance = session.balance();
         let size = args.size.unwrap_or(session.window_size());
         let (w, h) = size;
         cam.zoom = ll_input::default_zoom(h as f32);
         let fmt = ll_render::COLOR_FORMAT;
-        let menu = start_menu(&args, &world, title, false);
+        let menu = start_menu(&args, &world, title, false, &session);
         if let Some(t) = args.outro {
             // a moment of the outro: the game won first as in play (the ending key used on
             // its lock), then the outro run on a 60 Hz frame clock to it, the world alone
@@ -1201,7 +1202,7 @@ fn run() -> Result<()> {
     let playing = !world.party.is_empty() && !title;
     let args_tool = args.tool.filter(|_| args.wizard).map(|k| TOOLS[k].0);
     let tactics_open = args.tactics && playing;
-    let menu = start_menu(&args, &world, title, true);
+    let menu = start_menu(&args, &world, title, true, &session);
     let saves_dir = saves_dir(&args, &world);
     let members = world.party.len();
     let (args_cinema, no_intro) = (args.cinema.clone(), args.no_intro);
@@ -1309,8 +1310,10 @@ const TITLE_MUSIC: &str = "title";
 /// the game menu at `--menu`'s page (the game over's alone), or closed; the saves listed
 /// (`saves_dir`; `local`: dates in local time, else UTC as a shot shows them), `--save-name`
 /// typed.
-fn start_menu(args: &Args, world: &World, title: bool, local: bool) -> Menu {
+fn start_menu(args: &Args, world: &World, title: bool, local: bool, settings: &Settings) -> Menu {
     let mut menu = Menu::default();
+    menu.advanced = settings.advanced();
+    menu.hide_tactical = !settings.tactical_action();
     menu.banner = banner(world.data.game);
     menu.can_save = true;
     menu.quick_start = world.quick_start();
@@ -2560,6 +2563,7 @@ impl App {
 
     fn update(&mut self) {
         self.menu.hide_tactical = !self.settings.tactical_action();
+        self.menu.advanced = self.settings.advanced();
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f32().min(0.25);
         self.last = now;
@@ -2839,12 +2843,13 @@ impl App {
     }
 
     /// The sound settings into the world and the mixer, the rules a setting overrides (ITEM
-    /// PASSING REACH) and PATHFINDING.
+    /// PASSING REACH), PATHFINDING and the BALANCING knobs.
     fn sound_settings(&mut self) {
         let r = self.settings.give_reach();
         self.world.rules.rules_mut().items.give_reach = [r, r];
         self.world.footsteps = self.settings.footsteps();
         self.world.pathfinding = self.settings.pathfinding();
+        self.world.balance = self.settings.balance();
         let v = (
             self.settings.get(Id::MusicVolume),
             self.settings.get(Id::EffectsVolume),

@@ -254,6 +254,7 @@ impl World {
             gun_sound: None,
             footsteps: s.footsteps,
             pathfinding: s.pathfinding,
+            balance: crate::world::Balance::default(),
             read: s.read,
         })
     }
