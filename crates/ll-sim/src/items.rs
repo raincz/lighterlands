@@ -1065,6 +1065,23 @@ impl World {
         };
     }
 
+    /// The item in pack slot `s` taken into the hand to be used from the cursor (a key on a
+    /// lock, a scroll cast, an item put down): it swaps with the hand item. With FIXED
+    /// INVENTORY ORDER the hand then points just before slot `s`, where the old hand item now
+    /// is: spent, the item hands back to it (the next cell), and every other item keeps its
+    /// slot; kept, an arrow right swaps the two back (the user, 2026-12-20). Off the ring (an
+    /// off-hand) or retail's, the plain swap (`move_slot`, the mouse's handling of the hand).
+    pub fn ring_hand_from(&mut self, m: usize, s: usize) -> bool {
+        let fixed = self.fixed_ring && (self.ring_first()..RING).contains(&s);
+        if !self.move_slot(m, s, HAND) {
+            return false;
+        }
+        if fixed {
+            self.ring_set(m, s);
+        }
+        true
+    }
+
     /// The pointer one cell on (`dir` +1) or back: the hand item swaps with the pack slot
     /// it passes; from the last cell on to the first (or back), the hand passes everything,
     /// so every slot takes its neighbour's item and the pack is as it was at the first cell.
@@ -2072,6 +2089,17 @@ impl World {
     /// that held it, its record freed (kept in place as `gone`, so events aimed at it are
     /// skipped: D-G1).
     pub(crate) fn consume_item(&mut self, i: usize) {
+        // with FIXED INVENTORY ORDER a hand item used up is spent: the hand moves on to the
+        // next item (`ring_evict`), where it stood read before it is cleared
+        let spent: Option<(usize, usize)> = self.fixed_ring.then(|| {
+            (0..self.party.len())
+                .find(|&m| {
+                    self.party[m].level == self.level.index
+                        && self.party[m].slots[HAND] == Some(i)
+                })
+                .map(|m| (m, self.ring_index(m)))
+        })
+        .flatten();
         // slots index their member's own level: only members here can hold object i
         let here = self.level.index;
         for mb in self.party.iter_mut().filter(|mb| mb.level == here) {
@@ -2096,6 +2124,9 @@ impl World {
             o.hidden = true;
             o.carried = false;
             o.contents.clear();
+        }
+        if let Some((m, at)) = spent {
+            self.ring_evict(m, at);
         }
     }
 

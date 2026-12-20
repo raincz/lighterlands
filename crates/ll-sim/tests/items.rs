@@ -1277,3 +1277,37 @@ fn a_fixed_inventory_leaves_shadoworlds_off_hand() {
     assert_eq!(w.party[0].slots[HAND], Some(next));
     assert_eq!(w.party[0].slots[1], Some(off), "the off-hand stays");
 }
+
+/// FIXED INVENTORY ORDER: an item taken from the pack onto the cursor and used from there
+/// (a key on a lock) swaps into the hand with the hand item, the hand then pointing just
+/// before its slot, where the old hand item now is (`World::ring_hand_from`). Spent, the old
+/// hand item comes back into the hand, every other item in its slot; kept, an arrow right
+/// puts both back where they were.
+#[test]
+fn a_used_item_hands_back_to_the_weapon() {
+    for spent in [true, false] {
+        let Some(mut w) = common::wizard_in(ROOM, 4.5, 4.5) else {
+            return;
+        };
+        w.fixed_ring = true;
+        w.party[0].slots = Default::default();
+        let sword = give(&mut w, 0, "tsword", HAND, json!({"charges": 50}));
+        let a = give(&mut w, 0, "tfood", 1, json!({"charges": 50}));
+        let key = give(&mut w, 0, "tfood", 3, json!({"charges": 50}));
+        let b = give(&mut w, 0, "tfood", 5, json!({"charges": 50}));
+        let start = w.party[0].slots[..16].to_vec();
+        assert!(w.ring_hand_from(0, 3));
+        assert_eq!(w.party[0].slots[HAND], Some(key));
+        assert_eq!(w.party[0].slots[3], Some(sword), "the sword waits in the key's slot");
+        if spent {
+            // used up (eaten: the same consumption as a key in its lock, `consume_item`): the
+            // sword comes back
+            assert!(w.consume(0, HAND));
+            let s = &w.party[0].slots;
+            assert_eq!((s[HAND], s[1], s[3], s[5]), (Some(sword), Some(a), None, Some(b)));
+        } else {
+            w.rotate_ring(0, 1);
+            assert_eq!(w.party[0].slots[..16].to_vec(), start, "one arrow: as before");
+        }
+    }
+}
