@@ -1065,3 +1065,35 @@ fn the_light_rate_sets_the_light_spell_s_hold() {
     let l = w.party[0].light.expect("still shining");
     assert!(!l.fading && l.intensity == l.full, "off: it holds");
 }
+
+/// The panel's flame (`World::gives_light`, retail's member light flag `$E2C0`) shows for a
+/// LIGHT spell as for a lit torch, and its hover hint (`World::light_status`) says what gives
+/// the light and how long it lasts: a line each, the torch with its fuel; at LIGHT off, the
+/// torch doesn't burn down and the spell holds.
+#[test]
+fn the_light_spell_lights_the_panel_s_flame() {
+    use ll_sim::Rate::Never;
+    let Some(mut w) = caster(10.5, 7.5, 4) else {
+        return;
+    };
+    w.party[0].powers.light = false;
+    assert!(!w.gives_light(0) && w.light_status(0).is_empty());
+    scroll(&mut w, 0, 0, LIGHT);
+    assert_eq!(cast_at(&mut w, 10.5, 7.5), CastClick::Ordered);
+    run_until(&mut w, 200, |w| w.party[0].light.is_some()).unwrap();
+    assert!(w.gives_light(0), "the spell lights the flame");
+    let s = w.light_status(0);
+    assert_eq!(s.len(), 1, "{s:?}");
+    assert!(s[0].starts_with("LIGHT SPELL: ABOUT ") && s[0].ends_with(" LEFT"), "{s:?}");
+    // a lit torch beside it: a line each, the torch first
+    let t = common::give(&mut w, 0, "ttorch", 1, serde_json::json!({"charges": 30}));
+    w.level.objects[t].lit = true;
+    w.step();
+    let s = w.light_status(0);
+    assert_eq!(s.len(), 2, "{s:?}");
+    assert!(s[0].contains("FUEL ") && s[0].contains("LEFT"), "{s:?}");
+    w.balance.light = Never;
+    let s = w.light_status(0);
+    assert!(s[0].ends_with("IT DOESN'T BURN DOWN"), "{s:?}");
+    assert_eq!(s[1], "LIGHT SPELL: IT HOLDS");
+}

@@ -234,14 +234,80 @@ impl World {
         }
     }
 
-    /// Member `m` gives light (ctrl `+0x2A` bit 0, `$E2C0`; the panel's flame): a lit
-    /// emitter in slots 0–15, or a light of its own (the wizard's, standing in for the
-    /// LIGHT spell).
+    /// What gives member `m` its light (`gives_light`), for the flame's hover hint, one line
+    /// each: a lit item in slots 0–15 by its name (a torch with its fuel and about how long
+    /// it burns on, at the LIGHT rate: `World::balance`), the LIGHT spell with about how long
+    /// it shines on, a light of its own. Empty when it gives none.
+    pub fn light_status(&self, m: usize) -> Vec<String> {
+        let Some(mb) = self.party.get(m) else {
+            return Vec::new();
+        };
+        let r = self.rules.rules();
+        let tps = r.ticks_per_second.max(1.0);
+        let left = |ticks: u64| {
+            let s = (ticks as f32 / tps).round() as u64;
+            if s < 60 {
+                format!("ABOUT {s} S LEFT")
+            } else {
+                format!("ABOUT {} MIN LEFT", (s + 30) / 60)
+            }
+        };
+        let mut out = Vec::new();
+        for slot in 0..crate::items::RING {
+            let Some(i) = self.slot(m, slot) else { continue };
+            let o = &self.level.objects[i];
+            if !(o.lit && o.glow.is_some()) {
+                continue;
+            }
+            let name = self.item_name(i);
+            if o.item_kind() == Some(crate::behaviour::ItemKind::Torch) {
+                let burn = r.torch.burn_ticks;
+                let fuel = o.charges.max(1);
+                let time = match self.balance.light.period(burn, burn) {
+                    None => "IT DOESN'T BURN DOWN".to_string(),
+                    // out at fuel 1: the points still to burn, the current one part done
+                    Some(p) => left(
+                        ((fuel - 1).max(0) as u64).saturating_sub(1) * p as u64
+                            + if o.burn > 0 { o.burn as u64 } else { p as u64 },
+                    ),
+                };
+                out.push(format!("{name}: FUEL {fuel}, {time}"));
+            } else {
+                out.push(format!("{name}: LIT"));
+            }
+        }
+        if let Some(l) = mb.light {
+            let fade = r.magic.light_fade_per_tick.max(1) as u64;
+            let fading = (l.intensity.max(0) as u64).div_ceil(fade);
+            let time = if self.balance.light == crate::world::Rate::Never && !l.fading {
+                "IT HOLDS".to_string()
+            } else if l.fading {
+                format!("FADING, {}", left(fading))
+            } else {
+                left(l.hold as u64 + (l.full.max(0) as u64).div_ceil(fade))
+            };
+            out.push(format!("LIGHT SPELL: {time}"));
+        }
+        if mb.powers.light {
+            out.push("A LIGHT OF ITS OWN".to_string());
+        }
+        out
+    }
+
+    /// An item's name for the panel's hints: the hint table's (`name_of`), upper case.
+    fn item_name(&self, i: usize) -> String {
+        self.name_of(i)
+            .map_or_else(|| "LIGHT".to_string(), |n| n.to_uppercase())
+    }
+
+    /// Member `m` gives light (ctrl `+0x2A` bit 0, `$E2C0`; the panel's flame): a LIGHT spell
+    /// running on it, a lit emitter in slots 0–15, or a light of its own (the wizard's).
     pub fn gives_light(&self, m: usize) -> bool {
         let Some(mb) = self.party.get(m) else {
             return false;
         };
         mb.powers.light
+            || mb.light.is_some()
             || (0..crate::items::RING).any(|s| {
                 self.slot_object(m, s)
                     .is_some_and(|o| o.lit && o.glow.is_some())

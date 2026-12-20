@@ -141,8 +141,9 @@ impl Hud {
         self.update_hint(gpu, v, size);
     }
 
-    /// The hint: its text in the small font, no plaque, on a dark wash that dissolves into
-    /// the view on every side (`HINT_WASH`), above and right of where it was asked for.
+    /// The hint: its text in the small font (a line per `\n`), no plaque, on a dark wash that
+    /// dissolves into the view on every side (`HINT_WASH`), above and right of where it was
+    /// asked for.
     fn update_hint(&mut self, gpu: &Gpu, v: &View, (w, h): (u32, u32)) {
         let Some((text, at)) = v.hint else {
             self.hint.set_canvas(gpu, None);
@@ -153,7 +154,12 @@ impl Hud {
         let shown = Some((text.to_string(), scale));
         if self.hint_shown != shown {
             let f = self.font.as_ref();
-            let (tw, th) = f.map_or((0, 0), |f| (f.width(text), f.height()));
+            let lines: Vec<&str> = text.split('\n').collect();
+            let n = lines.len() as i32;
+            let (tw, th) = f.map_or((0, 0), |f| {
+                let w = lines.iter().map(|l| f.width(l)).max().unwrap_or(0);
+                (w, n * f.line() - (f.line() - f.height()))
+            });
             let mut c = Canvas::new((tw + 2 * HINT_PAD) as u32, (th + 2 * HINT_PAD) as u32);
             // the wash under the text, as translucent as the backdrop that carries it on
             c.fill(0, 0, c.w, c.h, HINT_WASH.0);
@@ -163,7 +169,10 @@ impl Hud {
                     c.set_alpha(x, y, a);
                 }
             }
-            c.text(f, HINT_PAD, HINT_PAD, text, HINT_INK);
+            let pitch = f.map_or(0, |f| f.line());
+            for (k, l) in lines.iter().enumerate() {
+                c.text(f, HINT_PAD, HINT_PAD + k as i32 * pitch, l, HINT_INK);
+            }
             self.hint.set_canvas(gpu, Some(&c));
             self.hint_shown = shown;
         }

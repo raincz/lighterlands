@@ -508,6 +508,8 @@ pub struct PlayerPanel {
     /// What it shows now (composed only when it changes).
     shown: Option<Shown>,
     palette: u16,
+    /// Where the flame is drawn (panel pixels: x, y, w, h), when it shows (its hover hint).
+    light_rect: Option<[i32; 4]>,
 }
 
 impl PlayerPanel {
@@ -516,6 +518,7 @@ impl PlayerPanel {
             overlay: Overlay::new(gpu, dir, format)?,
             shown: None,
             palette: u16::MAX,
+            light_rect: None,
         })
     }
 
@@ -547,6 +550,13 @@ impl PlayerPanel {
             self.overlay.set_canvas(gpu, Some(&c));
             self.shown = Some(s.clone());
             self.palette = p;
+            // the flame, as `compose` draws it
+            let at = art.spec.light_icon;
+            let flame = s.light && !s.unavailable && s.picture != Portrait::Skull;
+            self.light_rect = flame
+                .then(|| art.named("light", s.art, p))
+                .flatten()
+                .map(|img| [at.x, at.y, img.w as i32, img.h as i32]);
         }
         let (ww, wh) = window;
         self.overlay.backdrop = self
@@ -558,6 +568,17 @@ impl PlayerPanel {
     pub fn hide(&mut self, gpu: &Gpu) {
         self.overlay.set_canvas(gpu, None);
         self.shown = None;
+        self.light_rect = None;
+    }
+
+    /// Is window pixel `p` on the flame (the member gives light)?
+    pub fn on_light(&self, p: (f32, f32), (w, h): (u32, u32)) -> bool {
+        let (Some([x, y, lw, lh]), Some((px, py))) =
+            (self.light_rect, self.overlay.point_at(p, w, h, 1.0))
+        else {
+            return false;
+        };
+        px >= x && py >= y && px < x + lw && py < y + lh
     }
 
     pub fn draw(&self, gpu: &Gpu, view: &ll_render::wgpu::TextureView, w: u32, h: u32) {
@@ -1223,6 +1244,14 @@ impl Panels {
             .iter()
             .find(|(_, q)| q.contains(p, size))
             .map(|(s, q)| (s.member, q.button_at(&self.art, p, size)))
+    }
+
+    /// The member whose panel's flame is under window pixel `p`.
+    pub fn light_at(&self, p: (f32, f32), size: (u32, u32)) -> Option<usize> {
+        self.panels
+            .iter()
+            .find(|(_, q)| q.on_light(p, size))
+            .map(|(s, _)| s.member)
     }
 
     /// Is corner slot `slot` taken by a seat?

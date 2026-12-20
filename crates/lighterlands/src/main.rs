@@ -1151,7 +1151,9 @@ fn run() -> Result<()> {
                         size,
                     };
                     let mode = |m: usize| controls.get(m).and_then(|c| c.mode);
-                    at.hint(c).or_else(|| at.panel_hint(c, mode))
+                    (at.hint(c))
+                        .or_else(|| at.light_hint(c))
+                        .or_else(|| at.panel_hint(c, mode))
                 });
                 let v = View {
                     held,
@@ -1854,6 +1856,14 @@ impl HintAt<'_> {
                     > 0
         })?;
         world.name_of(i)
+    }
+
+    /// The hover hint for window pixel `c` on a player panel's flame: what gives its member
+    /// light and how long it lasts (`World::light_status`), a line each.
+    fn light_hint(&self, c: (f32, f32)) -> Option<String> {
+        let m = (self.panels?.light_at(c, self.size)).filter(|&m| !self.sheets.is_open(m))?;
+        let lines = self.world.light_status(m);
+        (!lines.is_empty()).then(|| lines.join("\n"))
     }
 
     /// The hover hint for window pixel `c` on a player panel: what the body part there does
@@ -3812,7 +3822,7 @@ impl App {
             size: st.win.size(),
         };
         let mode = |m: usize| self.panel_input.get(m).and_then(|c| c.mode);
-        Some((at.panel_hint(c, mode)?, c))
+        Some((at.light_hint(c).or_else(|| at.panel_hint(c, mode))?, c))
     }
 
     /// The hint for what is under the pointer (`HintAt::hint`): None with the menu open, a
