@@ -1,8 +1,8 @@
 //! Lighterlands, the game. Runs the world as it is meant to be played: a fixed tick, lit,
 //! the player's controls. It starts in the main menu (design.md, Front ends: the main menu)
-//! unless a flag sets up a game: retail's title picture and tune, QUICK START: READY PARTY
-//! (a new game with the quick-start party, design.md, Front ends: the party game; Shadoworlds'
-//! Default Squad), NEW GAME: CREATE PARTY (greyed: character creation, not yet), LOAD GAME,
+//! unless a flag sets up a game: retail's title picture and tune, QUICK START | NEW
+//! PARTY (retail's quick start; a new game with the quick-start party, design.md, Front ends:
+//! the party game, Shadoworlds' Default Squad; character creation, greyed: not yet), LOAD GAME,
 //! OPTIONS, QUIT; a game without a modelled party would have a plain NEW GAME there, a
 //! camera over the running world. Development controls live in the editor, `ll-editor`.
 //!
@@ -4839,9 +4839,10 @@ impl ApplicationHandler for App {
                 self.cursor = Some(p);
                 if let Some(s) = &self.state
                     && self.menu.is_open()
-                    && let Some((line, _)) = s.menu.at(p, s.win.size())
+                    && let Some((line, col)) = s.menu.at(p, s.win.size())
                 {
-                    self.menu.hover(line);
+                    let sc = self.scales();
+                    self.menu.hover_at(line, col, &self.settings, &sc);
                 }
             }
             WindowEvent::CursorLeft { .. } => self.cursor = None,

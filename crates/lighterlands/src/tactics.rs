@@ -86,7 +86,7 @@ impl Plan {
     /// label centred in its half (`launch`, `cancel` their labels).
     fn layout(&self, launch: &str, cancel: &str) -> (usize, usize) {
         let texts = self.entries.iter().map(|e| e.text.len());
-        let halves = 2 * (launch.len().max(cancel.len()) + 2) + 1;
+        let halves = ui::buttons_width(launch, cancel);
         let width = texts.chain([MIN_WIDTH, halves]).max().unwrap_or(MIN_WIDTH);
         (width, width / 2)
     }
@@ -126,15 +126,7 @@ impl Plan {
         lines.extend(self.entries.iter().map(|e| e.text.clone()));
         let rules = 1 | 1 << (lines.len() - 1);
         let row = lines.len();
-        let centre = |t: &str, w: usize| {
-            let l = w.saturating_sub(t.len()) / 2;
-            format!("{:l$}{t:<r$}", "", r = w - l)
-        };
-        lines.push(format!(
-            "{} {}",
-            centre(launch, div),
-            centre(cancel, width - div - 1)
-        ));
+        lines.push(ui::buttons_line(launch, cancel, width).0);
         let hit = hover.and_then(|(k, c)| self.hit(k, c, launch, cancel));
         let selected = match hit {
             Some(Hit::Entry(k)) => Some(k + 1),
@@ -151,7 +143,12 @@ impl Plan {
             dim,
             title: true,
             look: ui::Look::Stone,
-            split: Some(ui::Split { row, col: div, lit }),
+            split: Some(ui::Split {
+                row,
+                col: div,
+                lit,
+                dim: [false; 2],
+            }),
         };
         (lines, style)
     }

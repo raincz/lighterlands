@@ -2,18 +2,18 @@
 //! everything else opened by P, the pause key (main.rs; P again resumes). While the game
 //! menu is open the world is paused. Their pages:
 //! - **title** (the main menu, over retail's title picture; design.md, Front ends: the main
-//!   menu): the game's name in large grey letters, then Quick start: ready party (the
-//!   quick-start party) and New game: create party (greyed: character creation, not yet),
-//!   or for a game without a ready party a plain New game; Load game, Options, Quit; Esc
+//!   menu): the game's name in large grey letters, then QUICK START | NEW PARTY side by
+//!   side (the quick-start party; character creation, greyed: not yet), or for a game
+//!   without a ready party a plain New game; Load game, Options, Quit; Esc
 //!   asks whether to quit. Retail's boot menu numbers its options and
 //!   takes only clicks on buttons 1–3 under them; ours is an ordinary menu (D-C27);
 //! - **main** (the game menu): Resume, Save game, Load game, Exit to main menu (asks
 //!   first: progress since the last save is lost; Esc in the game asks the same), Options;
 //!   no Quit (the game is left through the main menu);
 //! - **save**: a name typed into a line (letters, digits, space and a little punctuation,
-//!   upper case, `saves::NAME_MAX` long; Backspace erases, Enter or a click saves) over the
-//!   list of saves, any of which can be picked to be overwritten; an existing name asks
-//!   No / Yes first;
+//!   upper case, `saves::NAME_MAX` long; Backspace erases, Enter, a click or SAVE saves)
+//!   over the list of saves, any of which can be picked to be overwritten, SAVE | BACK
+//!   under it (SAVE greyed until a name is typed); an existing name asks No / Yes first;
 //! - **load**: the saves of this game, newest first, each with its level and date; a save
 //!   this build can't load is greyed, the help line says why. From the game menu, loading
 //!   asks first (the game in play is lost);
@@ -28,7 +28,13 @@
 //!   greyed what can't be rebound (the game menu's key, Esc, Enter, the mouse); a scrolled
 //!   list as the saves'. Left / right choose a key, Enter or a click waits for the key to
 //!   put there (Esc cancels; a key bound elsewhere swaps with it), Delete clears it; Reset
-//!   to defaults brings every key back.
+//!   to defaults (beside Back) brings every key back.
+//!
+//! Two choices that belong together are one line of two buttons side by side
+//! (`Row::Buttons`; left / right choose, a click takes the half under the pointer): a
+//! question's No and Yes, No on the left and chosen first; the controls page's Reset to
+//! defaults and Back; the save page's Save (greyed until a name is typed) and Back; the
+//! main menu's two new games, Quick start and Create party (greyed: not yet).
 //!
 //! Drawn as a plaque menu in retail's stone look (`ui::Style::Menu`, `ui::Look::Stone`: the
 //! beige plaque of retail's title and pause menus; the selected line inverted, inert lines
@@ -137,6 +143,8 @@ pub enum Action {
     LoadLatest,
     /// Every key binding back to its default.
     ResetKeys,
+    /// Save under the name typed (as Enter on it).
+    SaveTyped,
 }
 
 /// A line of the controls page's list.
@@ -203,6 +211,8 @@ pub enum Row {
     },
     /// A setting, stepped through its choices.
     Setting(Id),
+    /// Two buttons side by side (`ui::Split`): the menu's `slot` says which is chosen.
+    Buttons(Button, Button),
     /// A greyed note.
     Note(&'static str),
     /// An empty line.
@@ -227,6 +237,7 @@ impl Row {
         matches!(
             self,
             Row::Entry { enabled: true, .. }
+                | Row::Buttons(..)
                 | Row::Setting(_)
                 | Row::Name
                 | Row::Save(_)
@@ -241,6 +252,34 @@ impl Row {
             _ => None,
         }
     }
+}
+
+/// One of a `Row::Buttons`' two buttons. A disabled one is greyed: it can be chosen (its
+/// help says why it is greyed) but does nothing.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Button {
+    pub label: &'static str,
+    pub action: Action,
+    pub help: &'static str,
+    pub enabled: bool,
+}
+
+/// A button that works.
+const fn button(label: &'static str, action: Action, help: &'static str) -> Button {
+    Button {
+        label,
+        action,
+        help,
+        enabled: true,
+    }
+}
+
+/// A question's answers: No (back, `no` its help) and Yes (`yes`, its help).
+fn no_yes(no: &'static str, yes: Action, yes_help: &'static str) -> Row {
+    Row::Buttons(
+        button("NO", Action::Back, no),
+        button("YES", yes, yes_help),
+    )
 }
 
 /// Lines the game's name takes at the top of the main menu: the name in letters twice the
@@ -508,6 +547,34 @@ impl Menu {
         }
     }
 
+    /// Is a line of two buttons selected?
+    fn on_buttons(&self) -> bool {
+        self.page()
+            .is_some_and(|(p, s)| matches!(self.rows(p).get(s), Some(Row::Buttons(..))))
+    }
+
+    /// Select line `k` with text column `col` under the pointer: on a line of two buttons,
+    /// the half under it (`settings`, `sc`: for the line's layout).
+    pub fn hover_at(&mut self, k: usize, col: Option<usize>, settings: &Settings, sc: &Scales) {
+        if self.capturing {
+            return;
+        }
+        self.hover(k);
+        let Some((p, sel)) = self.page() else { return };
+        if sel != k || !matches!(self.rows(p).get(k), Some(Row::Buttons(..))) {
+            return;
+        }
+        let div = match self.lines(settings, sc).1 {
+            ui::Style::Menu { split: Some(s), .. } => s.col,
+            _ => return,
+        };
+        match col {
+            Some(c) if c < div => self.slot = 0,
+            Some(c) if c > div => self.slot = 1,
+            _ => {}
+        }
+    }
+
     /// The action of the selected controls line, if it can be rebound.
     fn selected_bind(&self) -> Option<KeyAction> {
         let (p, sel) = self.page()?;
@@ -574,20 +641,19 @@ impl Menu {
             Page::Title => {
                 let mut r = vec![Row::Banner; BANNER_ROWS];
                 if self.quick_start {
-                    // the ready-made party, and one's own made by character creation
-                    r.extend([
-                        entry(
-                            "QUICK START: READY PARTY",
+                    // the ready-made party, and one's own made by character creation (greyed:
+                    // not yet), side by side
+                    r.push(Row::Buttons(
+                        button(
+                            "QUICK START",
                             Action::NewGame,
                             "A NEW GAME WITH FOUR READY-MADE HEROES",
                         ),
-                        entry_if(
-                            false,
-                            "NEW GAME: CREATE PARTY",
-                            Action::NewGame,
-                            "NOT AVAILABLE YET",
-                        ),
-                    ]);
+                        Button {
+                            enabled: false,
+                            ..button("NEW PARTY", Action::NewGame, "NOT AVAILABLE YET")
+                        },
+                    ));
                 } else {
                     r.push(entry("NEW GAME", Action::NewGame, "START A NEW GAME"));
                 }
@@ -625,8 +691,7 @@ impl Menu {
             ],
             Page::ConfirmQuit => vec![
                 Row::Title("QUIT THE GAME?"),
-                entry("NO", Action::Back, "DON'T QUIT"),
-                entry("YES", Action::Quit, "UNSAVED PROGRESS IS LOST"),
+                no_yes("DON'T QUIT", Action::Quit, "UNSAVED PROGRESS IS LOST"),
             ],
             Page::Options => {
                 let mut r = vec![Row::Title("OPTIONS")];
@@ -669,12 +734,14 @@ impl Menu {
                 r.extend((self.scroll..end).map(Row::Control));
                 r.push(Row::More(false));
                 r.push(Row::Gap);
-                r.push(entry(
-                    "RESET TO DEFAULTS",
-                    Action::ResetKeys,
-                    "EVERY KEY BACK TO ITS DEFAULT",
+                r.push(Row::Buttons(
+                    button(
+                        "RESET TO DEFAULTS",
+                        Action::ResetKeys,
+                        "EVERY KEY BACK TO ITS DEFAULT",
+                    ),
+                    button("BACK", Action::Back, ""),
                 ));
-                r.push(entry("BACK", Action::Back, ""));
                 r
             }
             Page::Save | Page::Load => {
@@ -708,31 +775,39 @@ impl Menu {
                     r.push(Row::Note("DEL: DELETE THE SAVE SELECTED"));
                 }
                 r.push(Row::Gap);
-                r.push(entry("BACK", Action::Back, ""));
+                if p == Page::Save {
+                    // SAVE greyed until a name is typed
+                    let named = !saves::clean_name(&self.name).is_empty();
+                    r.push(Row::Buttons(
+                        Button {
+                            enabled: named,
+                            ..button("SAVE", Action::SaveTyped, "SAVE UNDER THE NAME TYPED")
+                        },
+                        button("BACK", Action::Back, ""),
+                    ));
+                } else {
+                    r.push(entry("BACK", Action::Back, ""));
+                }
                 r
             }
             Page::ConfirmOverwrite => vec![
                 Row::Title("OVERWRITE THE SAVE?"),
                 Row::Subject,
-                entry("NO", Action::Back, "KEEP IT"),
-                entry("YES", Action::SaveConfirmed, "THE OLD SAVE IS REPLACED"),
+                no_yes("KEEP IT", Action::SaveConfirmed, "THE OLD SAVE IS REPLACED"),
             ],
             Page::ConfirmLoad => vec![
                 Row::Title("LOAD THE SAVE?"),
                 Row::Subject,
-                entry("NO", Action::Back, "BACK TO THE LIST"),
-                entry("YES", Action::LoadConfirmed, LOST),
+                no_yes("BACK TO THE LIST", Action::LoadConfirmed, LOST),
             ],
             Page::ConfirmDelete => vec![
                 Row::Title("DELETE THE SAVE?"),
                 Row::Subject,
-                entry("NO", Action::Back, "KEEP IT"),
-                entry("YES", Action::DeleteConfirmed, "IT IS GONE FOR GOOD"),
+                no_yes("KEEP IT", Action::DeleteConfirmed, "IT IS GONE FOR GOOD"),
             ],
             Page::ConfirmExit => vec![
                 Row::Title("EXIT TO THE MAIN MENU?"),
-                entry("NO", Action::Back, "STAY IN THE GAME"),
-                entry("YES", Action::MainMenu, LOST),
+                no_yes("STAY IN THE GAME", Action::MainMenu, LOST),
             ],
             Page::GameOver => vec![
                 Row::Title("GAME OVER"),
@@ -788,6 +863,10 @@ impl Menu {
         for _ in 0..n {
             k = (k + by).rem_euclid(n);
             if rs[k as usize].selectable() {
+                // another line starts on its first key or left button
+                if k as usize != sel {
+                    self.slot = 0;
+                }
                 self.stack.last_mut().unwrap().1 = k as usize;
                 return;
             }
@@ -827,24 +906,7 @@ impl Menu {
                 self.capturing = self.selected_bind().is_some();
                 Outcome::None
             }
-            Some(Row::Name) => {
-                let name = saves::clean_name(&self.name);
-                if name.is_empty() {
-                    return Outcome::None;
-                }
-                self.name = name.clone();
-                match self.saves.iter().position(|s| s.is_named(&name)) {
-                    Some(i) => {
-                        self.target = Some(i);
-                        self.push(Page::ConfirmOverwrite);
-                        Outcome::None
-                    }
-                    None => {
-                        self.back_to_root();
-                        Outcome::Save(name)
-                    }
-                }
-            }
+            Some(Row::Name) => self.save_typed(),
             Some(&Row::Save(i)) => {
                 let s = &self.saves[i];
                 match p {
@@ -871,41 +933,75 @@ impl Menu {
                 action,
                 enabled: true,
                 ..
-            }) => match action {
-                Action::Resume => {
-                    self.close();
-                    Outcome::Closed
+            }) => self.run(action, settings),
+            Some(&Row::Buttons(left, right)) => {
+                let b = if self.slot == 1 { right } else { left };
+                if !b.enabled {
+                    return Outcome::None;
                 }
-                Action::NewGame => Outcome::NewGame,
-                Action::Open(q) => {
-                    self.push(q);
-                    Outcome::None
-                }
-                Action::Quit => Outcome::Quit,
-                Action::Back => self.back(),
-                Action::SaveConfirmed => {
-                    self.back_to_root();
-                    Outcome::Save(self.name.clone())
-                }
-                Action::LoadConfirmed => {
-                    self.stack.pop();
-                    self.target.map_or(Outcome::None, Outcome::Load)
-                }
-                Action::DeleteConfirmed => {
-                    self.stack.pop();
-                    self.target.take().map_or(Outcome::None, Outcome::Delete)
-                }
-                Action::MainMenu => Outcome::MainMenu,
-                Action::LoadLatest => {
-                    saves::latest(&self.saves).map_or(Outcome::None, Outcome::Load)
-                }
-                Action::ResetKeys => {
-                    settings.keys = Bindings::default();
-                    self.notice = Some("EVERY KEY IS BACK TO ITS DEFAULT".into());
-                    Outcome::KeysChanged
-                }
-            },
+                self.run(b.action, settings)
+            }
             _ => Outcome::None,
+        }
+    }
+
+    /// Save under the name typed: asks first when a save has that name; nothing when it is
+    /// empty.
+    fn save_typed(&mut self) -> Outcome {
+        let name = saves::clean_name(&self.name);
+        if name.is_empty() {
+            return Outcome::None;
+        }
+        self.name = name.clone();
+        match self.saves.iter().position(|s| s.is_named(&name)) {
+            Some(i) => {
+                self.target = Some(i);
+                self.push(Page::ConfirmOverwrite);
+                Outcome::None
+            }
+            None => {
+                self.back_to_root();
+                Outcome::Save(name)
+            }
+        }
+    }
+
+    /// Carry out entry action `action`.
+    fn run(&mut self, action: Action, settings: &mut Settings) -> Outcome {
+        match action {
+            Action::Resume => {
+                self.close();
+                Outcome::Closed
+            }
+            Action::NewGame => Outcome::NewGame,
+            Action::Open(q) => {
+                self.push(q);
+                Outcome::None
+            }
+            Action::Quit => Outcome::Quit,
+            Action::Back => self.back(),
+            Action::SaveConfirmed => {
+                self.back_to_root();
+                Outcome::Save(self.name.clone())
+            }
+            Action::LoadConfirmed => {
+                self.stack.pop();
+                self.target.map_or(Outcome::None, Outcome::Load)
+            }
+            Action::DeleteConfirmed => {
+                self.stack.pop();
+                self.target.take().map_or(Outcome::None, Outcome::Delete)
+            }
+            Action::MainMenu => Outcome::MainMenu,
+            Action::LoadLatest => {
+                saves::latest(&self.saves).map_or(Outcome::None, Outcome::Load)
+            }
+            Action::SaveTyped => self.save_typed(),
+            Action::ResetKeys => {
+                settings.keys = Bindings::default();
+                self.notice = Some("EVERY KEY IS BACK TO ITS DEFAULT".into());
+                Outcome::KeysChanged
+            }
         }
     }
 
@@ -971,7 +1067,7 @@ impl Menu {
                 Outcome::None
             }
             Key::Enter => self.activate(settings, 1),
-            Key::Left | Key::Right if self.selected_bind().is_some() => {
+            Key::Left | Key::Right if self.selected_bind().is_some() || self.on_buttons() => {
                 self.slot = usize::from(k == Key::Right);
                 Outcome::None
             }
@@ -1006,6 +1102,18 @@ impl Menu {
         if self.capturing {
             self.capturing = false;
             return Outcome::None;
+        }
+        // two buttons: the one clicked (not the divider)
+        if let Some(Row::Buttons(..)) = self.rows(p).get(k) {
+            self.hover_at(k, col, settings, sc);
+            let div = match self.lines(settings, sc).1 {
+                ui::Style::Menu { split: Some(s), .. } => s.col,
+                _ => return Outcome::None,
+            };
+            if col.is_none_or(|c| c == div) {
+                return Outcome::None;
+            }
+            return self.activate(settings, 1);
         }
         // a controls line: the key clicked chosen, and waited for
         if let Some(&Row::Control(_)) = self.rows(p).get(k) {
@@ -1059,6 +1167,9 @@ impl Menu {
                 format!("{}, LEVEL {level}, {}", s.name(), s.when)
             }),
             Row::Entry { help, .. } => help.to_string(),
+            Row::Buttons(left, right) => if self.slot == 1 { right } else { left }
+                .help
+                .to_string(),
             Row::Setting(id) => id.setting().help.to_string(),
             Row::Name => "TYPE A NAME; ENTER SAVES".to_string(),
             Row::Control(i) => self.controls()
@@ -1117,6 +1228,8 @@ impl Menu {
                     }
                     label.to_string()
                 }
+                // laid out once the page's width is known (below)
+                Row::Buttons(left, right) => " ".repeat(ui::buttons_width(left.label, right.label)),
                 Row::Setting(id) => {
                     if id.setting().inert {
                         dim |= 1 << k;
@@ -1189,9 +1302,16 @@ impl Menu {
         }
         // the widest help the page can show: its rows', and every listed save's; on the
         // main menu, the game's name in its large letters
+        let button_helps = (rs.iter())
+            .filter(|_| p != Page::Title)
+            .flat_map(|r| match r {
+                Row::Buttons(l, r) => vec![l.help.len(), r.help.len()],
+                _ => Vec::new(),
+            });
         let helps = (rs.iter())
             .filter(|_| p != Page::Title)
-            .map(|r| self.help_of(p, r).len());
+            .map(|r| self.help_of(p, r).len())
+            .chain(button_helps);
         let list_helps = (self.saves.iter().enumerate())
             .filter(|_| matches!(p, Page::Save | Page::Load))
             .map(|(i, _)| self.help_of(p, &Row::Save(i)).len());
@@ -1213,6 +1333,26 @@ impl Menu {
             .max()
             .unwrap_or(0);
         lines[0] = format!("{:<width$}", lines[0]);
+        // on the main menu the entries are centred, under its two buttons
+        if p == Page::Title {
+            for (k, r) in rs.iter().enumerate() {
+                if let Row::Entry { label, .. } = r {
+                    let pad = width.saturating_sub(label.len()) / 2;
+                    lines[k] = format!("{:pad$}{label}", "");
+                }
+            }
+        }
+        // the two buttons across the whole width, the chosen one lit when the line is selected
+        let mut split = None;
+        for (k, r) in rs.iter().enumerate() {
+            if let Row::Buttons(left, right) = r {
+                let (line, col) = ui::buttons_line(left.label, right.label, width);
+                lines[k] = line;
+                let lit = (k == sel).then_some(self.slot == 1);
+                let dim = [!left.enabled, !right.enabled];
+                split = Some(ui::Split { row: k, col, lit, dim });
+            }
+        }
         let style = ui::Style::Menu {
             selected: Some(sel),
             rules,
@@ -1221,7 +1361,7 @@ impl Menu {
             title: p != Page::Title,
             // retail's stone plaque, as its title and pause menus (user, 2026-12-07)
             look: ui::Look::Stone,
-            split: None,
+            split,
         };
         (lines, style)
     }
@@ -1599,8 +1739,8 @@ mod tests {
         assert_eq!(m.page(), Some((Page::Main, 3)));
     }
 
-    /// The main menu: Quick start selected under the banner, New game (own party) greyed,
-    /// Esc asks whether to quit (No back), it never closes.
+    /// The main menu: QUICK START | NEW PARTY under the banner (the right greyed: it can
+    /// be chosen, but does nothing), Esc asks whether to quit (No back), it never closes.
     #[test]
     fn title_page() {
         let mut m = Menu {
@@ -1610,30 +1750,31 @@ mod tests {
         let mut s = Settings::default();
         m.open_title();
         assert!(m.in_title());
-        assert_eq!(m.page(), Some((Page::Title, BANNER_ROWS)), "New game");
+        assert_eq!(m.page(), Some((Page::Title, BANNER_ROWS)), "the new games");
+        // NEW PARTY: chosen, greyed, does nothing
+        m.key(Key::Right, &mut s);
+        assert_eq!(m.key(Key::Enter, &mut s), Outcome::None);
+        let (lines, style) = m.lines(&s, &sc());
+        let ui::Style::Menu { split: Some(sp), .. } = style else { panic!() };
+        assert_eq!((sp.row, sp.lit, sp.dim), (BANNER_ROWS, Some(true), [false, true]));
+        let b = &lines[BANNER_ROWS];
+        assert!(b[..sp.col].trim() == "QUICK START" && b[sp.col + 1..].trim() == "NEW PARTY");
         m.key(Key::Down, &mut s);
-        assert_eq!(
-            m.page(),
-            Some((Page::Title, BANNER_ROWS + 2)),
-            "past the greyed New game (own party): Load game"
-        );
-        m.hover(BANNER_ROWS + 1);
+        assert_eq!(m.page(), Some((Page::Title, BANNER_ROWS + 1)), "Load game");
         m.hover(0);
-        assert_eq!(m.page().unwrap().1, BANNER_ROWS + 2);
+        assert_eq!(m.page().unwrap().1, BANNER_ROWS + 1);
         assert_eq!(m.key(Key::Back, &mut s), Outcome::None);
         assert_eq!(m.page(), Some((Page::ConfirmQuit, 1)), "No selected");
         assert_eq!(m.key(Key::Enter, &mut s), Outcome::None);
         assert_eq!(m.page().unwrap().0, Page::Title, "No: back");
         assert!(m.is_open());
         m.hover(BANNER_ROWS);
+        m.key(Key::Left, &mut s);
         assert_eq!(m.key(Key::Enter, &mut s), Outcome::NewGame);
         // the lines: the banner's empty, no heading band
         let (lines, style) = m.lines(&s, &sc());
         assert!(lines[..BANNER_ROWS].iter().all(|l| l.trim().is_empty()));
-        assert_eq!(lines[BANNER_ROWS].trim(), "QUICK START: READY PARTY");
-        assert_eq!(lines[BANNER_ROWS + 1].trim(), "NEW GAME: CREATE PARTY");
-        assert!(matches!(style, ui::Style::Menu { title: false, dim, .. }
-            if dim & 1 << (BANNER_ROWS + 1) != 0));
+        assert!(matches!(style, ui::Style::Menu { title: false, .. }));
         // a game without a ready-made party: a plain New game, Load game right under it
         let mut m = Menu::default();
         m.open_title();
@@ -1653,7 +1794,7 @@ mod tests {
         };
         m.open_title();
         m.set_saves(listing(3, 1));
-        m.hover(BANNER_ROWS + 2);
+        m.hover(BANNER_ROWS + 1);
         m.key(Key::Enter, &mut s);
         assert_eq!(m.page(), Some((Page::Load, 1)), "the newest save");
         assert_eq!(m.key(Key::Enter, &mut s), Outcome::Load(0));
@@ -1679,7 +1820,7 @@ mod tests {
         m.key(Key::Enter, &mut s);
         assert_eq!(m.page(), Some((Page::Load, 2)), "No: the list again");
         m.key(Key::Enter, &mut s);
-        m.key(Key::Down, &mut s);
+        m.key(Key::Right, &mut s);
         assert_eq!(m.key(Key::Enter, &mut s), Outcome::Load(1));
         assert_eq!(m.page().unwrap().0, Page::Load);
     }
@@ -1782,7 +1923,7 @@ mod tests {
         m.key(Key::Down, &mut s);
         assert_eq!(m.page(), Some((Page::Save, 4)), "the second save");
         m.key(Key::Enter, &mut s);
-        m.key(Key::Down, &mut s);
+        m.key(Key::Right, &mut s);
         assert_eq!(m.key(Key::Enter, &mut s), Outcome::Save("SAVE 1".into()));
         // typing while a save is selected goes to the name
         m.hover(2);
@@ -1805,7 +1946,7 @@ mod tests {
         m.key(Key::Down, &mut s);
         m.key(Key::Delete, &mut s);
         assert_eq!(m.page(), Some((Page::ConfirmDelete, 2)), "No selected");
-        m.key(Key::Down, &mut s);
+        m.key(Key::Right, &mut s);
         assert_eq!(m.key(Key::Enter, &mut s), Outcome::Delete(1));
         assert_eq!(m.page().unwrap().0, Page::Load);
         // the caller lists again: the selection moved to a line that is still there
@@ -1825,7 +1966,7 @@ mod tests {
         m.hover(4);
         m.key(Key::Enter, &mut s);
         assert_eq!(m.page(), Some((Page::ConfirmExit, 1)));
-        m.key(Key::Down, &mut s);
+        m.key(Key::Right, &mut s);
         assert_eq!(m.key(Key::Enter, &mut s), Outcome::MainMenu);
         m.open_alone(Page::GameOver);
         assert_eq!(m.page(), Some((Page::GameOver, 2)), "no save: New game");
@@ -1861,8 +2002,70 @@ mod tests {
             "Esc: back to the game"
         );
         m.open_alone(Page::ConfirmQuit);
-        m.key(Key::Down, &mut s);
+        m.key(Key::Right, &mut s);
         assert_eq!(m.key(Key::Enter, &mut s), Outcome::Quit);
+    }
+
+    /// A question's No and Yes: one line, No on the left and chosen first; left / right
+    /// choose, a click takes the half under it (not the divider), up / down stay; each
+    /// half has its help; only the chosen half is lit.
+    #[test]
+    fn question_buttons() {
+        let (mut m, mut s) = open();
+        let sc = sc();
+        m.open_alone(Page::ConfirmExit);
+        let (lines, style) = m.lines(&s, &sc);
+        let ui::Style::Menu { split: Some(sp), .. } = style else { panic!() };
+        assert_eq!((sp.row, sp.lit), (1, Some(false)), "No lit");
+        let b = &lines[1];
+        assert!(b[..sp.col].trim() == "NO" && b[sp.col + 1..].trim() == "YES", "{b:?}");
+        assert_eq!(lines.last().unwrap().trim(), "STAY IN THE GAME");
+        m.key(Key::Down, &mut s);
+        m.key(Key::Right, &mut s);
+        let (lines, style) = m.lines(&s, &sc);
+        let ui::Style::Menu { split: Some(sp), .. } = style else { panic!() };
+        assert_eq!(sp.lit, Some(true), "Yes lit");
+        assert_eq!(lines.last().unwrap().trim(), LOST);
+        m.key(Key::Left, &mut s);
+        assert_eq!(m.key(Key::Enter, &mut s), Outcome::Closed, "No");
+        // clicks: the divider does nothing, the right half is Yes
+        m.open_alone(Page::ConfirmExit);
+        assert_eq!(m.click(1, Some(sp.col), &mut s, &sc), Outcome::None);
+        assert!(m.is_open());
+        assert_eq!(m.click(1, Some(sp.col + 2), &mut s, &sc), Outcome::MainMenu);
+        // hovering the left half chooses No again
+        m.open_alone(Page::ConfirmExit);
+        m.key(Key::Right, &mut s);
+        m.hover_at(1, Some(0), &s, &sc);
+        assert_eq!(m.key(Key::Enter, &mut s), Outcome::Closed);
+    }
+
+    /// The save page ends in SAVE | BACK: SAVE greyed (and doing nothing) until a name is
+    /// typed, then saving as Enter on the name does; BACK goes back.
+    #[test]
+    fn save_buttons() {
+        let (mut m, mut s) = open();
+        let sc = sc();
+        m.open_at(Page::Save);
+        let row = m.rows(Page::Save).len() - 1;
+        let split = |m: &Menu, s: &Settings| match m.lines(s, &sc).1 {
+            ui::Style::Menu { split: Some(sp), .. } => sp,
+            _ => panic!(),
+        };
+        assert_eq!(split(&m, &s).row, row);
+        assert_eq!(split(&m, &s).dim, [true, false], "nothing typed: SAVE greyed");
+        m.hover(row);
+        assert_eq!(m.key(Key::Enter, &mut s), Outcome::None);
+        m.type_text("crypt");
+        assert_eq!(split(&m, &s).dim, [false, false]);
+        m.hover(row);
+        assert_eq!(m.key(Key::Enter, &mut s), Outcome::Save("CRYPT".into()));
+        // BACK
+        m.open_at(Page::Save);
+        m.hover(row);
+        m.key(Key::Right, &mut s);
+        m.key(Key::Enter, &mut s);
+        assert_eq!(m.page().unwrap().0, Page::Main);
     }
 
     /// Esc goes back a page, and from the main page closes; Resume closes.
@@ -1895,13 +2098,13 @@ mod tests {
         };
         let mut s = Settings::default();
         m.open_title();
-        let quit = BANNER_ROWS + 4;
+        let quit = BANNER_ROWS + 3;
         assert_eq!(m.click(quit, None, &mut s, &sc()), Outcome::None);
         assert_eq!(m.page(), Some((Page::ConfirmQuit, 1)), "No selected");
         assert_eq!(m.key(Key::Enter, &mut s), Outcome::None);
         assert_eq!(m.page().unwrap().0, Page::Title, "No: back");
         m.click(quit, None, &mut s, &sc());
-        m.key(Key::Down, &mut s);
+        m.key(Key::Right, &mut s);
         assert_eq!(m.key(Key::Enter, &mut s), Outcome::Quit);
     }
 

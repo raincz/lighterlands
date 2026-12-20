@@ -82,12 +82,51 @@ pub enum Style {
 
 /// A menu line drawn as two buttons: a divider (the rules' colour) down the middle of text
 /// column `col`, and, with `lit`, only that half on the selection band (false the left, true
-/// the right); the line's `selected` is then ignored.
+/// the right); the line's `selected` is then ignored. A half whose `dim` is set (left,
+/// right) is greyed, as a greyed line.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Split {
     pub row: usize,
     pub col: usize,
     pub lit: Option<bool>,
+    pub dim: [bool; 2],
+}
+
+/// The least width (characters) a line of two buttons labelled `left` and `right` takes:
+/// each label and a space between it and the divider's column (the plaque's margins are the
+/// space outside).
+pub fn buttons_width(left: &str, right: &str) -> usize {
+    left.chars().count() + right.chars().count() + 3
+}
+
+/// A line of two buttons `width` characters wide (at least `buttons_width`): each label
+/// centred in its half, the divider's column (returned with it, for `Split::col`) between.
+/// The halves are equal when the width allows it, else each as wide as its label needs (the
+/// divider off the middle).
+pub fn buttons_line(left: &str, right: &str, width: usize) -> (String, usize) {
+    let (l, r) = (left.chars().count(), right.chars().count());
+    let width = width.max(buttons_width(left, right));
+    let equal = 2 * (l.max(r) + 1) + 1;
+    let div = if width >= equal {
+        width / 2
+    } else {
+        // the room past the least shared out, the labels staying centred in their halves
+        let extra = width - buttons_width(left, right);
+        l + 1 + extra / 2
+    };
+    // an odd space left over goes on the divider's side, so each label keeps a space to it
+    let centre = |t: &str, w: usize, toward_left: bool| {
+        let n = t.chars().count();
+        let spare = w.saturating_sub(n);
+        let l = if toward_left { spare.div_ceil(2) } else { spare / 2 };
+        format!("{:l$}{t}{:r$}", "", "", r = spare - l)
+    };
+    let line = format!(
+        "{} {}",
+        centre(left, div, false),
+        centre(right, width - div - 1, true)
+    );
+    (line, div)
 }
 
 /// A menu plaque's look.
@@ -889,7 +928,12 @@ fn compose_menu(
                 let left: String = line.chars().take(cut).collect();
                 let right: String = format!("{:cut$}{}", "", line.chars().skip(cut).collect::<String>());
                 for (half, text) in [(false, left), (true, right)] {
-                    let ink = if s.lit == Some(half) { p.band_ink } else { p.ink };
+                    let ink = match (s.lit == Some(half), s.dim[half as usize]) {
+                        (true, true) => p.band_dim,
+                        (true, false) => p.band_ink,
+                        (false, true) => p.dim,
+                        (false, false) => p.ink,
+                    };
                     let one = [format!("{text:<w$}", w = cols as usize)];
                     draw_text(f, &one, (e + MX, y0), tw, &mut |x, y| put(x, y, ink));
                 }
@@ -1286,6 +1330,21 @@ pub fn ui_scale(window_h: u32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+
+    /// Two buttons: equal halves when the width allows, else each half as wide as its label
+    /// needs; the labels centred in their halves either way.
+    #[test]
+    fn buttons_lines() {
+        assert_eq!(buttons_width("QUICK START", "NEW PARTY"), 23);
+        let (l, div) = buttons_line("QUICK START", "NEW PARTY", 0);
+        assert_eq!((l.as_str(), div), ("QUICK START   NEW PARTY", 12));
+        let (l, div) = buttons_line("NO", "YES", 21);
+        assert_eq!((l.len(), div), (21, 10));
+        assert_eq!((l[..div].trim(), l[div + 1..].trim()), ("NO", "YES"));
+        let (l, div) = buttons_line("QUICK START", "NEW PARTY", 25);
+        assert_eq!((l.len(), div), (25, 12));
+        assert_eq!((l[..div].trim(), l[div + 1..].trim()), ("QUICK START", "NEW PARTY"));
+    }
     use super::*;
 
     /// Retail's message box (`$1CD0`): widest line + 3 by 6 per line + 3, framed; the frame's
