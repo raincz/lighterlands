@@ -99,7 +99,8 @@ fn stairs_change_level() {
 /// movement.md, Consequence for big monsters: a member's 0x40 box fits a one-cell corridor
 /// when centred (it fits at xl 0x41..0xC0), so it walks straight through; two lattice steps
 /// off the centre line towards the low-x wall (xl 0x40) its box touches that wall, which
-/// counts as crossing it, so it stops at the corridor's mouth.
+/// counts as crossing it, so it stops at the corridor's mouth (retail's straight walk:
+/// PATHFINDING off). With PATHFINDING the walk goes by the cell's centre and on through.
 #[test]
 fn one_cell_corridor() {
     let map = "
@@ -121,16 +122,24 @@ fn one_cell_corridor() {
         "through the corridor into the far room"
     );
 
-    let Some(mut w) = common::wizard_in(map, 2.25, 5.5) else {
-        return;
-    };
-    w.order_walk(0, 2 * CELL + 0x40, CELL + 0x80);
-    common::run_until(&mut w, 200, |w| w.party[0].target.is_none()).unwrap();
-    assert_eq!(
-        w.party[0].body.y >> 8,
-        5,
-        "xl 0x40 touches the corridor's west wall"
-    );
+    for pathfinding in [false, true] {
+        let Some(mut w) = common::wizard_in(map, 2.25, 5.5) else {
+            return;
+        };
+        w.pathfinding = pathfinding;
+        w.order_walk(0, 2 * CELL + 0x40, CELL + 0x80);
+        common::run_until(&mut w, 200, |w| w.party[0].target.is_none()).unwrap();
+        if pathfinding {
+            let b = &w.party[0].body;
+            assert_eq!((b.x, b.y), (2 * CELL + 0x40, CELL + 0x80), "by the centre, through");
+        } else {
+            assert_eq!(
+                w.party[0].body.y >> 8,
+                5,
+                "xl 0x40 touches the corridor's west wall"
+            );
+        }
+    }
 }
 
 /// The wizard's step size: twice retail's step walks a cell in 4 ticks; a step that doesn't

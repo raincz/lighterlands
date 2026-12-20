@@ -278,6 +278,20 @@ pub(crate) fn plan(
                 .find(|&p| obs.free(lvl, p, half))
         })
     };
+    // the start and the goal may be anywhere in their cells: one by a wall's corner may not
+    // walk straight into the next cell where the cell's own spot would (a member pressed
+    // to a doorway's frame, a hair off its line). Then the walk goes by that spot first, or
+    // last into the goal: the start cell's spot the start reaches, the goal cell's spot
+    // that reaches the goal
+    let in_cell = |c: (i32, i32)| CELL_SPOTS.iter().map(move |&(x, y)| (c.0 * CELL + x, c.1 * CELL + y));
+    let start_spot =
+        in_cell(start).find(|&p| p != from && obs.free(lvl, p, half) && obs.reaches(lvl, from, p, half));
+    let end_spot =
+        in_cell(end).find(|&p| p != goal && obs.free(lvl, p, half) && obs.reaches(lvl, p, goal, half));
+    // per cell, how the step into it was made: by the start cell's spot (bit 0), into the
+    // goal by its cell's spot (bit 1)
+    const BY_START: u8 = 1;
+    const BY_END: u8 = 2;
     // A*: 10 a straight cell, 14 a diagonal one; octile distance to go
     let hcost = |c: (i32, i32)| {
         let (dx, dy) = ((c.0 - end.0).abs(), (c.1 - end.1).abs());
@@ -286,6 +300,7 @@ pub(crate) fn plan(
     let n = (w * h) as usize;
     let mut cost = vec![i32::MAX; n];
     let mut came: Vec<Option<(i32, i32)>> = vec![None; n];
+    let mut by = vec![0u8; n];
     let mut heap = BinaryHeap::new();
     cost[idx(start)] = 0;
     heap.push(Reverse((hcost(start), 0, start.1, start.0)));
@@ -325,13 +340,23 @@ pub(crate) fn plan(
             let (Some(p), Some(q)) = (spot(c), spot(d)) else {
                 continue;
             };
-            if !obs.reaches(lvl, p, q, half) {
+            // straight, else by the start cell's spot and / or into the goal by its cell's
+            let ps = [(Some(p), 0), (start_spot.filter(|_| c == start), BY_START)];
+            let qs = [(Some(q), 0), (end_spot.filter(|_| d == end), BY_END)];
+            let way = ps.iter().find_map(|&(p, bp)| {
+                qs.iter().find_map(|&(q, bq)| {
+                    let (p, q) = (p?, q?);
+                    obs.reaches(lvl, p, q, half).then_some(bp | bq)
+                })
+            });
+            let Some(way) = way else {
                 continue;
-            }
+            };
             let ng = g + if dx == 0 || dy == 0 { 10 } else { 14 };
             if ng < cost[idx(d)] {
                 cost[idx(d)] = ng;
                 came[idx(d)] = Some(c);
+                by[idx(d)] = way;
                 heap.push(Reverse((ng + hcost(d), ng, d.1, d.0)));
             }
         }
@@ -346,6 +371,13 @@ pub(crate) fn plan(
     cells.reverse();
     let mut pts: Vec<(i32, i32)> = cells.iter().map(|&c| spot(c).unwrap()).collect();
     pts[0] = from;
+    if let Some(e) = end_spot.filter(|_| cells.len() > 1 && by[idx(end)] & BY_END != 0) {
+        pts.insert(pts.len() - 1, e);
+    }
+    // (start and goal in one cell: no step between, nothing to go by)
+    if let Some(s) = start_spot.filter(|_| cells.get(1).is_some_and(|&c| by[idx(c)] & BY_START != 0)) {
+        pts.insert(1, s);
+    }
     // pull the string: from each stretch's start, the farthest point a straight walk reaches
     let mut out = Vec::new();
     let mut i = 0;

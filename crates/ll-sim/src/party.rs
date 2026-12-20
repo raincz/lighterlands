@@ -120,6 +120,10 @@ pub struct Member {
     /// The party's follow walked it: when it and the leader come to rest, it takes the
     /// leader's facing, once (`World::follow_face`, D-C20).
     pub face_leader: bool,
+    /// It followed the leader last tick: with PATHFINDING it keeps following out of the
+    /// leader's sight (`World::follows`, D-C19), so a doorway's corner doesn't lose it.
+    #[serde(default)]
+    pub trailing: bool,
     /// The way its walk to `target` takes (`crate::path`, with PATHFINDING on): kept while
     /// `target` is its goal.
     pub route: Option<crate::path::Route>,
@@ -266,6 +270,7 @@ impl Member {
             stalled: false,
             heading_hold: false,
             face_leader: false,
+            trailing: false,
             gun_burst: false,
             gun_reload: 0,
             sleep_pose: false,

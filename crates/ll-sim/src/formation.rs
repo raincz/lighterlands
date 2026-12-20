@@ -242,7 +242,7 @@ impl World {
             return false;
         }
         if m != self.leader {
-            self.follow = false;
+            self.stop_follow();
         }
         self.leader = m;
         if level != self.level.index {
@@ -303,7 +303,7 @@ impl World {
         let before = self.leader;
         self.leader_rules();
         if self.leader != before {
-            self.follow = false;
+            self.stop_follow();
         }
     }
 
@@ -380,14 +380,16 @@ impl World {
     /// Does member `m` take its corner this tick while the party follows the leader
     /// (`formation_follow` `$10F46`–`$10F8E`; party.md, Formations)? It walks with the party
     /// (`moves_with_party`: retail skips the away, the asleep, `+0x09`), its cell is in
-    /// `seen`, the leader's sight (`$10F6A`), and it has nothing else under way: no order
+    /// `seen`, the leader's sight (`$10F6A`), or with PATHFINDING it followed last tick
+    /// (`Member::trailing`: once following it keeps up out of sight, where retail's would
+    /// stop behind a doorway's corner; D-C19), and it has nothing else under way: no order
     /// walking to its object or waiting (retail: a take or put-down pending, `+0x14` bits 4,
     /// 6), no action, cast or attack (ours; retail's `+0x14` bit 0, `+0x15` bit 6 are
     /// undecoded).
     fn follows(&self, m: usize, seen: &[(i32, i32)]) -> bool {
         self.moves_with_party(m) && {
             let mb = &self.party[m];
-            seen.contains(&mb.body.cell())
+            (seen.contains(&mb.body.cell()) || self.pathfinding && mb.trailing)
                 && mb.order.is_none()
                 && mb.next.is_none()
                 && mb.acting.is_none()
@@ -496,7 +498,7 @@ impl World {
     /// formation bit, `$A9B4`), with `lead` the leader. `lead` keeps its place and the
     /// others take their corners around it at once (`follow_tick`). The spots given.
     pub fn order_assemble(&mut self, lead: usize) -> Vec<(usize, (i32, i32))> {
-        self.follow = true;
+        self.start_follow();
         if let Some(mb) = self.party.get(lead) {
             self.formation.facing = mb.body.facing & 7;
             self.formation.turning = None;
@@ -511,7 +513,7 @@ impl World {
     /// context cursor's floor click; D-C19): the others take their corners around the
     /// leader wherever it goes and wherever it stops (`follow_tick`).
     pub fn order_lead_walk(&mut self, x: i32, y: i32) {
-        self.follow = true;
+        self.start_follow();
         self.order_walk(self.leader, x, y);
     }
 
@@ -520,7 +522,7 @@ impl World {
     /// member keeps a held direction.
     pub fn order_party_heading(&mut self, dir: Option<u8>) {
         if dir.is_some() {
-            self.follow = true;
+            self.start_follow();
         }
         let lead = self.leader;
         for m in 0..self.party.len() {
@@ -538,10 +540,24 @@ impl World {
         }
     }
 
+    /// The party starts following the leader: a following already under way goes on, else
+    /// nobody trails out of sight yet (`Member::trailing`: only those the leader sees join).
+    fn start_follow(&mut self) {
+        if !self.follow {
+            for mb in &mut self.party {
+                mb.trailing = false;
+            }
+        }
+        self.follow = true;
+    }
+
     /// Stop the party following the leader (the right leg, retail's walk button clearing
     /// the formation bit): the others stay where their walks end.
     pub fn stop_follow(&mut self) {
         self.follow = false;
+        for mb in &mut self.party {
+            mb.trailing = false;
+        }
     }
 
     /// Every tick at the start of the members' tick while the party follows the leader
@@ -555,7 +571,7 @@ impl World {
         }
         let lead = self.leader;
         if self.party.get(lead).is_none_or(|mb| mb.life != Life::Alive) {
-            self.follow = false;
+            self.stop_follow();
             return;
         }
         self.formation_turn(lead);
@@ -603,6 +619,9 @@ impl World {
     fn follow_walks(&mut self, lead: usize) -> Vec<(usize, (i32, i32))> {
         let targets = self.follow_targets(lead);
         let tick = self.tick;
+        for (m, mb) in self.party.iter_mut().enumerate() {
+            mb.trailing = targets.iter().any(|&(k, _)| k == m);
+        }
         for &(m, spot) in &targets {
             let mb = &self.party[m];
             let at = (mb.body.x, mb.body.y);

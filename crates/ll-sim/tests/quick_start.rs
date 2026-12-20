@@ -867,3 +867,61 @@ fn landings_never_cross_a_wall() {
         (b.x, b.y)
     );
 }
+
+/// D-C19 with PATHFINDING: the party follows its leader through a one-cell doorway, all of
+/// it, from wherever it stands, through a door in either wall. A member pressed to the
+/// door frame's corner, a hair off the doorway's line, routes by its cell's centre (the
+/// planner used to find no way from there); one whose corner is out of the leader's sight
+/// once the leader is through keeps following (`Member::trailing`; retail's would stop).
+#[test]
+fn the_party_follows_through_a_doorway() {
+    const ACROSS: &str = "
+        ##################
+        #................#
+        #................#
+        #................#
+        #................#
+        ########.#########
+        #................#
+        #................#
+        #................#
+        #................#
+        ##################";
+    const ALONG: &str = "
+        ###########
+        #....#....#
+        #....#....#
+        #....#....#
+        #....#....#
+        #.........#
+        #....#....#
+        #....#....#
+        #....#....#
+        ###########";
+    type Cells = fn(f32) -> (f32, f32);
+    type Through = fn(&ll_sim::party::Member) -> bool;
+    let cases: [(&str, Cells, Cells, Through); 2] = [
+        (ACROSS, |a| (a, 8.5), |b| (b, 2.5), |m| m.body.y < 5 * CELL),
+        (ALONG, |a| (2.5, a), |b| (8.5, b), |m| m.body.x > 5 * CELL),
+    ];
+    for (map, from, to, through) in cases {
+        for a in [3.5, 5.5, 7.5] {
+            for b in [2.5, 5.5, 7.5] {
+                let (sx, sy) = from(a);
+                let Some(mut w) = party_in(map, sx, sy) else {
+                    return;
+                };
+                let (tx, ty) = to(b);
+                w.order_lead_walk(at(tx), at(ty));
+                for _ in 0..600 {
+                    w.step();
+                }
+                let behind: Vec<_> = (w.party.iter().enumerate())
+                    .filter(|(_, m)| !through(m))
+                    .map(|(k, m)| (k, (m.body.x, m.body.y)))
+                    .collect();
+                assert!(behind.is_empty(), "from {:?} to {:?}: {behind:?} behind", (sx, sy), (tx, ty));
+            }
+        }
+    }
+}
