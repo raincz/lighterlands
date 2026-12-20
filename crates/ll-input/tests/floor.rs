@@ -56,8 +56,9 @@ fn camera(focus: Vec2) -> Camera {
     cam
 }
 
-/// Floor beyond the wall, or more than 6 cells away, isn't seen: no click goes there (walk,
-/// put, throw, attack/use alike: `Sight::floor` is their one gate). Seen floor is taken.
+/// Floor beyond the wall, or more than 12 cells away, isn't seen: no click goes there (walk,
+/// put, throw, attack/use alike: `Sight::floor` is their one gate). Seen floor is taken: in
+/// line of sight within 12 cells (D-C37; retail's visible cells reach 6).
 #[test]
 fn only_visible_floor_is_clicked() {
     let Some(w) = common::wizard_in(ROOM, 5.5, 8.5) else {
@@ -78,12 +79,14 @@ fn only_visible_floor_is_clicked() {
         None,
         "behind the wall"
     );
-    let Some(w) = common::wizard_in(&"............\n".repeat(12), 0.5, 0.5) else {
+    let Some(w) = common::wizard_in(&"................\n".repeat(16), 0.5, 0.5) else {
         return;
     };
     let sight = Sight::of(&w, 0);
     assert!(sight.floor(Vec2::new(6.5, 0.5), false).is_some(), "6 cells");
-    assert_eq!(sight.floor(Vec2::new(7.5, 0.5), false), None, "7 cells");
+    assert!(sight.floor(Vec2::new(12.5, 0.5), false).is_some(), "12 cells");
+    assert!(sight.floor(Vec2::new(12.5, 12.5), false).is_some(), "12 diagonal");
+    assert_eq!(sight.floor(Vec2::new(13.5, 0.5), false), None, "13 cells");
     assert_eq!(
         sight.floor(Vec2::new(-0.5, 0.5), false),
         None,

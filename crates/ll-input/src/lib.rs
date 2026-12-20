@@ -296,12 +296,13 @@ fn wall_hit(world: &World, cam: &Camera, size: (u32, u32), cursor: (f32, f32)) -
     None
 }
 
-/// What leader `m` can see (party.md, Visibility; magic.md, Only visible cells): retail's
-/// visible cells (`World::visible_cells`, `visibility_flood` `$C3A4`, `map_slots` bit 7),
-/// computed once for a click and its pointer. Every cursor mode's click handler takes a click
-/// only on a visible cell (interaction.md, From click to action: `$B048` walk, `$B0D4` take,
-/// `$AD86` attack/use/cast, `$B4BC` put/throw, `$AC46` examine); refused, it does nothing and
-/// the pointer stays the sword.
+/// What leader `m`'s clicks take: retail's visible cells (`World::visible_cells`,
+/// `visibility_flood` `$C3A4`; party.md, Visibility), and since D-C37 every cell in line of
+/// sight within `ll_sim::magic::CLICK_RANGE` (`World::clickable_cells`), computed once for a
+/// click and its pointer. Every cursor mode's click handler takes a click only on such a cell
+/// (interaction.md, From click to action: `$B048` walk, `$B0D4` take, `$AD86`
+/// attack/use/cast, `$B4BC` put/throw, `$AC46` examine); refused, it does nothing and the
+/// pointer stays the sword.
 pub struct Sight {
     cells: HashSet<(i32, i32)>,
 }
@@ -310,7 +311,7 @@ impl Sight {
     /// What member `m` sees now.
     pub fn of(world: &World, m: usize) -> Sight {
         Sight {
-            cells: world.visible_cells(m).into_iter().collect(),
+            cells: world.clickable_cells(m).into_iter().collect(),
         }
     }
 

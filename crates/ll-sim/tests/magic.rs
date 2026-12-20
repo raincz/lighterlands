@@ -139,15 +139,16 @@ fn visibility_is_retails_tree() {
     assert!(cells.contains(&(17, 6)), "round the wall's end, diagonally");
 }
 
-/// magic.md The click, R1_magic_1 and S9: a click on a cell outside the visible set casts
-/// nothing and spends nothing; 3, 5 and 6 cells east are cast at in the dark, 7 isn't.
+/// magic.md The click, R1_magic_1 and S9: a click on a cell a member's clicks don't take
+/// casts nothing and spends nothing. Retail's visible cells reach 6; ours, in line of sight,
+/// 12 (D-C37): 6 and 12 cells east are cast at in the dark, 13 isn't, nor behind a wall.
 #[test]
 fn only_visible_cells_are_cast_at() {
     let Some(mut w) = caster(10.5, 7.5, 4) else {
         return;
     };
     let s = scroll(&mut w, 0, 0, LIGHTENING);
-    assert_eq!(cast_at(&mut w, 17.5, 7.5), CastClick::Refused);
+    assert_eq!(cast_at(&mut w, 23.5, 7.5), CastClick::Refused, "13 cells east");
     assert!(!w.casting(0));
     assert_eq!(w.level.objects[s].charges, 50);
     // behind a wall (S9)
@@ -155,9 +156,9 @@ fn only_visible_cells_are_cast_at() {
     assert_eq!(cast_at(&mut w, 14.5, 7.5), CastClick::Refused);
     w.level.tiles[(7 * w.level.width + 13) as usize].block_west = false;
     assert_eq!(
-        cast_at(&mut w, 16.5, 7.5),
+        cast_at(&mut w, 22.5, 7.5),
         CastClick::Ordered,
-        "6 cells east"
+        "12 cells east"
     );
     assert!(w.casting(0));
 }
@@ -959,12 +960,12 @@ fn a_cast_click_previewed() {
     // on the cursor: as if in the hand; nothing happens
     assert_eq!(w.cast_click(0, fb, x, y, None), CastClick::Ordered);
     assert_eq!(
-        w.cast_click(0, ln, at(17.5), y, None),
+        w.cast_click(0, ln, at(23.5), y, None),
         CastClick::Refused,
-        "7 cells: out of sight"
+        "13 cells: out of reach (D-C37)"
     );
     assert_eq!(
-        w.cast_click(0, fb, at(17.5), y, None),
+        w.cast_click(0, fb, at(23.5), y, None),
         CastClick::Ordered,
         "a FIREBALL flies: any point (D-C31)"
     );

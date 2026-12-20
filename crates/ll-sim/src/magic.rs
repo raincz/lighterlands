@@ -193,6 +193,10 @@ fn octlen(dx: i32, dy: i32) -> i32 {
     a.max(b) + a.min(b) / 4
 }
 
+/// How far (cells, on both axes) a click reaches with a clear line of sight: twice retail's
+/// visible cells' 6 (the user, 2026-12-20; D-C37).
+pub const CLICK_RANGE: i32 = 12;
+
 impl World {
     // ------------------------------------------------------------------------------------
     // Queries for the front end
@@ -208,10 +212,35 @@ impl World {
         }
     }
 
-    /// Is the floor point (x, y) in a cell member `m` can see (`visible_cells`)?
+    /// The cells member `m`'s clicks take (D-C37): retail's visible cells (`visible_cells`),
+    /// and every cell within `CLICK_RANGE` (both axes) with a clear line of sight from the
+    /// member's cell (`light::line_of_sight`, walls cutting it). Retail's 6 cells were its
+    /// whole screen; our view shows more. Empty if the member isn't on the current level.
+    pub fn clickable_cells(&self, m: usize) -> Vec<(i32, i32)> {
+        let mut cells = self.visible_cells(m);
+        let Some(mb) = self.party.get(m).filter(|mb| mb.level == self.level.index) else {
+            return cells;
+        };
+        let from = mb.body.cell();
+        let r = CLICK_RANGE;
+        for y in from.1 - r..=from.1 + r {
+            for x in from.0 - r..=from.0 + r {
+                let c = (x, y);
+                if self.level.tile(x, y).is_some()
+                    && !cells.contains(&c)
+                    && crate::light::line_of_sight(&self.level, from, c, 0).is_some()
+                {
+                    cells.push(c);
+                }
+            }
+        }
+        cells
+    }
+
+    /// Is the floor point (x, y) in a cell member `m`'s clicks take (`clickable_cells`)?
     pub fn point_visible(&self, m: usize, x: i32, y: i32) -> bool {
         let c = (x.div_euclid(crate::CELL), y.div_euclid(crate::CELL));
-        self.visible_cells(m).contains(&c)
+        self.clickable_cells(m).contains(&c)
     }
 
     /// What a cast click at (x, y) has under the cursor (`ui_pick_target_object` `$B284` with
@@ -390,8 +419,9 @@ impl World {
         if !matches!(kind, Some(ItemKind::Book | ItemKind::Scroll)) {
             return Plan::Refused;
         }
-        // retail takes only a click on a visible cell; a spell that flies needs only a
-        // direction, so it takes any point (D-C31)
+        // retail takes only a click on a visible cell, ours one in line of sight within
+        // `CLICK_RANGE` (D-C37); a spell that flies needs only a direction, so it takes any
+        // point (D-C31)
         let visible = self.point_visible(m, x, y);
         if let Some(CastTarget::Object(i)) = target
             && self.level.objects.get(i).and_then(|o| o.beh.uses) == Some(UseOn::Altar)
