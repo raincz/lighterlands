@@ -20,6 +20,7 @@
 //!   steps so the font stays crisp; Auto: below 1280×720 2X, from 1280×720 3X, from
 //!   1920×1080 4X, from 2560×1440 5X, from 3840×2160 8X.
 
+use crate::bindings::{ACTIONS, Bindings};
 use std::path::{Path, PathBuf};
 
 /// The menu page a setting is on.
@@ -392,9 +393,13 @@ impl Id {
     }
 }
 
-/// The value of every setting: an index into its choices.
+/// The value of every setting (an index into its choices), and the key bindings
+/// (`bindings.rs`, `key_` lines in the file).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Settings([usize; SETTINGS.len()]);
+pub struct Settings {
+    values: [usize; SETTINGS.len()],
+    pub keys: Bindings,
+}
 
 impl Default for Settings {
     fn default() -> Self {
@@ -402,27 +407,30 @@ impl Default for Settings {
         for (k, s) in SETTINGS.iter().enumerate() {
             v[k] = s.default;
         }
-        Settings(v)
+        Settings {
+            values: v,
+            keys: Bindings::default(),
+        }
     }
 }
 
 impl Settings {
     /// Setting `id`'s choice.
     pub fn get(&self, id: Id) -> usize {
-        self.0[id as usize]
+        self.values[id as usize]
     }
 
     /// Set setting `id` to choice `k` (kept within its choices).
     pub fn set(&mut self, id: Id, k: usize) {
         let n = id.setting().choices.len();
-        self.0[id as usize] = k.min(n - 1);
+        self.values[id as usize] = k.min(n - 1);
     }
 
     /// Step setting `id` `by` choices, wrapping around.
     pub fn cycle(&mut self, id: Id, by: i32) {
         let n = id.setting().choices.len() as i32;
         let k = (self.get(id) as i32 + by).rem_euclid(n);
-        self.0[id as usize] = k as usize;
+        self.values[id as usize] = k as usize;
     }
 
     /// Set setting `key` from its file value `value`.
@@ -551,10 +559,15 @@ impl Settings {
                 .strip_prefix('"')
                 .and_then(|v| v.strip_suffix('"'))
                 .unwrap_or(v);
-            if RETIRED.contains(&k.trim()) {
+            let k = k.trim();
+            if RETIRED.contains(&k) {
                 continue;
             }
-            if let Err(e) = s.set_by_key(k.trim(), v) {
+            let done = match k.strip_prefix("key_") {
+                Some(action) => s.keys.set_by_key(action, v),
+                None => s.set_by_key(k, v),
+            };
+            if let Err(e) = done {
                 warnings.push(format!("line {}: {e}", n + 1));
             }
         }
@@ -574,6 +587,10 @@ impl Settings {
             } else {
                 out += &format!("{} = \"{v}\"\n", s.key);
             }
+        }
+        out += "# Key bindings: up to two of winit's key names each (\"\" for none).\n";
+        for b in ACTIONS.iter().filter(|b| !b.locked) {
+            out += &format!("key_{} = \"{}\"\n", b.key, self.keys.value(b.action));
         }
         out
     }
@@ -858,7 +875,14 @@ mod tests {
         s.set(Id::PanelScale, 4);
         s.set(Id::SmoothMotion, 1);
         s.set(Id::Darkness, 1);
+        s.keys.bind(
+            crate::bindings::Action::Torch,
+            0,
+            Some(ll_render::winit::keyboard::KeyCode::KeyL),
+        );
         let text = s.serialize();
+        assert!(text.contains("key_torch = \"KeyL\"\n"), "{text}");
+        assert!(text.contains("key_move_up = \"KeyW ArrowUp\"\n"), "{text}");
         assert!(text.contains("music_volume = 30\n"), "{text}");
         assert!(text.contains("window_mode = \"fullscreen\"\n"), "{text}");
         assert!(text.contains("darkness = \"pitch\"\n"), "{text}");

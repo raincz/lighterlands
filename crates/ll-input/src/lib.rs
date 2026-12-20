@@ -683,13 +683,65 @@ pub fn clamp_focus(cam: &mut Camera, world: &World) {
     cam.focus.y = cam.focus.y.clamp(0.0, (h - 1.0).max(0.0));
 }
 
-/// The free camera's keyboard controls:
+/// A move of the camera or of a walk, bound to keys (`CamKeys`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CamKey {
+    Up,
+    Down,
+    Left,
+    Right,
+    TurnLeft,
+    TurnRight,
+    ZoomIn,
+    ZoomOut,
+}
+
+/// The physical keys of each `CamKey` (in its order), up to two each. The game fills it
+/// from the player's bindings; the default is the editor's (and the game's default).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct CamKeys(pub [[Option<KeyCode>; 2]; 8]);
+
+impl Default for CamKeys {
+    fn default() -> Self {
+        let k = |a, b: Option<KeyCode>| [Some(a), b];
+        CamKeys([
+            k(KeyCode::KeyW, Some(KeyCode::ArrowUp)),
+            k(KeyCode::KeyS, Some(KeyCode::ArrowDown)),
+            k(KeyCode::KeyA, Some(KeyCode::ArrowLeft)),
+            k(KeyCode::KeyD, Some(KeyCode::ArrowRight)),
+            k(KeyCode::KeyQ, None),
+            k(KeyCode::KeyE, None),
+            k(KeyCode::KeyZ, None),
+            k(KeyCode::KeyX, None),
+        ])
+    }
+}
+
+impl CamKeys {
+    /// Is a key of `k` among `held`?
+    pub fn held(&self, k: CamKey, held: &HashSet<KeyCode>) -> bool {
+        self.0[k as usize].iter().flatten().any(|c| held.contains(c))
+    }
+
+    /// The direction on screen the held move keys point (x right, y down), unnormalized.
+    fn screen_move(&self, held: &HashSet<KeyCode>) -> (f32, f32) {
+        let k = |c| self.held(c, held) as i32 as f32;
+        (
+            k(CamKey::Right) - k(CamKey::Left),
+            k(CamKey::Down) - k(CamKey::Up),
+        )
+    }
+}
+
+/// The free camera's keyboard controls (the keys `keys`; by default):
 ///   WASD / arrows   move the focus at a constant screen speed (`boost` ×3)
 ///   Q / E           rotate, skipping ±10° around the right angles
 ///   Z / X           zoom
 #[derive(Default)]
 pub struct CameraControl {
     pub held: HashSet<KeyCode>,
+    /// The keys of the moves.
+    pub keys: CamKeys,
     /// WASD / arrows move the focus (off when they walk a character instead).
     pub pan_keys: bool,
     /// Direction of the last rotation (−1 / +1); a release inside a forbidden zone keeps going.
@@ -708,6 +760,7 @@ impl CameraControl {
     pub fn new() -> Self {
         CameraControl {
             held: HashSet::new(),
+            keys: CamKeys::default(),
             pan_keys: true,
             yaw_dir: 1.0,
             game_view: false,
@@ -758,32 +811,21 @@ impl CameraControl {
 
     /// Advance the camera by `dt` seconds of held keys in a window `width` pixels wide.
     pub fn update(&mut self, cam: &mut Camera, world: &World, dt: f32, width: f32, boost: bool) {
-        let held_keys = self.held.clone();
-        let k = |c| held_keys.contains(&c);
+        let held_now = |c| self.keys.held(c, &self.held);
+        let turn = held_now(CamKey::TurnRight) as i32 - held_now(CamKey::TurnLeft) as i32;
+        let zoom = (held_now(CamKey::ZoomIn), held_now(CamKey::ZoomOut));
         // about 1.5 window widths per second (a window is width / (zoom · S) cells across)
         let cells_across = width / (cam.zoom * S);
         let speed = 1.5 * cells_across * if boost { 3.0 } else { 1.0 } * dt;
         let (r, b) = (cam.right(), cam.back());
-        let mut mv = Vec2::ZERO;
-        if k(KeyCode::KeyW) || k(KeyCode::ArrowUp) {
-            mv -= Vec2::new(b.x, b.z);
-        }
-        if k(KeyCode::KeyS) || k(KeyCode::ArrowDown) {
-            mv += Vec2::new(b.x, b.z);
-        }
-        if k(KeyCode::KeyA) || k(KeyCode::ArrowLeft) {
-            mv -= Vec2::new(r.x, r.z);
-        }
-        if k(KeyCode::KeyD) || k(KeyCode::ArrowRight) {
-            mv += Vec2::new(r.x, r.z);
-        }
+        let (sx, sy) = self.keys.screen_move(&self.held);
+        let mv = Vec2::new(r.x, r.z) * sx + Vec2::new(b.x, b.z) * sy;
         if self.pan_keys {
             cam.focus += mv.normalize_or_zero() * speed;
         }
         // Q/E: free rotation, except near the four right angles (wall lines parallel to the
         // view), where the 4-facing imposters look wrong. Those zones are crossed quickly, and
         // a rotation released inside one coasts on until it is out.
-        let turn = k(KeyCode::KeyE) as i32 - k(KeyCode::KeyQ) as i32;
         if self.game_view {
             self.quarter_turn(cam, turn, dt);
         }
@@ -796,10 +838,10 @@ impl CameraControl {
             let speed = if in_zone { 12.0 } else { 1.6 };
             cam.yaw += self.yaw_dir * speed * dt;
         }
-        if k(KeyCode::KeyZ) {
+        if zoom.0 {
             cam.zoom = (cam.zoom * (1.0 + 1.5 * dt)).min(MAX_ZOOM);
         }
-        if k(KeyCode::KeyX) {
+        if zoom.1 {
             cam.zoom = (cam.zoom / (1.0 + 1.5 * dt)).max(MIN_ZOOM);
         }
         clamp_focus(cam, world);
@@ -860,25 +902,13 @@ fn forbidden_zone(yaw: f32) -> bool {
     d.abs() < FORBIDDEN_HALF_WIDTH
 }
 
-/// The direction (0 north, clockwise, as `ll_sim::party::direction`) the held WASD / arrow
-/// keys point on screen, in the world: up is away from the viewer. None when none are held
-/// or they cancel out.
-pub fn walk_direction(cam: &Camera, held: &HashSet<KeyCode>) -> Option<u8> {
-    let k = |a, b| held.contains(&a) || held.contains(&b);
+/// The direction (0 north, clockwise, as `ll_sim::party::direction`) the held move keys
+/// (`keys`; WASD / arrows by default) point on screen, in the world: up is away from the
+/// viewer. None when none are held or they cancel out.
+pub fn walk_direction(cam: &Camera, held: &HashSet<KeyCode>, keys: &CamKeys) -> Option<u8> {
     let (r, b) = (cam.right(), cam.back());
-    let mut mv = Vec2::ZERO;
-    if k(KeyCode::KeyW, KeyCode::ArrowUp) {
-        mv -= Vec2::new(b.x, b.z);
-    }
-    if k(KeyCode::KeyS, KeyCode::ArrowDown) {
-        mv += Vec2::new(b.x, b.z);
-    }
-    if k(KeyCode::KeyA, KeyCode::ArrowLeft) {
-        mv -= Vec2::new(r.x, r.z);
-    }
-    if k(KeyCode::KeyD, KeyCode::ArrowRight) {
-        mv += Vec2::new(r.x, r.z);
-    }
+    let (sx, sy) = keys.screen_move(held);
+    let mv = Vec2::new(r.x, r.z) * sx + Vec2::new(b.x, b.z) * sy;
     // round to the nearest of the 8 directions (the sector binning would favour clockwise)
     let a = mv.x.atan2(-mv.y); // 0 north, clockwise
     (mv.length() > 0.1)

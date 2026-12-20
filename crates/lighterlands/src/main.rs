@@ -222,7 +222,8 @@
 //!   --set KEY=VALUE: a setting for this run only, as the settings file writes it
 //!             (e.g. --set player_panel_scale=3, --set plaque_scale=auto)
 //!   --menu PAGE: start with the game menu open at PAGE (main, quit, options, display,
-//!             sound, interface, enhancements, debug, save, load, exit, gameover); with
+//!             sound, interface, controls, enhancements, debug, save, load, exit,
+//!             gameover); with
 //!             --title, the main menu's page
 //!   --music ID: play the bake's music ID (looping; `title`) from the start of a game (the
 //!             main menu plays the title tune itself)
@@ -236,6 +237,7 @@
 // a release build on Windows is a GUI program: no console window beside the game
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod bindings;
 mod cinema;
 mod cursor;
 mod damage;
@@ -274,6 +276,7 @@ use ll_sim::spawn::Spawnable;
 use ll_sim::{CELL, Game, World};
 use menu::{Menu, MenuLayer, Outcome, Page};
 use player_panel::{Control, Panels, Seat};
+use bindings::Action;
 use settings::{Id, Scales, Settings};
 use sheets::{Sheets, Target};
 use std::collections::HashMap;
@@ -2195,6 +2198,12 @@ impl App {
                 self.list_saves();
             }
             Outcome::MainMenu => self.enter_title(),
+            Outcome::KeysChanged => {
+                self.saved.keys = self.settings.keys;
+                if let Some(p) = &self.settings_path {
+                    self.saved.save(p);
+                }
+            }
             Outcome::None | Outcome::Closed => {}
         }
     }
@@ -2546,6 +2555,8 @@ impl App {
         if !paused {
             self.clock += dt;
         }
+        // the player's bindings (`bindings.rs`), renewed each frame: the menu may change them
+        self.controls.keys = self.settings.keys.cam_keys();
         self.controls
             .update(&mut self.cam, &self.world, dt, width, false);
         // the game's zoom: the default for a new view, always within the limits for the
@@ -2563,7 +2574,7 @@ impl App {
         if self.playing() && !paused {
             // a dead leader moves nobody (C8), the held keys included
             // nor while the inventory screen is up (modal: the release still stops a walk)
-            let held = ll_input::walk_direction(&self.cam, &self.controls.held)
+            let held = ll_input::walk_direction(&self.cam, &self.controls.held, &self.controls.keys)
                 .filter(|_| !self.leader_down() && self.party_screen.is_none());
             let me = self.world.leader;
             // the following belongs to the formation walk: with another part chosen, or
@@ -4391,6 +4402,14 @@ impl App {
     /// Enter, Esc, Backspace and Delete.
     fn menu_key(&mut self, el: &ActiveEventLoop, code: KeyCode, repeat: bool, text: Option<&str>) {
         use menu::Key;
+        // the controls page waiting for a key to bind takes the next, whatever it is
+        if self.menu.capturing() {
+            if !repeat {
+                let o = self.menu.capture(code, &mut self.settings);
+                self.menu_outcome(el, o);
+            }
+            return;
+        }
         let k = match code {
             KeyCode::ArrowUp => Key::Up,
             KeyCode::ArrowDown => Key::Down,
@@ -4412,17 +4431,20 @@ impl App {
                 }
                 return;
             }
-            KeyCode::KeyW => Key::Up,
-            KeyCode::KeyS => Key::Down,
-            KeyCode::KeyA => Key::Left,
-            KeyCode::KeyD => Key::Right,
             KeyCode::Space => Key::Enter,
-            // P again resumes, from any page (the main menu has no game to resume)
-            KeyCode::KeyP if !repeat && !self.menu.in_title() => {
-                self.menu.close();
-                return;
-            }
-            _ => return,
+            // the move bindings move too; the menu key again resumes, from any page (the
+            // main menu has no game to resume)
+            _ => match self.settings.keys.action(code) {
+                Some(Action::MoveUp) => Key::Up,
+                Some(Action::MoveDown) => Key::Down,
+                Some(Action::MoveLeft) => Key::Left,
+                Some(Action::MoveRight) => Key::Right,
+                Some(Action::Menu) if !repeat && !self.menu.in_title() => {
+                    self.menu.close();
+                    return;
+                }
+                _ => return,
+            },
         };
         let erase = k == Key::Erase && self.menu.typing();
         if repeat && matches!(k, Key::Enter | Key::Back | Key::Erase | Key::Delete) && !erase {
@@ -4441,7 +4463,50 @@ impl App {
         self.menu.open_alone(Page::GameOver);
     }
 
+    /// A key in play (the menu closed): the fixed keys (`bindings.rs`), then the
+    /// action bound to it (`act`), then wizard mode's development keys.
     fn key(&mut self, code: KeyCode, repeat: bool) {
+        let action = self.settings.keys.action(code);
+        let esc = code == KeyCode::Escape;
+        if self.game_over() && !(esc || action == Some(Action::Menu)) {
+            return;
+        }
+        // the inventory screen is modal, as retail's loop (`inv_input` reads none of the
+        // play keys): only closing it, the game menu and the view's reset
+        if self.party_screen.is_some()
+            && !(esc
+                || matches!(
+                    action,
+                    Some(Action::Menu | Action::Inventory | Action::ResetView)
+                ))
+        {
+            return;
+        }
+        match code {
+            KeyCode::Enter | KeyCode::NumpadEnter => {
+                if self.shown.is_some() {
+                    self.shown = None;
+                }
+                return;
+            }
+            // Esc closes what is open, one thing per press; with nothing left it asks whether
+            // to leave for the main menu (D-C14; quitting is the main menu's)
+            KeyCode::Escape => {
+                if !repeat && !self.escape() {
+                    self.open_menu();
+                    self.menu.open_alone(Page::ConfirmExit);
+                }
+                return;
+            }
+            _ => {}
+        }
+        if let Some(a) = action {
+            self.key_action(a, repeat);
+            return;
+        }
+        if !self.wizard_mode() {
+            return;
+        }
         let tool_key = [
             KeyCode::Digit1,
             KeyCode::Digit2,
@@ -4450,60 +4515,40 @@ impl App {
         ]
         .iter()
         .position(|&k| k == code);
-        let (playing, wizard) = (self.playing(), self.wizard_mode());
-        if self.game_over() && !matches!(code, KeyCode::Escape | KeyCode::KeyP) {
-            return;
-        }
-        // the inventory screen is modal, as retail's loop (`inv_input` reads none of the
-        // play keys): only closing it, the game menu and the view's reset
-        if self.party_screen.is_some()
-            && !matches!(
-                code,
-                KeyCode::Escape | KeyCode::KeyP | KeyCode::KeyI | KeyCode::KeyR
-            )
-        {
-            return;
-        }
         match code {
-            KeyCode::Enter | KeyCode::NumpadEnter if self.shown.is_some() => self.shown = None,
-            // Esc closes what is open, one thing per press; with nothing left it asks whether
-            // to leave for the main menu (D-C14; quitting is the main menu's)
-            KeyCode::Escape if !repeat => {
-                if !self.escape() {
-                    self.open_menu();
-                    self.menu.open_alone(Page::ConfirmExit);
-                }
+            KeyCode::Comma => self.change_step(-1),
+            KeyCode::Period => self.change_step(1),
+            _ if !repeat && tool_key.is_some() => {
+                self.toggle_tool(TOOLS[tool_key.unwrap()].0);
             }
-            KeyCode::KeyP if !repeat => self.open_menu(),
+            KeyCode::Digit5 if !repeat && has_magic(&self.world) => {
+                self.world.recharge_scrolls(ME);
+            }
+            _ => {}
+        }
+    }
+
+    /// Action `a`'s key pressed (`repeat`: held, repeating). The moves, turns and zooms
+    /// act while held (`CameraControl`, `walk_direction`), not here.
+    fn key_action(&mut self, a: Action, repeat: bool) {
+        let playing = self.playing();
+        match a {
+            Action::Menu if !repeat => self.open_menu(),
             // the formation presets (retail's `formation_keys` `$E048`)
-            KeyCode::F1 | KeyCode::F2 | KeyCode::F3 | KeyCode::F4 | KeyCode::F5
-                if playing && !repeat =>
-            {
-                let n = [
-                    KeyCode::F1,
-                    KeyCode::F2,
-                    KeyCode::F3,
-                    KeyCode::F4,
-                    KeyCode::F5,
-                ]
-                .iter()
-                .position(|&k| k == code)
-                .unwrap_or(0);
-                self.world.select_formation(n);
+            _ if a.formation().is_some() && playing && !repeat => {
+                self.world.select_formation(a.formation().unwrap_or(0));
             }
-            KeyCode::KeyR => {
+            Action::ResetView => {
                 self.controls.reset(&mut self.cam);
                 self.zoom_fresh = true;
                 self.follow.pan = Vec2::ZERO;
             }
-            KeyCode::Comma if wizard => self.change_step(-1),
-            KeyCode::Period if wizard => self.change_step(1),
-            KeyCode::Tab if playing && !repeat => {
+            Action::FormationPanel if playing && !repeat => {
                 if let Some(f) = self.state.as_mut().and_then(|s| s.formation.as_mut()) {
                     f.toggle();
                 }
             }
-            KeyCode::KeyI if playing && !repeat => {
+            Action::Inventory if playing && !repeat => {
                 if self.party_screen.is_some() {
                     self.close_screen();
                 } else if self.state.as_ref().is_some_and(|s| s.screen.is_some())
@@ -4514,21 +4559,15 @@ impl App {
                     self.toggle_sheet(self.world.leader);
                 }
             }
-            KeyCode::KeyF if playing && !repeat => {
+            Action::EatDrink if playing && !repeat => {
                 let me = self.world.leader;
                 cursor::mouth(&mut self.world, &mut None, me);
             }
-            KeyCode::KeyT if playing && !repeat => {
+            Action::Torch if playing && !repeat => {
                 self.world.toggle_torch(self.world.leader);
             }
-            KeyCode::BracketLeft if playing => self.world.rotate_ring(self.world.leader, -1),
-            KeyCode::BracketRight if playing => self.world.rotate_ring(self.world.leader, 1),
-            _ if !repeat && wizard && tool_key.is_some() => {
-                self.toggle_tool(TOOLS[tool_key.unwrap()].0);
-            }
-            KeyCode::Digit5 if !repeat && wizard && has_magic(&self.world) => {
-                self.world.recharge_scrolls(ME);
-            }
+            Action::PrevItem if playing => self.world.rotate_ring(self.world.leader, -1),
+            Action::NextItem if playing => self.world.rotate_ring(self.world.leader, 1),
             _ => {}
         }
     }

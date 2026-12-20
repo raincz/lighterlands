@@ -23,7 +23,12 @@
 //!   Load latest save, New game, Exit to main menu, Quit;
 //! - **quit**: "Quit the game?" No / Yes;
 //! - **options**: one entry per settings page (`settings::Group`), each a list of settings
-//!   (`settings::SETTINGS`) shown as `LABEL  < VALUE >`.
+//!   (`settings::SETTINGS`) shown as `LABEL  < VALUE >`, and the controls page;
+//! - **controls**: the key bindings (`bindings.rs`), each action with its two keys, then
+//!   greyed what can't be rebound (the game menu's key, Esc, Enter, the mouse); a scrolled
+//!   list as the saves'. Left / right choose a key, Enter or a click waits for the key to
+//!   put there (Esc cancels; a key bound elsewhere swaps with it), Delete clears it; Reset
+//!   to defaults brings every key back.
 //!
 //! Drawn as a plaque menu in retail's stone look (`ui::Style::Menu`, `ui::Look::Stone`: the
 //! beige plaque of retail's title and pause menus; the selected line inverted, inert lines
@@ -38,11 +43,13 @@
 //! maps the pointer to its lines. Files are the caller's (`saves.rs`): it gives the listing
 //! (`Menu::set_saves`) and acts on the outcomes.
 
+use crate::bindings::{self, ACTIONS, Action as KeyAction, Bindings, FIXED, KEYS};
 use crate::saves::{self, Listed, NAME_MAX};
 use crate::settings::{Group, Id, SETTINGS, Scales, Settings};
 use anyhow::Result;
 use ll_render::Gpu;
 use ll_render::ui::{self, Anchor, Backdrop, Canvas, Font, Overlay};
+use ll_render::winit::keyboard::KeyCode;
 use std::path::Path;
 
 /// A menu page.
@@ -55,6 +62,8 @@ pub enum Page {
     ConfirmQuit,
     Options,
     Group(Group),
+    /// The key bindings.
+    Controls,
     /// A name typed, over the saves to overwrite.
     Save,
     /// The saves to load.
@@ -69,8 +78,8 @@ pub enum Page {
 }
 
 impl Page {
-    /// For `--menu`: main, quit, options, display, sound, interface, enhancements, debug,
-    /// save, load, exit, gameover.
+    /// For `--menu`: main, quit, options, display, sound, interface, controls,
+    /// enhancements, debug, save, load, exit, gameover.
     pub fn parse(s: &str) -> Option<Page> {
         Some(match s {
             "main" => Page::Main,
@@ -79,6 +88,7 @@ impl Page {
             "display" => Page::Group(Group::Display),
             "sound" => Page::Group(Group::Sound),
             "interface" => Page::Group(Group::Interface),
+            "controls" => Page::Controls,
             "enhancements" => Page::Group(Group::Enhancements),
             "debug" => Page::Group(Group::Debug),
             "save" => Page::Save,
@@ -89,9 +99,18 @@ impl Page {
         })
     }
 
-    /// Does the page list the saves?
+    /// Does the page show a scrolled list (the saves, the controls)?
     fn lists(self) -> bool {
-        matches!(self, Page::Save | Page::Load)
+        matches!(self, Page::Save | Page::Load | Page::Controls)
+    }
+
+    /// The list's lines shown at once.
+    fn list_rows(self) -> usize {
+        if self == Page::Controls {
+            CONTROL_ROWS
+        } else {
+            LIST_ROWS
+        }
     }
 }
 
@@ -116,6 +135,58 @@ pub enum Action {
     MainMenu,
     /// Load the newest save that can be loaded.
     LoadLatest,
+    /// Every key binding back to its default.
+    ResetKeys,
+}
+
+/// A line of the controls page's list.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Control {
+    /// An action that can be rebound.
+    Bind(KeyAction),
+    /// An action shown with its keys, not rebound (`bindings::Binding::locked`).
+    Locked(KeyAction),
+    /// A fixed control (its index in `bindings::FIXED`).
+    Fixed(usize),
+}
+
+impl Control {
+    /// The controls page's list: the actions to rebind, then what can't be.
+    pub fn all() -> Vec<Control> {
+        let free = ACTIONS.iter().filter(|b| !b.locked).map(|b| Control::Bind(b.action));
+        let locked = ACTIONS.iter().filter(|b| b.locked).map(|b| Control::Locked(b.action));
+        free.chain(locked)
+            .chain((0..FIXED.len()).map(Control::Fixed))
+            .collect()
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Control::Bind(a) | Control::Locked(a) => a.binding().label,
+            Control::Fixed(i) => FIXED[i].0,
+        }
+    }
+
+    fn help(self) -> &'static str {
+        match self {
+            Control::Bind(a) | Control::Locked(a) => a.binding().help,
+            Control::Fixed(i) => FIXED[i].2,
+        }
+    }
+}
+
+/// The controls page's columns: the labels' width and a key's (the widest label a key
+/// can have; a fixed control's keys run across both columns).
+fn control_widths() -> (usize, usize) {
+    let label = Control::all().iter().map(|c| c.label().len()).max().unwrap_or(0);
+    let key = KEYS.iter().map(|k| k.2.len()).max().unwrap_or(0);
+    (label, key)
+}
+
+/// The text column where a controls line's second key starts (its `<` or space).
+fn second_key_column() -> usize {
+    let (lw, kw) = control_widths();
+    lw + 2 + (kw + 2) + 2
 }
 
 /// One line of a page.
@@ -143,6 +214,8 @@ pub enum Row {
     Name,
     /// A listed save (its index in the listing).
     Save(usize),
+    /// A line of the controls (its index in `Control::all`).
+    Control(usize),
     /// The save a question is about, greyed.
     Subject,
     /// Whether the list goes on above (true) or below: a greyed line, empty when it doesn't.
@@ -153,8 +226,20 @@ impl Row {
     fn selectable(self) -> bool {
         matches!(
             self,
-            Row::Entry { enabled: true, .. } | Row::Setting(_) | Row::Name | Row::Save(_)
+            Row::Entry { enabled: true, .. }
+                | Row::Setting(_)
+                | Row::Name
+                | Row::Save(_)
+                | Row::Control(_)
         )
+    }
+
+    /// A scrolled list's item: its index in the list.
+    fn item(self) -> Option<usize> {
+        match self {
+            Row::Save(i) | Row::Control(i) => Some(i),
+            _ => None,
+        }
     }
 }
 
@@ -164,6 +249,10 @@ pub const BANNER_ROWS: usize = 3;
 
 /// Saves shown at once in a list; a longer one scrolls.
 pub const LIST_ROWS: usize = 10;
+
+/// Controls shown at once on the controls page (it fits a 720-row window at the plaque's
+/// Auto 3X).
+pub const CONTROL_ROWS: usize = 14;
 
 fn entry(label: &'static str, action: Action, help: &'static str) -> Row {
     Row::Entry {
@@ -205,6 +294,8 @@ pub enum Outcome {
     Delete(usize),
     /// Leave the game for the main menu.
     MainMenu,
+    /// The key bindings changed (already in the settings).
+    KeysChanged,
 }
 
 /// A key the menu takes.
@@ -243,6 +334,10 @@ pub struct Menu {
     /// Shown in place of the help line until the next key or click (a save made, an
     /// error).
     pub notice: Option<String>,
+    /// The key of a controls line chosen (0, 1).
+    slot: usize,
+    /// Waiting for the key to bind there (`capture`).
+    capturing: bool,
 }
 
 impl Menu {
@@ -260,6 +355,11 @@ impl Menu {
         self.stack.first().is_some_and(|&(p, _)| p == Page::Title)
     }
 
+    /// Is the controls page waiting for a key to bind (`capture` takes the next)?
+    pub fn capturing(&self) -> bool {
+        self.capturing
+    }
+
     /// Is a name being typed (the keys are text)?
     pub fn typing(&self) -> bool {
         self.page().is_some_and(|(p, _)| p == Page::Save)
@@ -274,7 +374,9 @@ impl Menu {
     /// where they still fit.
     pub fn set_saves(&mut self, saves: Vec<Listed>) {
         self.saves = saves;
-        self.scroll = self.scroll.min(self.max_scroll());
+        if !self.page().is_some_and(|(p, _)| p == Page::Controls) {
+            self.scroll = self.scroll.min(self.max_scroll(Page::Load));
+        }
         if self.target.is_some_and(|t| t >= self.saves.len()) {
             self.target = None;
         }
@@ -307,9 +409,10 @@ impl Menu {
     pub fn open_on(&mut self, root: Page, p: Page) {
         self.stack.clear();
         self.notice = None;
+        self.capturing = false;
         self.push(root);
         let between = match p {
-            Page::Group(_) => Some(Page::Options),
+            Page::Group(_) | Page::Controls => Some(Page::Options),
             Page::ConfirmOverwrite => Some(Page::Save),
             Page::ConfirmLoad | Page::ConfirmDelete => Some(Page::Load),
             _ => None,
@@ -327,11 +430,13 @@ impl Menu {
     pub fn open_alone(&mut self, p: Page) {
         self.stack.clear();
         self.notice = None;
+        self.capturing = false;
         self.push(p);
     }
 
     pub fn close(&mut self) {
         self.stack.clear();
+        self.capturing = false;
     }
 
     /// Show page `p`, its first selectable line selected (No on a question). A list starts
@@ -340,6 +445,8 @@ impl Menu {
         if p.lists() {
             self.scroll = 0;
         }
+        self.slot = 0;
+        self.capturing = false;
         if p == Page::Save {
             self.name.clear();
         }
@@ -354,6 +461,7 @@ impl Menu {
     /// Back a page; from the game menu's first page, close; the main menu asks whether to
     /// quit.
     fn back(&mut self) -> Outcome {
+        self.capturing = false;
         if self.stack.len() == 1 && self.in_title() {
             self.push(Page::ConfirmQuit);
             return Outcome::None;
@@ -366,9 +474,85 @@ impl Menu {
         }
     }
 
-    /// The furthest a list scrolls.
-    fn max_scroll(&self) -> usize {
-        self.saves.len().saturating_sub(LIST_ROWS)
+    /// The items of page `p`'s list.
+    fn list_len(&self, p: Page) -> usize {
+        match p {
+            Page::Controls => Control::all().len(),
+            _ => self.saves.len(),
+        }
+    }
+
+    /// The furthest page `p`'s list scrolls.
+    fn max_scroll(&self, p: Page) -> usize {
+        self.list_len(p).saturating_sub(p.list_rows())
+    }
+
+    /// The control on line `sel` of page `p`.
+    fn control_at(&self, p: Page, sel: usize) -> Option<Control> {
+        match self.rows(p).get(sel) {
+            Some(&Row::Control(i)) => Control::all().get(i).copied(),
+            _ => None,
+        }
+    }
+
+    /// The action of the selected controls line, if it can be rebound.
+    fn selected_bind(&self) -> Option<KeyAction> {
+        let (p, sel) = self.page()?;
+        match self.control_at(p, sel)? {
+            Control::Bind(a) => Some(a),
+            _ => None,
+        }
+    }
+
+    /// The key pressed while waiting (`capturing`): it goes to the chosen key of the
+    /// selected action (a key bound elsewhere swaps with it, said in the notice). Esc
+    /// cancels; a modifier is passed over (still waiting); a key that can't be bound
+    /// cancels with a notice.
+    pub fn capture(&mut self, k: KeyCode, settings: &mut Settings) -> Outcome {
+        if !self.capturing {
+            return Outcome::None;
+        }
+        let modifier = matches!(
+            k,
+            KeyCode::ShiftLeft
+                | KeyCode::ShiftRight
+                | KeyCode::ControlLeft
+                | KeyCode::ControlRight
+                | KeyCode::AltLeft
+                | KeyCode::AltRight
+                | KeyCode::SuperLeft
+                | KeyCode::SuperRight
+        );
+        if modifier {
+            return Outcome::None;
+        }
+        self.capturing = false;
+        self.notice = None;
+        let Some(a) = self.selected_bind() else {
+            return Outcome::None;
+        };
+        if k == KeyCode::Escape {
+            return Outcome::None;
+        }
+        let Some(name) = bindings::key_label(k) else {
+            self.notice = Some("THAT KEY CAN'T BE BOUND".into());
+            return Outcome::None;
+        };
+        let owner = settings.keys.action(k);
+        if let Some(b) = owner.filter(|b| b.binding().locked) {
+            self.notice = Some(format!("{name} IS FOR {}", b.binding().label));
+            return Outcome::None;
+        }
+        if !settings.keys.bind(a, self.slot, Some(k)) {
+            return Outcome::None;
+        }
+        // the slot may have moved up (a key into an empty second slot)
+        let ks = settings.keys.keys(a);
+        self.slot = ks.iter().position(|&x| x == Some(k)).unwrap_or(self.slot);
+        if let Some(b) = owner.filter(|&b| b != a) {
+            self.notice = Some(format!("{name} TAKEN FROM {}", b.binding().label));
+        }
+        Outcome::KeysChanged
     }
 
     /// The lines of page `p`.
@@ -423,7 +607,7 @@ impl Menu {
                 entry(
                     "OPTIONS",
                     Action::Open(Page::Options),
-                    "DISPLAY, SOUND, INTERFACE, ENHANCEMENTS",
+                    "DISPLAY, SOUND, INTERFACE, CONTROLS, ...",
                 ),
             ],
             Page::ConfirmQuit => vec![
@@ -435,6 +619,13 @@ impl Menu {
                 let mut r = vec![Row::Title("OPTIONS")];
                 for g in Group::ALL {
                     r.push(entry(g.title(), Action::Open(Page::Group(g)), ""));
+                    if g == Group::Interface {
+                        r.push(entry(
+                            "CONTROLS",
+                            Action::Open(Page::Controls),
+                            "SEE AND CHANGE THE KEYS",
+                        ));
+                    }
                 }
                 r.push(Row::Gap);
                 r.push(entry("BACK", Action::Back, ""));
@@ -455,6 +646,21 @@ impl Menu {
                     r.push(Row::Note(n));
                 }
                 r.push(Row::Gap);
+                r.push(entry("BACK", Action::Back, ""));
+                r
+            }
+            Page::Controls => {
+                let n = Control::all().len();
+                let mut r = vec![Row::Title("CONTROLS"), Row::More(true)];
+                let end = (self.scroll + CONTROL_ROWS).min(n);
+                r.extend((self.scroll..end).map(Row::Control));
+                r.push(Row::More(false));
+                r.push(Row::Gap);
+                r.push(entry(
+                    "RESET TO DEFAULTS",
+                    Action::ResetKeys,
+                    "EVERY KEY BACK TO ITS DEFAULT",
+                ));
                 r.push(entry("BACK", Action::Back, ""));
                 r
             }
@@ -540,6 +746,9 @@ impl Menu {
     /// Select line `k` of the page shown, if it can be selected (the pointer over it).
     pub fn hover(&mut self, k: usize) {
         let Some((p, _)) = self.page() else { return };
+        if self.capturing {
+            return;
+        }
         if self.rows(p).get(k).is_some_and(|r| r.selectable()) {
             self.stack.last_mut().unwrap().1 = k;
         }
@@ -550,9 +759,9 @@ impl Menu {
     fn step(&mut self, by: i32) {
         let Some((p, sel)) = self.page() else { return };
         let rs = self.rows(p);
-        if let Some(&Row::Save(i)) = rs.get(sel) {
+        if let Some(i) = rs.get(sel).and_then(|r| r.item()) {
             let next = sel.checked_add_signed(by as isize).and_then(|k| rs.get(k));
-            if by > 0 && next == Some(&Row::More(false)) && i + 1 < self.saves.len() {
+            if by > 0 && next == Some(&Row::More(false)) && i + 1 < self.list_len(p) {
                 self.scroll += 1;
                 return;
             }
@@ -575,11 +784,14 @@ impl Menu {
     /// Scroll a list `by` saves (the wheel: up is negative), the selection staying on its
     /// line.
     pub fn scroll_by(&mut self, by: i32) {
-        if self.page().is_some_and(|(p, _)| p.lists()) {
+        if let Some((p, _)) = self.page()
+            && p.lists()
+            && !self.capturing
+        {
             self.scroll = self
                 .scroll
                 .saturating_add_signed(by as isize)
-                .min(self.max_scroll());
+                .min(self.max_scroll(p));
         }
     }
 
@@ -597,6 +809,10 @@ impl Menu {
             Some(&Row::Setting(id)) => {
                 settings.cycle(id, by);
                 Outcome::Changed(id)
+            }
+            Some(Row::Control(_)) => {
+                self.capturing = self.selected_bind().is_some();
+                Outcome::None
             }
             Some(Row::Name) => {
                 let name = saves::clean_name(&self.name);
@@ -670,6 +886,11 @@ impl Menu {
                 Action::LoadLatest => {
                     saves::latest(&self.saves).map_or(Outcome::None, Outcome::Load)
                 }
+                Action::ResetKeys => {
+                    settings.keys = Bindings::default();
+                    self.notice = Some("EVERY KEY IS BACK TO ITS DEFAULT".into());
+                    Outcome::KeysChanged
+                }
             },
             _ => Outcome::None,
         }
@@ -727,9 +948,20 @@ impl Menu {
                     self.target = Some(i);
                     self.push(Page::ConfirmDelete);
                 }
+                // a controls line: its chosen key cleared
+                if let Some(a) = self.selected_bind()
+                    && settings.keys.bind(a, self.slot, None)
+                {
+                    self.slot = 0;
+                    return Outcome::KeysChanged;
+                }
                 Outcome::None
             }
             Key::Enter => self.activate(settings, 1),
+            Key::Left | Key::Right if self.selected_bind().is_some() => {
+                self.slot = usize::from(k == Key::Right);
+                Outcome::None
+            }
             Key::Left | Key::Right => {
                 let on_setting = self
                     .page()
@@ -757,6 +989,17 @@ impl Menu {
             return Outcome::None;
         };
         self.notice = None;
+        // a click while waiting for a key cancels the wait
+        if self.capturing {
+            self.capturing = false;
+            return Outcome::None;
+        }
+        // a controls line: the key clicked chosen, and waited for
+        if let Some(&Row::Control(_)) = self.rows(p).get(k) {
+            self.hover(k);
+            self.slot = usize::from(col.is_some_and(|c| c >= second_key_column()));
+            return self.activate(settings, 1);
+        }
         match self.rows(p).get(k) {
             Some(&Row::More(up)) => {
                 let n = LIST_ROWS as i32 - 1;
@@ -805,6 +1048,9 @@ impl Menu {
             Row::Entry { help, .. } => help.to_string(),
             Row::Setting(id) => id.setting().help.to_string(),
             Row::Name => "TYPE A NAME; ENTER SAVES".to_string(),
+            Row::Control(i) => Control::all()
+                .get(i)
+                .map_or(String::new(), |c| c.help().to_string()),
             Row::Save(i) => {
                 let s = &self.saves[i];
                 match p {
@@ -874,6 +1120,13 @@ impl Menu {
                 Row::Gap | Row::Banner => String::new(),
                 // room for the whole name and the caret after it
                 Row::Name => format!("{NAME_LABEL}{:<w$}", self.name, w = NAME_MAX + 1),
+                Row::Control(i) => {
+                    let c = Control::all()[i];
+                    if !matches!(c, Control::Bind(_)) {
+                        dim |= 1 << k;
+                    }
+                    self.control_line(c, settings, k == sel)
+                }
                 Row::Save(i) => {
                     // greyed: what can't be loaded, or (saving) isn't a save to overwrite
                     let s = &self.saves[i];
@@ -897,7 +1150,7 @@ impl Menu {
                     let n = if up {
                         self.scroll
                     } else {
-                        self.saves.len().saturating_sub(self.scroll + LIST_ROWS)
+                        (self.list_len(p)).saturating_sub(self.scroll + p.list_rows())
                     };
                     match (n, up) {
                         (0, _) => String::new(),
@@ -911,6 +1164,7 @@ impl Menu {
         // the help line, under a rule; the main menu has none (its entries say enough, and
         // it keeps the plaque small on the title picture), only a notice
         let help = match &self.notice {
+            _ if self.capturing => Some("PRESS A KEY; ESC CANCELS".to_string()),
             Some(n) => Some(n.clone()),
             None if p == Page::Title => None,
             None => Some(rs.get(sel).map_or(String::new(), |r| self.help_of(p, r))),
@@ -926,8 +1180,11 @@ impl Menu {
             .filter(|_| p != Page::Title)
             .map(|r| self.help_of(p, r).len());
         let list_helps = (self.saves.iter().enumerate())
-            .filter(|_| p.lists())
+            .filter(|_| matches!(p, Page::Save | Page::Load))
             .map(|(i, _)| self.help_of(p, &Row::Save(i)).len());
+        let control_helps = (Control::all().into_iter())
+            .filter(|_| p == Page::Controls)
+            .map(|c| c.help().len());
         let banner = if p == Page::Title {
             2 * self.banner.chars().count() + 2
         } else {
@@ -938,6 +1195,7 @@ impl Menu {
             .map(|l| l.len())
             .chain(helps)
             .chain(list_helps)
+            .chain(control_helps)
             .chain([banner])
             .max()
             .unwrap_or(0);
@@ -952,6 +1210,48 @@ impl Menu {
             look: ui::Look::Stone,
         };
         (lines, style)
+    }
+}
+
+impl Menu {
+    /// A controls line: the label, then its two keys in columns (`-`: none); on the
+    /// selected line the chosen key in `< >` (`...` while waiting for one).
+    fn control_line(&self, c: Control, settings: &Settings, selected: bool) -> String {
+        let (lw, kw) = control_widths();
+        let (texts, free): ([String; 2], bool) = match c {
+            Control::Bind(a) | Control::Locked(a) => {
+                let ks = settings.keys.keys(a);
+                let t = |s: usize| {
+                    ks[s]
+                        .and_then(bindings::key_label)
+                        .unwrap_or("-")
+                        .to_string()
+                };
+                // a locked action shows only the keys it has
+                let second = if ks[1].is_none() && matches!(c, Control::Locked(_)) {
+                    String::new()
+                } else {
+                    t(1)
+                };
+                (
+                    [t(0), second],
+                    matches!(c, Control::Bind(_)),
+                )
+            }
+            Control::Fixed(i) => return format!("{:<lw$}   {}", c.label(), FIXED[i].1),
+        };
+        let cell = |s: usize| {
+            let mut t = texts[s].clone();
+            if free && selected && self.slot == s {
+                if self.capturing {
+                    t = "...".into();
+                }
+                format!("{:<w$}", format!("<{t}>"), w = kw + 2)
+            } else {
+                format!("{:<w$}", format!(" {t} "), w = kw + 2)
+            }
+        };
+        format!("{:<lw$}  {}  {}", c.label(), cell(0), cell(1))
     }
 }
 
@@ -1624,6 +1924,79 @@ mod tests {
         assert_eq!(m.page().unwrap().0, Page::Options);
     }
 
+    /// The controls page: left / right choose a key, Enter waits for one (Esc cancels, a
+    /// key bound elsewhere swaps), Delete clears; the read-only lines can't be rebound; the
+    /// list scrolls to them; Reset to defaults.
+    #[test]
+    fn controls_page() {
+        use crate::bindings::Action as A;
+        let mut m = Menu::default();
+        let mut s = Settings::default();
+        let sc = sc();
+        m.open_at(Page::Controls);
+        assert_eq!(m.page(), Some((Page::Controls, 2)), "MOVE UP, under the title");
+        let (lines, _) = m.lines(&s, &sc);
+        assert!(lines[2].starts_with("MOVE UP "), "{lines:?}");
+        assert!(lines[2].contains("<W>") && lines[2].contains(" UP "), "{}", lines[2]);
+        // the second key, then Enter: waiting
+        m.key(Key::Right, &mut s);
+        assert_eq!(m.key(Key::Enter, &mut s), Outcome::None);
+        assert!(m.capturing());
+        let (lines, _) = m.lines(&s, &sc);
+        assert!(lines[2].contains("<...>"), "{}", lines[2]);
+        assert_eq!(lines.last().unwrap().trim(), "PRESS A KEY; ESC CANCELS");
+        // modifiers pass, Esc cancels
+        assert_eq!(m.capture(KeyCode::ShiftLeft, &mut s), Outcome::None);
+        assert!(m.capturing());
+        m.capture(KeyCode::Escape, &mut s);
+        assert!(!m.capturing());
+        assert_eq!(s.keys, Bindings::default());
+        // E onto MOVE UP's second key: TURN VIEW RIGHT gets the arrow
+        m.key(Key::Enter, &mut s);
+        assert_eq!(m.capture(KeyCode::KeyE, &mut s), Outcome::KeysChanged);
+        assert_eq!(s.keys.keys(A::MoveUp), [Some(KeyCode::KeyW), Some(KeyCode::KeyE)]);
+        assert_eq!(s.keys.keys(A::TurnRight), [Some(KeyCode::ArrowUp), None]);
+        assert_eq!(m.notice.as_deref(), Some("E TAKEN FROM TURN VIEW RIGHT"));
+        // the game menu's key and Enter can't be taken
+        m.key(Key::Enter, &mut s);
+        m.capture(KeyCode::KeyP, &mut s);
+        assert_eq!(m.notice.as_deref(), Some("P IS FOR GAME MENU"));
+        m.key(Key::Enter, &mut s);
+        m.capture(KeyCode::Enter, &mut s);
+        assert_eq!(m.notice.as_deref(), Some("THAT KEY CAN'T BE BOUND"));
+        // Delete clears the chosen key
+        assert_eq!(m.key(Key::Delete, &mut s), Outcome::KeysChanged);
+        assert_eq!(s.keys.keys(A::MoveUp), [Some(KeyCode::KeyW), None]);
+        // a click on the second key's column waits for it; another click cancels
+        let col = second_key_column();
+        m.click(3, Some(col + 1), &mut s, &sc);
+        assert!(m.capturing());
+        assert_eq!(m.page(), Some((Page::Controls, 3)), "MOVE DOWN");
+        m.click(3, Some(0), &mut s, &sc);
+        assert!(!m.capturing());
+        // down the list to its end: the read-only lines, greyed, Enter does nothing
+        let n = Control::all().len();
+        for _ in 0..n {
+            m.key(Key::Down, &mut s);
+            if m.page().unwrap().1 > 2 + CONTROL_ROWS {
+                break;
+            }
+        }
+        m.key(Key::Up, &mut s);
+        let (p, sel) = m.page().unwrap();
+        assert_eq!(m.control_at(p, sel), Some(Control::Fixed(FIXED.len() - 1)));
+        let (lines, style) = m.lines(&s, &sc);
+        assert!(lines[sel].starts_with("ZOOM ") && lines[sel].trim_end().ends_with(" WHEEL"));
+        let ui::Style::Menu { dim, .. } = style else { panic!() };
+        assert!(dim & (1 << sel) != 0, "greyed");
+        m.key(Key::Enter, &mut s);
+        assert!(!m.capturing());
+        // Reset to defaults
+        m.key(Key::Down, &mut s);
+        assert_eq!(m.key(Key::Enter, &mut s), Outcome::KeysChanged);
+        assert_eq!(s.keys, Bindings::default());
+    }
+
     /// The lines: values in one column, Auto with its choice, inert lines greyed, the
     /// help of the selection last, every line padded to one width.
     #[test]
@@ -1694,6 +2067,7 @@ mod tests {
             Page::Group(Group::Sound),
             Page::Group(Group::Interface),
             Page::Group(Group::Enhancements),
+            Page::Controls,
             Page::Save,
             Page::Load,
             Page::ConfirmOverwrite,
