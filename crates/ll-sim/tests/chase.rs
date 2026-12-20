@@ -698,3 +698,49 @@ fn walking_counts_down() {
     }
     assert_eq!(w.level.objects[i].x, at(5.5) + 7 * 16, "7 step attempts");
 }
+
+/// D-M11: a monster at its territory's edge, attacked by a member standing just outside it
+/// (in reach), fights back: the territory bounds where it goes, not whom it strikes. Retail
+/// drops the target outside its territory at every alert, so the member hits it unanswered
+/// (the user's level-2 skeleton, 11687, at the west edge of its territory, 2026-12-20).
+#[test]
+fn a_monster_fights_back_from_its_territory_s_edge() {
+    let Some(mut w) = common::synthetic(ROOM) else {
+        return;
+    };
+    let r = w.rules.rules().clone();
+    w.party = vec![w.new_member(&r.party.template[1], 0, at(3.5), at(4.5))];
+    w.party[0].sheet.hp = 999;
+    // its territory starts at x = 5; it stands a quarter cell in, so the member touching it
+    // from the west stands at 4.75, just outside
+    let i = monster(
+        &mut w,
+        "monster7",
+        5.25,
+        4.5,
+        6,
+        json!({"home": [5, 0], "range": [6, 64], "attack": 90, "aggression": 5}),
+    );
+    w.level.objects[i].monster.as_mut().unwrap().hp = 3000;
+    assert!(w.order_attack(0, i));
+    let mut swings = 0;
+    let mut prev = 0;
+    for _ in 0..400 {
+        w.step();
+        let o = &w.level.objects[i];
+        if o.anim.script == 2 && prev != 2 {
+            swings += 1;
+        }
+        prev = o.anim.script;
+    }
+    let o = &w.level.objects[i];
+    assert!(
+        w.party[0].body.x < 5 * CELL,
+        "the member stayed outside: {:?}, monster {:?}",
+        (w.party[0].body.x, w.party[0].body.y),
+        (o.x, o.y)
+    );
+    assert!(w.party[0].blows > 0, "the member fought");
+    assert!(swings >= 5, "the monster fought back: {swings} swings");
+    assert_eq!(w.level.objects[i].monster.as_ref().unwrap().state, MELEE);
+}

@@ -11,7 +11,8 @@
 //! Departures (docs/deviations.md): an alert resets a leftover script (D-M5) and undoes the
 //! pursuit speed-up (D-M8); melee keeps its target while it is in reach (D-M3); reach is the
 //! party's own, symmetric test, not retail's front slab, and a chase blocked by anything with
-//! its target in reach starts melee (D-F5); a wall between means nobody is in reach (D-M4).
+//! its target in reach starts melee (D-F5); a wall between means nobody is in reach (D-M4); a
+//! target in reach is fought even outside the territory (D-M11).
 
 use crate::collision::{self, Avoids, Blocker, Mover};
 use crate::data::Scripts;
@@ -414,7 +415,15 @@ impl World {
     /// melee, any other block gives up (D-K2), unless the target is in reach: melee (D-F5).
     fn monster_chase(&mut self, i: usize, scripts: Option<&Scripts>) {
         let Some(m) = self.valid_target(i) else {
-            ai(&mut self.level.objects[i]).drop_target();
+            // a target in reach is fought wherever it stands: the territory bounds where the
+            // monster goes, not whom it strikes (D-M11; retail drops a target outside it,
+            // so a member just past the edge hits it unanswered)
+            let target = ai(&mut self.level.objects[i]).target;
+            if target.is_some_and(|m| m < self.party.len() && self.in_reach(i, m)) {
+                self.enter_melee(i);
+            } else {
+                ai(&mut self.level.objects[i]).drop_target();
+            }
             return;
         };
         let (tx, ty) = (self.party[m].body.x, self.party[m].body.y);
