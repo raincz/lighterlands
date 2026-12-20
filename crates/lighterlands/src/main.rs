@@ -1735,19 +1735,37 @@ enum Spot {
     Elsewhere,
 }
 
-/// A sheet's button held: since when (play clock), when it last acted, the FORCE steps'
-/// time left over and whether the last step did anything.
+/// A sheet's button held: since when (play clock), when it last acted, the FORCE steps
+/// owed, how long the pointer has held it on the button, and whether the last step did
+/// anything.
 #[derive(Clone, Copy, Debug)]
 struct SheetHold {
     member: usize,
     target: Target,
     last: f32,
     acc: f32,
+    held: f32,
     acting: bool,
 }
 
-/// Retail's frame rate, at which a held FORCE button steps (`$EBA6` runs once a frame).
+/// The held FORCE button's pace (the user, 2026-12-20): the press is one step; held, it
+/// waits `FORCE_DELAY` seconds, then steps at `FORCE_START_HZ`, rising evenly to retail's
+/// `FORCE_HZ` over `FORCE_RAMP` seconds. So a click is exactly one point and a full scroll
+/// (49) about 2.5 s of holding. Retail steps once a frame from the press on (`$EBA6`, 50 Hz),
+/// so a short click moves about 3 and a single point is hard to get.
 const FORCE_HZ: f32 = 50.0;
+const FORCE_DELAY: f32 = 0.35;
+const FORCE_START_HZ: f32 = 4.0;
+const FORCE_RAMP: f32 = 2.0;
+
+/// The held FORCE button's steps per second, `held` seconds after the press.
+fn force_rate(held: f32) -> f32 {
+    if held < FORCE_DELAY {
+        return 0.0;
+    }
+    let u = ((held - FORCE_DELAY) / FORCE_RAMP).min(1.0);
+    FORCE_START_HZ + (FORCE_HZ - FORCE_START_HZ) * u
+}
 
 /// What a left click on the world does (`App::planned_click`): points in position units.
 #[derive(Clone, Copy, Debug)]
@@ -2936,7 +2954,7 @@ impl App {
     }
 
     /// A sheet's held button, every frame (not while the world waits): the FORCE scales
-    /// step once per retail frame (`FORCE_HZ`, `World::force_button`); a ring arrow turns
+    /// step at `force_rate` of the time held (`World::force_button`); a ring arrow turns
     /// the ring again every `player_panel::HOLD`, as the player panel's.
     /// Only while the pointer stays on the button (retail tests the zone under the pointer
     /// each frame, `$EB5A`): off it, nothing steps; back on it, the hold goes on.
@@ -2955,9 +2973,10 @@ impl App {
         }
         match h.target {
             Target::Force => {
-                h.acc += dt;
-                while h.acc >= 1.0 / FORCE_HZ {
-                    h.acc -= 1.0 / FORCE_HZ;
+                h.held += dt;
+                h.acc += dt * force_rate(h.held);
+                while h.acc >= 1.0 {
+                    h.acc -= 1.0;
                     h.acting = self.world.force_button(h.member);
                 }
             }
@@ -4115,6 +4134,7 @@ impl App {
                     target: t,
                     last: self.clock,
                     acc: 0.0,
+                    held: 0.0,
                     acting: false,
                 });
             }
@@ -4125,6 +4145,7 @@ impl App {
                     target: t,
                     last: self.clock,
                     acc: 0.0,
+                    held: 0.0,
                     acting,
                 });
             }
@@ -5726,6 +5747,30 @@ mod tests {
 
     /// An effect's placement: full and centred at the view's centre, panned with its screen
     /// x but never hard to one side, softer to the edges and beyond, never below the floor.
+    /// The held FORCE button's pace (`force_rate`), at 60 frames a second: a click (the
+    /// press, held 0.2 s) is one step; held a second, under ten; a full scroll's 49 in under 3
+    /// seconds; past the ramp, retail's 50 a second.
+    #[test]
+    fn the_force_button_speeds_up() {
+        let steps_in = |secs: f32| {
+            let (dt, mut held, mut acc, mut n) = (1.0 / 60.0, 0.0f32, 0.0f32, 1);
+            while held + dt <= secs + 1e-4 {
+                held += dt;
+                acc += dt * force_rate(held);
+                while acc >= 1.0 {
+                    acc -= 1.0;
+                    n += 1;
+                }
+            }
+            n
+        };
+        assert_eq!(steps_in(0.2), 1, "a click: one point");
+        assert!((2..=10).contains(&steps_in(1.0)), "{}", steps_in(1.0));
+        let full = (1..=300).find(|&k| steps_in(k as f32 / 60.0) >= 49).unwrap();
+        assert!(full as f32 / 60.0 < 3.0, "49 in {} s", full as f32 / 60.0);
+        assert_eq!(force_rate(FORCE_DELAY + FORCE_RAMP + 1.0), FORCE_HZ);
+    }
+
     #[test]
     fn effects_are_placed_in_the_view() {
         assert_eq!(placement(0.0, 0.0).gain, 1.0);
