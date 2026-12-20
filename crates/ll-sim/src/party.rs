@@ -111,7 +111,7 @@ pub struct Member {
     pub cast: Option<crate::magic::Cast>,
     /// Its LIGHT spell, rising, holding or fading.
     pub light: Option<crate::magic::SpellLight>,
-    /// Ticks its walk has waited for another member in its way (D-P10).
+    /// Ticks its walk has waited for a creature in its way (with PATHFINDING).
     pub waited: u8,
     /// The last spot the party's follow sent it to, and the tick it did (`World::follow_tick`,
     /// D-C19): a walk there isn't given again while it walks there, nor, stopped short of
@@ -176,8 +176,8 @@ pub const STEP: [(i32, i32); 8] = [
     (-0x20, -0x20),
 ];
 
-/// Ticks a walk waits for another member on the move in its way before it gives up (D-P10).
-const MEMBER_WAIT: u8 = 8;
+/// Ticks a routed walk waits for a creature in its way before it goes around it.
+const CREATURE_WAIT: u8 = 8;
 
 /// Landing spot of member n inside a destination cell (`$10C10`, `$FFFC`), and its spot on
 /// the start cell of a new game (`party_place_start` `$42AC`).
@@ -742,30 +742,6 @@ impl World {
                 mb.body.y = to.1;
                 mb.waited = 0;
             }
-            Some(Blocker::Member(b)) => {
-                self.party[m].stalled = true;
-                // another member in the way (D-P10): one on the move is waited for, a while;
-                // one standing stops the walk as an obstacle would (a held direction stays)
-                // (with PATHFINDING the walk then goes around it instead)
-                let moving = self.party[b].target.is_some() || self.party[b].heading.is_some();
-                let mb = &mut self.party[m];
-                mb.waited = mb.waited.saturating_add(1);
-                if !moving || mb.waited > MEMBER_WAIT {
-                    mb.waited = 0;
-                    if routed {
-                        let around = [self.party[b].box_here()];
-                        self.reroute(m, &around);
-                    } else {
-                        self.party[m].target = None;
-                    }
-                }
-                if let Some(p) = self.attack_closer(m, (x, y), to, step) {
-                    let mb = &mut self.party[m];
-                    mb.body.x = p.0;
-                    mb.body.y = p.1;
-                    mb.stalled = false;
-                }
-            }
             Some(Blocker::Object(i)) if self.level.objects[i].beh.transport => {
                 // stairs and exits take the member at once (retail first plays the climb);
                 // a leader the party follows takes the followers along (D-C19)
@@ -802,7 +778,7 @@ impl World {
                     Some(i) if routed && attacked != Some(i) => {
                         let mb = &mut self.party[m];
                         mb.waited = mb.waited.saturating_add(1);
-                        if mb.waited > MEMBER_WAIT {
+                        if mb.waited > CREATURE_WAIT {
                             mb.waited = 0;
                             let o = &self.level.objects[i];
                             let around = [((o.x, o.y), collision::half_extents(o))];
@@ -857,7 +833,8 @@ impl World {
         // only spots a straight walk from the landing point reaches: never through a wall
         // into a locked room or out into space (an elevator two members fit in, taken by
         // the other two, landed them there); failing that, the point itself, overlapping
-        // whoever stands there (overlapping members may walk apart, D-P10)
+        // whoever stands there (members pass through each other, D-P10: kept apart only so
+        // they don't land stacked)
         free_spot_on(lvl, spot.0, spot.1, &avoid, 8, true)
             .or_else(|| free_spot_on(lvl, spot.0, spot.1, &[], 8, true))
             .unwrap_or(spot)

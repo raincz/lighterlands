@@ -1,6 +1,6 @@
 //! The quick-start party as a game (party.md, The template party, Formations, Commands and
 //! the leader, Levels; combat.md, Game over): a new game, the party following its leader in
-//! the corner formation (deviations.md D-C19), members in each other's way (D-P10), the leader rules across
+//! the corner formation (deviations.md D-C19), members walking through each other (D-P10), the leader rules across
 //! levels (D-P7, D-K14), death to bones and the game over.
 
 use ll_sim::collision;
@@ -584,46 +584,37 @@ fn the_party_follows_the_leader_down_the_stairs() {
     assert_eq!(w.level.index, dl);
 }
 
-/// D-P10: members don't walk through each other. One walking into another standing in its
-/// way stops at its box; one walking behind another on the move waits and follows. With
-/// PATHFINDING off (on, the standing one is gone around: `a_standing_member_is_gone_around`).
+/// D-P10: members walk through one another, as retail's (`$98F4` skips them), with or
+/// without PATHFINDING: two walking head-on swap places, one walks straight through another
+/// standing.
 #[test]
-fn members_block_each_other() {
-    let Some(mut w) = party_in(ROOM, 4.5, 4.5) else {
-        return;
-    };
-    w.pathfinding = false;
-    // member 1 two cells east of member 0 walks west through it; 2 and 3 out of the way
-    let (x0, y0) = (w.party[0].body.x, w.party[0].body.y);
-    w.move_member_to(1, 0, x0 + 2 * CELL, y0);
-    w.move_member_to(2, 0, x0, y0 + 2 * CELL);
-    w.move_member_to(3, 0, x0 + 2 * CELL, y0 + 2 * CELL);
-    w.order_walk(1, x0 - 2 * CELL, y0);
-    common::run_until(&mut w, 100, |w| w.party[1].target.is_none()).unwrap();
-    let b = &w.party[1].body;
-    assert_eq!((b.x, b.y), (x0 + 0x80, y0), "stopped touching member 0");
-    // member 0 walks off west (turning first) and member 1 waits, then follows it through
-    // where it stood
-    w.order_walk(0, x0 - 2 * CELL, y0);
-    w.order_walk(1, x0 - CELL, y0);
-    common::run_until(&mut w, 200, |w| {
-        w.party[0].target.is_none() && w.party[1].target.is_none()
-    })
-    .unwrap();
-    assert_eq!(w.party[0].body.x, x0 - 2 * CELL);
-    assert_eq!(w.party[1].body.x, x0 - CELL, "member 1 got there");
-
-    // with the wizard in the party (wizard mode) they pass through each other, as retail's
-    let Some(mut w) = party_in(ROOM, 4.5, 4.5) else {
-        return;
-    };
-    w.party[0].powers = ll_sim::party::Powers::WIZARD;
-    w.move_member_to(1, 0, x0 + 2 * CELL, y0);
-    w.move_member_to(2, 0, x0, y0 + 2 * CELL);
-    w.move_member_to(3, 0, x0 + 2 * CELL, y0 + 2 * CELL);
-    w.order_walk(1, x0 - 2 * CELL, y0);
-    common::run_until(&mut w, 100, |w| w.party[1].target.is_none()).unwrap();
-    assert_eq!(w.party[1].body.x, x0 - 2 * CELL, "walked through member 0");
+fn members_pass_through_each_other() {
+    for pathfinding in [false, true] {
+        let Some(mut w) = party_in(ROOM, 4.5, 4.5) else {
+            return;
+        };
+        w.pathfinding = pathfinding;
+        let (x0, y0) = (w.party[0].body.x, w.party[0].body.y);
+        w.move_member_to(1, 0, x0 + 2 * CELL, y0);
+        w.move_member_to(2, 0, x0, y0 + 2 * CELL);
+        w.move_member_to(3, 0, x0 + 2 * CELL, y0 + 2 * CELL);
+        // member 1 walks west straight through member 0, standing
+        w.order_walk(1, x0 - 2 * CELL, y0);
+        common::run_until(&mut w, 100, |w| w.party[1].target.is_none()).unwrap();
+        let b = &w.party[1].body;
+        assert_eq!((b.x, b.y), (x0 - 2 * CELL, y0), "walked through member 0");
+        assert_eq!((w.party[0].body.x, w.party[0].body.y), (x0, y0));
+        // head-on: 0 and 1 swap places along one line
+        w.order_walk(0, x0 - 2 * CELL, y0);
+        w.order_walk(1, x0, y0);
+        common::run_until(&mut w, 200, |w| {
+            w.party[0].target.is_none() && w.party[1].target.is_none()
+        })
+        .unwrap();
+        assert_eq!(w.party[0].body.x, x0 - 2 * CELL, "pathfinding {pathfinding}");
+        assert_eq!(w.party[1].body.x, x0, "pathfinding {pathfinding}");
+        assert_eq!(w.party[1].body.y, y0, "straight, not around");
+    }
 }
 
 /// combat.md, Death and resurrection, Game over (`$17DFA`, C11): the last member's death

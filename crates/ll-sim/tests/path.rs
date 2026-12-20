@@ -148,25 +148,6 @@ fn a_take_goes_round_a_table() {
     assert!(w.level.objects[ration].carried, "taken");
 }
 
-/// A member standing in the way is gone around (D-P10 with PATHFINDING).
-#[test]
-fn a_standing_member_is_gone_around() {
-    let Some(mut w) = common::wizard_in(ROOM, 5.5, 2.5) else {
-        return;
-    };
-    // the wizard's companions pass through it; a mortal party doesn't
-    let r = w.rules.rules().clone();
-    let t = &r.party.template;
-    w.party = vec![
-        w.new_member(&t[0], 0, at(5.5), at(2.5)),
-        w.new_member(&t[1], 0, at(8.5), at(2.5)),
-    ];
-    w.order_walk(1, at(2.5), at(2.5));
-    common::run_until(&mut w, 300, |w| w.party[1].target.is_none()).expect("ends");
-    assert_eq!(pos(&w, 1), (at(2.5), at(2.5)));
-    assert_eq!(pos(&w, 0), (at(5.5), at(2.5)), "member 0 untouched");
-}
-
 /// Where an order would walk to, for the route preview: a take to the item's point, a put
 /// to the floor point, a throw nowhere.
 #[test]

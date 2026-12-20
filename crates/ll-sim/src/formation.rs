@@ -11,8 +11,7 @@
 //! only, once the leader has walked a moment facing a new way (`FORMATION_TURN_SECONDS`), so
 //! a route's corners and a leader's punches don't swing it (D-C19); the editor's pawn swap never loses a member (D-C36);
 //! the floor click and the held keys walk the leader with the party following (D-C19); leadership passes only to members still
-//! standing, and the game follows them (D-P7); members block each other (D-P10, in
-//! `collision`); the quick-start members have names (D-P11); a game over starts a new game
+//! standing, and the game follows them (D-P7); the quick-start members have names (D-P11); a game over starts a new game
 //! (D-C10, the front end's).
 
 use crate::collision;
@@ -49,8 +48,8 @@ pub const PRESETS: [[[u8; 16]; 2]; 5] = [
 pub const FIRST_PRESET: usize = 1;
 
 /// A grid step on the ground: a cell. Retail's is half a cell (movement.md, Formation),
-/// members touching, which suits members that pass through each other; ours are solid to
-/// each other (D-P10), and at half a cell a block jams as its members rearrange (D-C19).
+/// members touching; ours was widened while members were solid to each other (since
+/// reverted, D-P10), where at half a cell a block jammed as its members rearranged (D-C19).
 pub const GRID_STEP: f32 = CELL as f32;
 
 /// Retail's grid step (movement.md, Formation).
@@ -253,7 +252,7 @@ impl World {
     }
 
     /// Is a wizard in the party (`Powers::view_follows`: wizard mode)? Then the view follows
-    /// the leader and the members don't block each other, as before the party game.
+    /// the leader, as before the party game.
     pub fn wizard_party(&self) -> bool {
         self.party.iter().any(|mb| mb.powers.view_follows)
     }
