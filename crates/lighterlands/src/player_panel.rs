@@ -546,7 +546,8 @@ impl PlayerPanel {
         if self.shown.as_ref() != Some(s) || self.palette != p {
             let mut c = compose(art, sprites, world, s, p);
             if has_outer_fill(s.picture) {
-                let mask = outer_mask(art, sprites, world, s, p);
+                let mut mask = outer_mask(art, sprites, world, s, p);
+                keep_hand_item(&mut mask, art, sprites, world, s, (c.w, c.h));
                 outer_fill(&mut c, &mask, clear, OUTER_ALPHA, fill);
             }
             self.overlay.set_canvas(gpu, Some(&c));
@@ -945,6 +946,33 @@ fn number(art: &mut Art, c: &mut Canvas, taken: bool, b: Badge, p: u16) {
 
 /// The hand item in its box: its inventory icon (in the inventory palette, D-V10), or, for
 /// a type without icons, its world sprite fitted in.
+/// Take the hand item's own pixels out of the outer fill's `mask` (the canvas `w` × `h`): the
+/// mask is the bare picture's, and the hand box sits on its ground, so an item's black
+/// pixels (the buckler is mostly black) would turn translucent with the ground's. The item
+/// is drawn alone, as `compose` draws it, and every pixel it covers is kept.
+fn keep_hand_item(
+    mask: &mut [bool],
+    art: &Art,
+    sprites: &mut Sprites,
+    world: &World,
+    s: &Shown,
+    (w, h): (i32, i32),
+) {
+    let Some((i, ..)) = s
+        .hand
+        .filter(|_| !s.unavailable && s.picture != Portrait::Skull)
+    else {
+        return;
+    };
+    let mut alone = Canvas::new(w as u32, h as u32);
+    hand_icon(&mut alone, sprites, world, i, art.spec.hand_icon);
+    for (k, on) in mask.iter_mut().enumerate() {
+        if alone.pixel(k as i32 % w, k as i32 / w)[3] != 0 {
+            *on = false;
+        }
+    }
+}
+
 fn hand_icon(c: &mut Canvas, sprites: &mut Sprites, world: &World, i: usize, r: Rect) {
     let Some(o) = world.level.objects.get(i) else {
         return;
@@ -1648,6 +1676,46 @@ mod tests {
                 assert_eq!(c.pixel(x, y), was, "{x},{y} kept");
             }
         }
+    }
+
+    /// The hand item keeps its own black on the ground's translucent fill (the user,
+    /// 2026-12-21: the buckler, mostly black, showed the view through): for every shield
+    /// picture, each pixel the item draws stays as drawn, opaque.
+    #[test]
+    fn the_hand_item_keeps_its_black() {
+        let (Some(mut a), Some(mut w)) = (art(), common::wizard_in("....\n....", 0.5, 0.5)) else {
+            return;
+        };
+        let mut sprites = Sprites::new(&a.dir.clone());
+        let p = a.palette(0);
+        let bg = a.colour("clear", 1, p);
+        let frames: Vec<u16> = (w.item_variants("shield").iter())
+            .filter_map(|v| match v.variant {
+                ll_sim::spawn::Variant::Frame(f) => Some(f),
+                _ => None,
+            })
+            .collect();
+        assert!(frames.len() > 1, "{frames:?}");
+        let shield = common::give(&mut w, 0, "shield", HAND, json!({}));
+        let mut black = 0;
+        for f in frames {
+            w.level.objects[shield].frame = f;
+            let s = Shown::of(&w, 0, 1, Portrait::Leader, &Control::default());
+            let mut alone = Canvas::new(a.size().0 as u32, a.size().1 as u32);
+            hand_icon(&mut alone, &mut sprites, &w, shield, a.spec.hand_icon);
+            let drawn = compose(&mut a, &mut sprites, &w, &s, p);
+            let mut c = compose(&mut a, &mut sprites, &w, &s, p);
+            let mut mask = outer_mask(&mut a, &mut sprites, &w, &s, p);
+            keep_hand_item(&mut mask, &a, &mut sprites, &w, &s, (c.w, c.h));
+            outer_fill(&mut c, &mask, bg, OUTER_ALPHA, [9, 9, 9]);
+            for (x, y) in (0..c.w).flat_map(|x| (0..c.h).map(move |y| (x, y))) {
+                if alone.pixel(x, y)[3] != 0 {
+                    black += (drawn.pixel(x, y)[..3] == bg) as usize;
+                    assert_eq!(c.pixel(x, y), drawn.pixel(x, y), "frame {f}: {x},{y}");
+                }
+            }
+        }
+        assert!(black > 0, "some shield draws black over the ground");
     }
 
     /// The backdrop fades out from every side (2026-12-15): over `FADE` retail pixels into
