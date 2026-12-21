@@ -94,6 +94,8 @@ pub struct Camera {
     pub floor_edges: u32,
     /// Object to highlight (the debug viewer's hover target).
     pub highlight: Option<usize>,
+    /// Party member to highlight the same way (a cast's target member under the pointer).
+    pub highlight_member: Option<usize>,
     /// Snap the projection so the world origin lands on a multiple of this many render-target
     /// pixels (the supersampling factor): texel edges then fall on output pixel edges at
     /// integer zoom, which keeps the downsampled image crisp.
@@ -132,6 +134,7 @@ impl Camera {
             variant: 3,
             floor_edges: 0,
             highlight: None,
+            highlight_member: None,
             snap: 1.0,
             sky_drift: 3.0,
             tick_alpha: 1.0,
@@ -1751,15 +1754,15 @@ fn build_sprites(
     // members drawn between their last two tick positions (`Camera::tick_alpha`); a jump of
     // more than a cell (teleport, fall, level change) isn't smoothed
     // each member in its own colours (its look: `World::member_look`)
-    let drawn: Vec<(ll_sim::Object, usize)> = (world.party.iter().enumerate())
+    let drawn: Vec<(ll_sim::Object, usize, usize)> = (world.party.iter().enumerate())
         .filter(|(_, m)| m.level == world.level.index)
         .map(|(k, m)| {
             let mut b = m.body.clone();
             (b.x, b.y) = drawn_at(m, cam.tick_alpha);
-            (b, world.member_look(k))
+            (b, world.member_look(k), k)
         })
         .collect();
-    let members = drawn.iter().map(|(b, look)| (usize::MAX, b, Some(*look)));
+    let members = (drawn.iter()).map(|(b, look, k)| (usize::MAX, b, Some(*look), Some(*k)));
     // objects that moved in the last tick (monsters, missiles, thrown items) drawn between
     // their two positions as the members are
     let shown: Vec<std::borrow::Cow<ll_sim::Object>> = (world.level.objects.iter())
@@ -1772,18 +1775,20 @@ fn build_sprites(
             None => std::borrow::Cow::Borrowed(o),
         })
         .collect();
-    let objects = (shown.iter().enumerate()).map(|(oi, o)| (oi, o.as_ref(), None));
+    let objects = (shown.iter().enumerate()).map(|(oi, o)| (oi, o.as_ref(), None, None));
     // each object's instances get its light once they are all pushed (the loop has many
     // ways out)
     let (mut lit_from, mut lit) = (0, [0.0; 4]);
-    for (oi, o, look) in objects.chain(members) {
+    for (oi, o, look, member) in objects.chain(members) {
         for s in &mut out[lit_from..] {
             s.light = lit;
         }
         lit_from = out.len();
         lit = sprite_light(o);
         // tint: 0 normal, 1 hidden (debug), 2 hovered (debug)
-        let tint = if cam.highlight == Some(oi) {
+        let tint = if cam.highlight == Some(oi)
+            || member.is_some_and(|k| cam.highlight_member == Some(k))
+        {
             2.0
         } else {
             o.hidden as u32 as f32

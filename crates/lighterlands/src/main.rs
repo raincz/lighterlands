@@ -2413,6 +2413,7 @@ impl App {
         self.cam.cut_from = cut_cell(&self.world);
         self.cam.cut_ahead = cut_way(&self.world);
         self.cam.highlight = None;
+        self.cam.highlight_member = None;
         self.sound_settings();
         self.play_sounds();
         let _ = self.world.take_marks();
@@ -3431,6 +3432,32 @@ impl App {
         self.shown_sign = Some((pal, self.world.level.light(cx, cy) == 0));
     }
 
+    /// While a click would cast (the attack/use cursor with a spell item, or the context
+    /// cursor's cast): the target under the pointer, if any. None when no cast is in view.
+    fn cast_hover(&self) -> Option<Option<CastTarget>> {
+        let casting = self.mode() == Some(Mode::AttackUse) && self.spell_item().is_some();
+        let aim = if casting {
+            self.cast_preview()
+                .filter(|(_, c)| *c != CastClick::Refused)
+                .map(|(a, _)| a)
+        } else {
+            self.context_cast()
+        };
+        (casting || aim.is_some()).then(|| aim.and_then(|a| a.target))
+    }
+
+    /// The party member a cast would land on, under the pointer (LIGHT, HEAL…): highlighted
+    /// as a target object is (`Camera::highlight_member`).
+    fn hovered_member(&self) -> Option<usize> {
+        if self.tool.is_some() || !self.playing() {
+            return None;
+        }
+        match self.cast_hover()?? {
+            CastTarget::Member(m) => Some(m),
+            CastTarget::Object(_) => None,
+        }
+    }
+
     /// The object the cursor is on, as the current tool (or the normal cursor) sees it.
     fn hovered(&self) -> Option<usize> {
         let (size, c) = self.world_cursor()?;
@@ -3444,18 +3471,9 @@ impl App {
             }),
             Some(Tool::Teleport | Tool::Spawn) => None,
             None if self.playing() => {
-                // a cast's target object (the attack/use cursor with a spell item, or the
-                // context cursor's cast)
-                let casting = self.mode() == Some(Mode::AttackUse) && self.spell_item().is_some();
-                let aim = if casting {
-                    self.cast_preview()
-                        .filter(|(_, c)| *c != CastClick::Refused)
-                        .map(|(a, _)| a)
-                } else {
-                    self.context_cast()
-                };
-                if casting || aim.is_some() {
-                    return match aim?.target? {
+                // a cast's target object
+                if let Some(t) = self.cast_hover() {
+                    return match t? {
                         CastTarget::Object(i) => Some(i),
                         CastTarget::Member(_) => None,
                     };
@@ -5215,6 +5233,11 @@ impl ApplicationHandler for App {
                     self.hovered()
                 } else {
                     None
+                };
+                self.cam.highlight_member = if self.menu.is_open() || self.game_over() {
+                    None
+                } else {
+                    self.hovered_member()
                 };
                 let time = self.start.elapsed().as_secs_f32();
                 let magic = has_magic(&self.world);
