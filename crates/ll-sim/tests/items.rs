@@ -683,6 +683,56 @@ fn an_altar_recharges_a_book_with_gaps() {
     assert_eq!(w.level.objects[altar].charges, 3);
 }
 
+/// interaction.md, `tlock`: once on, on for ever, and an open lock takes no more keys
+/// (`tlock+$C2` skips the request while on): the key is kept. Level 5's three code-0 locks
+/// open portcullis 11759 together; four keys exist, and a second key tried on an open lock
+/// is no longer swallowed (the user, 2026-12-21).
+#[test]
+fn an_open_lock_takes_no_more_keys() {
+    let Some(mut w) = common::bare_wizard_on(4, 32.5, 47.5) else {
+        return;
+    };
+    let locks: Vec<usize> = [11760, 11761, 11762].map(|id| by_id(&w, id)).to_vec();
+    let gate = by_id(&w, 11759);
+    let use_key = |w: &mut World, lock: usize| -> usize {
+        let key = give(w, 0, "tkey", HAND, json!({"key_code": 0}));
+        assert!(w.order_use(0, lock));
+        run_order(w, 0, 200);
+        w.step();
+        w.step();
+        key
+    };
+    let first = use_key(&mut w, locks[0]);
+    assert!(w.level.objects[first].gone, "the first key is taken");
+    assert!(w.level.objects[locks[0]].on);
+    let key = give(&mut w, 0, "tkey", HAND, json!({"key_code": 0}));
+    assert!(
+        !w.use_would_act(locks[0], Some(key)),
+        "not offered at an open lock"
+    );
+    w.order_use(0, locks[0]);
+    run_order(&mut w, 0, 200);
+    w.step();
+    w.step();
+    assert!(
+        !w.level.objects[key].gone,
+        "a second key on the open lock is kept"
+    );
+    assert_eq!(w.slot(0, HAND), Some(key));
+    w.drop_slot(0, HAND);
+    for &l in &locks[1..] {
+        use_key(&mut w, l);
+    }
+    for _ in 0..100 {
+        w.step();
+    }
+    assert!(locks.iter().all(|&l| w.level.objects[l].on));
+    assert!(
+        w.level.objects[gate].on,
+        "the portcullis opens with all three"
+    );
+}
+
 /// D-O14: an altar spends its charge only on what it changes: a sword at its maximum or a
 /// full torch costs nothing and the altar stays lit (retail darkens it for nothing); a
 /// book's full pages are passed over and its spent one recharged with the single charge.

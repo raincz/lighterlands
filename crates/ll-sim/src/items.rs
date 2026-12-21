@@ -501,7 +501,8 @@ impl World {
         let kind = it.item_kind();
         let worn = |o: &Object| o.charges < o.max_charges;
         match uses {
-            UseOn::Key => kind == Some(ItemKind::Key) && it.code == t.code,
+            // an open lock takes no more keys (`tlock+$C2`: on, the request is skipped)
+            UseOn::Key => kind == Some(ItemKind::Key) && it.code == t.code && !t.on,
             UseOn::Coins => {
                 let f = it.frame as usize;
                 kind == Some(ItemKind::Coin) && f < 3 && t.coins[f] > 0
@@ -2048,8 +2049,9 @@ impl World {
         let kind = self.level.objects[it].item_kind();
         match uses {
             UseOn::Key => {
-                let code = self.level.objects[i].code;
-                if kind == Some(ItemKind::Key) && self.level.objects[it].code == code {
+                // an open lock skips the request: the key is kept (`tlock+$C2`, `btst #4`)
+                let (code, open) = (self.level.objects[i].code, self.level.objects[i].on);
+                if !open && kind == Some(ItemKind::Key) && self.level.objects[it].code == code {
                     self.consume_item(it);
                     self.level.objects[i].on = true;
                     self.object_sound(i);
