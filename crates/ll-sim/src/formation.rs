@@ -152,6 +152,10 @@ impl Formation {
 /// How far from its corner a member's spot may move when the corner is blocked: one cell.
 const FALLBACK_REACH: i32 = CELL;
 
+/// The steps by which a formation spot beyond a wall is drawn back toward the leader
+/// (`World::reachable_spot`): a quarter cell.
+const RETREAT_STEP: i32 = CELL / 4;
+
 /// Ticks before a follower that stopped short of its spot is sent there again (D-C19).
 pub const FOLLOW_RETRY: u64 = 16;
 
@@ -404,8 +408,9 @@ impl World {
     /// `lead`'s cell, turned by the formation's facing). Members of the other grid stay. A
     /// spot where the member can't stand (a wall, off the map, furniture, a creature, a pit
     /// or teleporter, `lead`'s box or another member's spot) gives way to the nearest spot
-    /// within a cell of it that it can, nearest `lead` among equals; failing that, the spot
-    /// itself, which the member walks toward until something stops it. Every spot is clear
+    /// within a cell of it that it can, nearest `lead` among equals; failing that (the spot
+    /// beyond a wall, as a narrow corridor's side), one nearer `lead` (`reachable_spot`), so
+    /// the member keeps to `lead`'s side of the walls. Every spot is clear
     /// of the others, and members left out keep their places, which the others avoid. Empty
     /// when `lead` doesn't walk with the party (asleep counts: retail's leader runs the
     /// formation asleep) or stands in no grid.
@@ -441,9 +446,7 @@ impl World {
         let mut out = Vec::new();
         for (m, mc) in movers {
             let want = self.formation.spot(at, lc, mc);
-            let t = self
-                .nearest_spot(want, Some(at), half, &taken)
-                .unwrap_or(want);
+            let t = self.reachable_spot(want, at, half, &taken);
             taken.push(t);
             out.push((m, t));
         }
@@ -710,6 +713,30 @@ impl World {
         spots
             .into_iter()
             .find(|&p| from.is_none_or(|f| self.walk_reaches(f, p, half)))
+    }
+
+    /// Where a member goes for formation spot `want` around a leader at `lead`: the nearest
+    /// spot within a cell of `want` that the leader reaches straight (`nearest_spot`); when
+    /// there is none (`want` lies beyond a wall, as the side spots of a narrow corridor), the
+    /// first such spot along the way from `want` back to `lead`, so the member closes in on
+    /// the leader's side of the walls instead of walking round to the other (D-C19; the
+    /// user, 2026-12-21: a member turned back mid-walk into a parallel corridor). Failing
+    /// everything, the leader's own position (members pass through each other).
+    fn reachable_spot(
+        &self,
+        want: (i32, i32),
+        lead: (i32, i32),
+        half: (i32, i32),
+        taken: &[(i32, i32)],
+    ) -> (i32, i32) {
+        let (dx, dy) = (lead.0 - want.0, lead.1 - want.1);
+        let steps = (dx.abs().max(dy.abs()) / RETREAT_STEP).max(1);
+        (0..=steps)
+            .find_map(|k| {
+                let p = (want.0 + dx * k / steps, want.1 + dy * k / steps);
+                self.nearest_spot((p.0 & !0x1f, p.1 & !0x1f), Some(lead), half, taken)
+            })
+            .unwrap_or(lead)
     }
 
     /// Does a member's retail walk (`$1028E`: one 0x20 step per tick on each axis the

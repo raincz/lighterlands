@@ -934,3 +934,43 @@ fn the_party_follows_through_a_doorway() {
         }
     }
 }
+
+/// D-C19: a formation walking a corridor one cell wide keeps to it. A member whose spot in
+/// the formation falls beyond the corridor's wall (in a parallel corridor, reached only the
+/// long way round) takes a spot in the leader's corridor instead of turning back to walk
+/// round to it (the user, 2026-12-21).
+#[test]
+fn a_formation_keeps_to_a_narrow_corridor() {
+    const TWIN: &str = "
+        ########################
+        #......................#
+        #.######################
+        #......................#
+        ########################";
+    for preset in 0..5 {
+        let Some(mut w) = party_in(TWIN, 5.5, 1.5) else {
+            return;
+        };
+        w.pathfinding = true;
+        // single file in the upper corridor, the leader in front
+        for (k, m) in w.party.iter_mut().enumerate() {
+            (m.body.x, m.body.y) = (at(5.5 - k as f32), at(1.5));
+        }
+        w.select_formation(preset);
+        let lead = w.leader;
+        let movers: Vec<usize> = (0..w.party.len())
+            .filter(|&m| w.same_grid(lead, m))
+            .collect();
+        w.order_lead_walk(at(20.5), at(1.5));
+        for t in 0..400 {
+            w.step();
+            let strays: Vec<_> = (w.party.iter().enumerate())
+                .filter(|(_, m)| m.body.cell().1 != 1)
+                .map(|(k, m)| (k, m.body.cell()))
+                .collect();
+            assert!(strays.is_empty(), "F{}, tick {t}: {strays:?}", preset + 1);
+        }
+        let ends: Vec<_> = movers.iter().map(|&m| w.party[m].body.cell().0).collect();
+        assert!(ends.iter().all(|&x| x >= 13), "F{}: {ends:?}", preset + 1);
+    }
+}
