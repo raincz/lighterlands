@@ -223,6 +223,8 @@ Any throw whose path crosses the teleporter's square is caught. Confirmed in the
   | bones | the member is revived with HP 1; the bones' slot is emptied | one charge |
   | anything else | `+0x1E = +0x1F` (weapon condition, bow charges, torch fuel, scroll power) | one charge |
 
+  Ours spends the charge only on what it changes (D-O14): an item at its maximum costs nothing, and a book's full pages are passed over.
+
   Confirmed in the emulator (O10): a worn sword at condition 10 went to its maximum 99, the altar's charge went 1 → 0 and its frame 2 → 3 (dark). A second worn sword stayed at 10; the altar left that request pending (`+0x14` bit 6) and did nothing.
 
   **Where a revived member appears.** The altar sets the member's position to the altar's. But on the bones' next tick their position is copied into the member, and the bones still sit at their carrier's position (only their sub-cell byte is nudged). So the member reappears **in the cell of whoever carried the bones**, just in front of the altar. Confirmed in the emulator (C12): carrier at (14.5,10.75), altar at (14.5,10.0); the member was set to (14.5,10.0) with HP 1, the bones were nudged to (14.5,10.25), and on the bones' next tick the member stood there, in the carrier's cell (14,10). The altar's charge went to 0 and its frame to 3.

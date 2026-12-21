@@ -2089,9 +2089,11 @@ impl World {
         }
     }
 
-    /// An altar's use (`altar`, interaction.md): bones revive their member; a book's pages
-    /// are recharged, a charge each; an item with nothing to restore is ignored; anything
-    /// else is restored to its maximum. Spent, it goes dark and ignores every use. Without
+    /// An altar's use (`altar`, interaction.md): bones revive their member; a book's spent
+    /// pages are recharged, a charge each; an item with nothing to restore is ignored at no
+    /// cost (D-O14: retail spends the charge on a full item, and on a book's full pages);
+    /// anything else is restored to its maximum. Spent, it goes dark and ignores every use.
+    /// Without
     /// `Rules::items.altar_restores` (Shadoworlds' regenesis machine) it takes only bones,
     /// ignoring anything else at no cost.
     fn altar(&mut self, i: usize, it: usize) {
@@ -2117,14 +2119,19 @@ impl World {
                     if self.level.objects[i].charges <= 0 {
                         break;
                     }
-                    // every page that holds a scroll, full or not, a charge each
-                    // (interaction.md, Altars: "every non-empty page recharged")
+                    // every spent page, a charge each; a full one costs nothing (D-O14;
+                    // retail: "every non-empty page recharged", full or not)
                     let p = &mut self.level.objects[c];
+                    if p.charges >= p.max_charges {
+                        continue;
+                    }
                     p.charges = p.max_charges;
                     self.level.objects[i].charges -= 1;
                 }
             }
             _ if item.no_condition => return,
+            // nothing to restore: no cost (D-O14)
+            _ if self.level.objects[it].charges >= self.level.objects[it].max_charges => return,
             _ => {
                 let o = &mut self.level.objects[it];
                 o.charges = o.max_charges;

@@ -125,7 +125,8 @@ fn every_object_on_level_3() {
 
 /// A panel button forces a cursor mode (party.md, Commands and the leader; interaction.md,
 /// the pickers by mode): each mode offers only its own targets, and what retail's picker
-/// accepts even when the normal cursor holds back (an altar with a perfect sword, D-C11).
+/// accepts even when the normal cursor holds back (D-C11), but at an altar only what its
+/// charge would restore (D-O14: not a perfect sword, a worn one yes).
 #[test]
 fn forced_modes() {
     use ll_input::mode_intent;
@@ -146,11 +147,17 @@ fn forced_modes() {
     // take: items only
     assert_eq!(mi(&w, food, Mode::Take), Some(Intent::Take(food)));
     assert_eq!(mi(&w, mon, Mode::Take), None);
-    // attack/use: creatures, and an altar with whatever is in hand
+    // attack/use: creatures, and an altar with what it would restore
     assert_eq!(mi(&w, mon, Mode::AttackUse), Some(Intent::Attack(mon)));
     assert_eq!(mi(&w, food, Mode::AttackUse), None);
     assert_eq!(intent(&w, 0, a, None), None, "the normal cursor holds back");
-    assert_eq!(mi(&w, a, Mode::AttackUse), Some(Intent::Use(a)), "forced");
+    assert_eq!(mi(&w, a, Mode::AttackUse), None, "forced: a perfect sword");
+    w.level.objects[sword].charges = full - 10;
+    assert_eq!(
+        mi(&w, a, Mode::AttackUse),
+        Some(Intent::Use(a)),
+        "a worn one"
+    );
     assert_eq!(
         mi(&w, f, Mode::AttackUse),
         None,

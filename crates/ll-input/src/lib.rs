@@ -612,11 +612,13 @@ pub fn pick_intent(
 /// `mode` (party.md, Commands and the leader; interaction.md, From click to action: the
 /// pickers by mode). `holding`, the item on the cursor, is judged in the hand's place, as
 /// in `intent`. Unlike the normal cursor, a forced mode offers what retail's picker accepts,
-/// whether or not it would do anything (a use on an altar with a sword in perfect condition):
-/// forcing is the player's say.
+/// whether or not it would do anything (a key in a lock it doesn't fit): forcing is the
+/// player's say. Except at an altar (D-O14): its single charge is offered only for what it
+/// would restore (`World::use_would_act`), as by the normal cursor.
 /// - take (3): an item is taken, a lever or brick pulled;
-/// - attack/use (6): a creature is attacked; an altar, or a lock, slot or fountain that
-///   takes the hand item (neither weapon nor spell item), gets it used;
+/// - attack/use (6): a creature is attacked; an altar that would restore the hand item, or
+///   a lock, slot or fountain that takes the hand item (neither weapon nor spell item),
+///   gets it used;
 /// - examine (`$A`): a sign is read; a fountain, or food or a flask on the floor, examined;
 /// - walk, formation, put/throw: no object; the click is a floor point (`floor_click`).
 ///
@@ -637,7 +639,13 @@ pub fn mode_intent(
         Mode::Take if world.can_take(i) => Some(Intent::Take(i)),
         Mode::Take if world.can_operate(i) => Some(Intent::Operate(i)),
         Mode::AttackUse if o.attackable() => Some(Intent::Attack(i)),
-        Mode::AttackUse if world.use_accepts(i, hand) => Some(Intent::Use(i)),
+        Mode::AttackUse
+            if world.use_accepts(i, hand)
+                && (o.beh.uses != Some(ll_sim::behaviour::UseOn::Altar)
+                    || world.use_would_act(i, hand)) =>
+        {
+            Some(Intent::Use(i))
+        }
         Mode::Examine if world.message(i).is_some() => Some(Intent::Read(i)),
         Mode::Examine if world.can_examine(i) => Some(Intent::Drink(i)),
         _ => None,

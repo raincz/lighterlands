@@ -683,6 +683,67 @@ fn an_altar_recharges_a_book_with_gaps() {
     assert_eq!(w.level.objects[altar].charges, 3);
 }
 
+/// D-O14: an altar spends its charge only on what it changes: a sword at its maximum or a
+/// full torch costs nothing and the altar stays lit (retail darkens it for nothing); a
+/// book's full pages are passed over and its spent one recharged with the single charge.
+#[test]
+fn an_altar_ignores_what_it_cant_restore() {
+    let Some(mut w) = common::bare_wizard_on(2, 50.5, 38.5) else {
+        return;
+    };
+    let altar = by_id(&w, 10208);
+    let use_hand = |w: &mut World| {
+        assert!(w.order_use(0, altar));
+        run_order(w, 0, 200);
+        w.step();
+        w.step();
+    };
+    let sword = give(&mut w, 0, "tsword", HAND, json!({"charges": 50, "max": 50}));
+    use_hand(&mut w);
+    assert_eq!(w.level.objects[sword].charges, 50);
+    w.drop_slot(0, HAND);
+    give(
+        &mut w,
+        0,
+        "ttorch",
+        HAND,
+        json!({"fuel": 36, "max_fuel": 36}),
+    );
+    use_hand(&mut w);
+    assert_eq!(w.level.objects[altar].charges, 1, "still its charge");
+    assert_ne!(w.level.objects[altar].frame & 3, 3, "still lit");
+    w.drop_slot(0, HAND);
+    // a book, its first page full, its second spent
+    let book = give(&mut w, 0, "tbook", HAND, json!(null));
+    let full = give(
+        &mut w,
+        0,
+        "tscroll",
+        3,
+        json!({"spell": 1, "charges": 50, "max": 50}),
+    );
+    let spent = give(
+        &mut w,
+        0,
+        "tscroll",
+        4,
+        json!({"spell": 2, "charges": 1, "max": 50}),
+    );
+    assert!(w.move_item((0, Slot(3)), (0, Content(0))));
+    assert!(w.move_item((0, Slot(4)), (0, Content(1))));
+    assert_eq!(
+        w.level.objects[book].contents[..2],
+        [Some(full), Some(spent)]
+    );
+    use_hand(&mut w);
+    assert_eq!(
+        w.level.objects[spent].charges, 50,
+        "the spent page recharged"
+    );
+    assert_eq!(w.level.objects[altar].charges, 0);
+    assert_eq!(w.level.objects[altar].frame & 3, 3, "dark");
+}
+
 /// combat.md, Resurrection (C12): bones used on an altar revive their member with HP 1 and
 /// the FORCE it had, standing where the bones are: in the cell of whoever carried them; the
 /// bones vanish and the altar's charge is spent.
