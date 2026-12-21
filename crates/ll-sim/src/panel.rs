@@ -281,14 +281,28 @@ impl World {
         if let Some(l) = mb.light {
             let fade = r.magic.light_fade_per_tick.max(1) as u64;
             let fading = (l.intensity.max(0) as u64).div_ceil(fade);
-            let time = if self.balance.light == crate::world::Rate::Never && !l.fading {
-                "IT HOLDS".to_string()
-            } else if l.fading {
-                format!("FADING, {}", left(fading))
-            } else {
-                left(l.hold as u64 + (l.full.max(0) as u64).div_ceil(fade))
+            // the hold's retail ticks at the LIGHT rate (`World::light_tick`); off, it holds
+            let burn = r.torch.burn_ticks.max(1) as u64;
+            let hold = self
+                .balance
+                .light
+                .period(burn as u32, burn as u32)
+                .map(|n| {
+                    (l.hold as u64 * n as u64)
+                        .saturating_sub(l.carry as u64)
+                        .div_ceil(burn)
+                });
+            let time = match hold {
+                _ if l.fading => format!("FADING, {}", left(fading)),
+                None => "IT HOLDS".to_string(),
+                Some(h) if l.paused => left(h),
+                Some(h) => left(h + (l.full.max(0) as u64).div_ceil(fade)),
             };
-            out.push(format!("LIGHT SPELL: {time}"));
+            out.push(if l.paused {
+                format!("PAUSED MAGIC LIGHT: {time}")
+            } else {
+                format!("LIGHT SPELL: {time}")
+            });
         }
         if mb.powers.light {
             out.push("A LIGHT OF ITS OWN".to_string());
@@ -309,10 +323,19 @@ impl World {
             return false;
         };
         mb.powers.light
-            || mb.light.is_some()
+            || mb.light.is_some_and(|l| !l.paused)
             || (0..crate::items::RING).any(|s| {
                 self.slot_object(m, s)
                     .is_some_and(|o| o.lit && o.glow.is_some())
             })
+    }
+
+    /// Member `m`'s LIGHT spell is paused (DOUSE LIGHT, D-C40): the panel's flame shows it
+    /// can be relit.
+    pub fn light_paused(&self, m: usize) -> bool {
+        self.party
+            .get(m)
+            .and_then(|mb| mb.light)
+            .is_some_and(|l| l.paused)
     }
 }

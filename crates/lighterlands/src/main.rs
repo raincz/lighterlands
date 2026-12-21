@@ -209,6 +209,8 @@
 //!   --time PHASE: the day clock at the start of PHASE (dawn, day, dusk, night; default
 //!             day, as a new game); outdoor levels show it
 //!   --torch: a new full torch, lit, into the leader's hand
+//!   --douse: a LIGHT spell on the leader, paused by DOUSE LIGHT (D-C40: the panel's flame
+//!             with the pause sign)
 //!   --yaw DEG: the shot's view turned DEG degrees (as Q/E turn it)
 //!   --outro SECONDS: the in-game outro (on the level its final room is, level 13 for
 //!             Shadowlands) started at once, shown SECONDS in (a shot), or played (launched)
@@ -314,6 +316,7 @@ struct Args {
     formation_open: bool,
     /// A new lit torch into the leader's hand.
     torch: bool,
+    douse: bool,
     /// The tactical action open at start (`--tactics`; in a shot with sample orders).
     tactics: bool,
     /// The shot's view turned this far (radians).
@@ -496,6 +499,7 @@ fn parse_args() -> Result<Args> {
                 a.spells_tab = t == "spells";
             }
             "--torch" => a.torch = true,
+            "--douse" => a.douse = true,
             "--yaw" => a.yaw = Some(v()?.parse::<f32>()?.to_radians()),
             "--mount" => {
                 let s = v()?;
@@ -755,6 +759,17 @@ fn run() -> Result<()> {
     if args.torch || args.mount.is_some() {
         torch_at_start(&mut world)?;
     }
+    if args.douse && !world.party.is_empty() {
+        let l = world.leader;
+        world.party[l].light = Some(ll_sim::magic::SpellLight {
+            intensity: 0,
+            full: 0x60,
+            hold: 3200,
+            fading: false,
+            carry: 0,
+            paused: true,
+        });
+    }
     if let Some((x, y)) = args.mount {
         let m = world.leader;
         let (lv, back) = (
@@ -819,6 +834,7 @@ fn run() -> Result<()> {
         world.pathfinding = session.pathfinding();
         world.balance = session.balance();
         world.fixed_ring = session.fixed_inventory();
+        world.douse_light = session.douse_light();
         // the presses before the ticks, as a player's would come
         let mut controls = vec![Control::default(); world.party.len()];
         // the leader's ground, faded in (D-V18)
@@ -2882,6 +2898,7 @@ impl App {
         self.world.pathfinding = self.settings.pathfinding();
         self.world.balance = self.settings.balance();
         self.world.fixed_ring = self.settings.fixed_inventory();
+        self.world.douse_light = self.settings.douse_light();
         let v = (
             self.settings.get(Id::MusicVolume),
             self.settings.get(Id::EffectsVolume),
@@ -4756,7 +4773,7 @@ impl App {
                 cursor::mouth(&mut self.world, &mut None, me);
             }
             Action::Torch if playing && !repeat => {
-                self.world.toggle_torch(self.world.leader);
+                self.world.light_button(self.world.leader);
             }
             Action::Tactical
                 if playing && !repeat && !self.game_over() && self.settings.tactical_action() =>

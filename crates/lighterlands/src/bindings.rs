@@ -179,7 +179,7 @@ pub const ACTIONS: [Binding; 22] = [
         key: "torch",
         label: "TORCH",
         default: one(KeyCode::KeyT),
-        help: "LIGHT OR PUT OUT THE LEADER'S TORCH",
+        help: "LIGHT OR PUT OUT THE TORCH, OR PAUSE ALL LIGHT",
         locked: false,
     },
     Binding {

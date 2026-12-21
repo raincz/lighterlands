@@ -547,6 +547,10 @@ pub struct World {
     /// it): the pack never shifts; the hand takes items from their slots and puts them back
     /// (`World::rotate_ring`, `World::hand_out`).
     pub fixed_ring: bool,
+    /// DOUSE LIGHT (an Enhancement; off here, retail's, unless the front end sets it): the
+    /// light button held with no torch in hand puts out the member's own lights
+    /// (`World::light_button`, `World::douse`, D-C40).
+    pub douse_light: bool,
     /// A sign whose message a read reached (`World::order_read`, `take_read`).
     pub(crate) read: Option<usize>,
 }
@@ -631,6 +635,7 @@ impl World {
             pathfinding: true,
             balance: Balance::default(),
             fixed_ring: false,
+            douse_light: false,
             read: None,
         };
         w.sync_day_light();

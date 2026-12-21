@@ -643,6 +643,8 @@ fn darkness() {
         full: 32,
         hold: 500,
         fading: false,
+        carry: 0,
+        paused: false,
     });
     assert_eq!(
         w.order_cast(0, x, y, Some(CastTarget::Member(0))),
@@ -1036,9 +1038,9 @@ fn a_cast_scroll_is_used_up() {
     assert!(w.hand_spent(0), "a bow at its last charge");
 }
 
-/// BALANCING (`World::balance`): the LIGHT rate scales the LIGHT spell's hold in step with a
-/// torch's burn (1 per 184 ticks, twice retail's 92: twice the hold), not its brightness;
-/// OFF, it holds for good.
+/// BALANCING (`World::balance`): the LIGHT rate runs the LIGHT spell's hold down in step
+/// with a torch's burn (1 per 184 ticks, twice retail's 92: it shines twice as long), not its
+/// brightness; OFF, it holds for good.
 #[test]
 fn the_light_rate_sets_the_light_spell_s_hold() {
     use ll_sim::Rate::{Every, Never, Retail};
@@ -1051,13 +1053,15 @@ fn the_light_rate_sets_the_light_spell_s_hold() {
         scroll(&mut w, 0, 0, LIGHT);
         assert_eq!(cast_at(&mut w, 10.5, 7.5), CastClick::Ordered);
         run_until(&mut w, 200, |w| w.party[0].light.is_some()).unwrap();
-        let l = w.party[0].light.unwrap();
-        holds.push((l.hold, l.full));
+        let full = w.party[0].light.unwrap().full;
+        // the ticks it holds full
+        let held = run_until(&mut w, 20000, |w| w.party[0].light.is_none_or(|l| l.fading)).unwrap();
+        holds.push((held, full));
     }
     assert!(holds[0].0 > 10, "{holds:?}");
     assert!(
-        holds[1].0.abs_diff(2 * holds[0].0) <= 2,
-        "twice the hold: {holds:?}"
+        holds[1].0.abs_diff(2 * holds[0].0) <= 10,
+        "twice as long: {holds:?}"
     );
     assert_eq!(holds[0].1, holds[1].1, "the same brightness");
     let Some(mut w) = caster(10.5, 7.5, 4) else {

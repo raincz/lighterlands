@@ -33,7 +33,6 @@ use ll_render::Gpu;
 use ll_render::assets::{Image, load_png};
 use ll_render::ui::{Anchor, Backdrop, Canvas, Overlay, Sprites};
 use ll_sim::World;
-use ll_sim::behaviour::ItemKind;
 use ll_sim::items::HAND;
 use ll_sim::panel::{Button, Mode, Portrait};
 use serde::Deserialize;
@@ -448,8 +447,10 @@ pub struct Shown {
     pub hover: Option<Button>,
     /// The leader's ground, in steps of `GLOW_STEPS` (`Control::glow`).
     pub glow: u8,
-    /// The flame: the member gives light.
+    /// The flame: the member gives light, or its LIGHT spell is paused.
     pub light: bool,
+    /// Its LIGHT spell is paused (D-C40): a pause sign over the flame.
+    pub light_paused: bool,
     /// The hand item: the object (of the current level), and what its look depends on
     /// (its icon by the bake's rule, its frame), so a torch lit in the hand redraws.
     pub hand: Option<(usize, Option<usize>, u16)>,
@@ -486,7 +487,8 @@ impl Shown {
                 .hover
                 .filter(|_| matches!(picture, Portrait::Leader | Portrait::Figure)),
             glow: (control.glow.clamp(0.0, 1.0) * GLOW_STEPS as f32).round() as u8,
-            light: world.gives_light(m),
+            light: world.gives_light(m) || world.light_paused(m),
+            light_paused: world.light_paused(m),
             hand: (!away)
                 .then(|| world.slot(m, HAND))
                 .flatten()
@@ -686,6 +688,9 @@ fn compose(art: &mut Art, sprites: &mut Sprites, world: &World, s: &Shown, p: u1
             let at = art.spec.light_icon;
             if let Some(img) = art.named("light", m, p) {
                 c.image(img, at.x, at.y);
+                if s.light_paused {
+                    pause_sign(&mut c, img, at.x, at.y);
+                }
             }
         }
         if let Some((i, ..)) = s.hand {
@@ -707,6 +712,32 @@ fn compose(art: &mut Art, sprites: &mut Sprites, world: &World, s: &Shown, p: u1
         c.fill(b.x, b.y, len, b.h, ink);
     }
     c
+}
+
+/// A pause sign beside the flame `img` drawn at (x, y) (a paused LIGHT, D-C40): two light
+/// one-pixel bars just left of its bright pixels, as tall as they are less one; the flame
+/// itself is too small to draw over.
+fn pause_sign(c: &mut Canvas, img: &Image, x: i32, y: i32) {
+    let (w, h) = (img.w as i32, img.h as i32);
+    // the flame's own pixels: opaque and not dark (the image keeps dark ones round it)
+    let drawn = |px: i32, py: i32| {
+        let i = ((py * w + px) * 4) as usize;
+        let p = &img.rgba[i..i + 4];
+        p[3] >= 128 && p[..3].iter().map(|&v| v as u32).sum::<u32>() > 3 * 64
+    };
+    let cols: Vec<i32> = (0..w)
+        .filter(|&px| (0..h).any(|py| drawn(px, py)))
+        .collect();
+    let rows: Vec<i32> = (0..h)
+        .filter(|&py| (0..w).any(|px| drawn(px, py)))
+        .collect();
+    let (Some(&left), Some(&top), Some(&bottom)) = (cols.first(), rows.first(), rows.last()) else {
+        return;
+    };
+    let bh = (bottom - top).max(3);
+    for bx in [left - 4, left - 2] {
+        c.fill(x + bx, y + top + 1, 1, bh, [238, 238, 238]);
+    }
 }
 
 /// The outer fill of a composed panel takes `alpha`: the pixels of the background colour
@@ -739,6 +770,7 @@ fn outer_mask(art: &mut Art, sprites: &mut Sprites, world: &World, s: &Shown, p:
         hover: None,
         glow: 0,
         light: false,
+        light_paused: false,
         hand: None,
         taken: None,
         dealt: None,
@@ -1066,7 +1098,8 @@ impl Control {
 
     /// Every frame: a held ring button turns the ring again each `HOLD` (`$A81C`); the
     /// attack/use button held `HOLD` with a torch in hand lights it or puts it out, once a
-    /// hold (`$A88E`, latch `$A958`).
+    /// hold (`$A88E`, latch `$A958`); with none there it may douse the member's own lights
+    /// (`World::light_button`, D-C40).
     pub fn tick(&mut self, world: &mut World, now: f32) {
         let Some(h) = self.hold.as_mut() else {
             return;
@@ -1077,12 +1110,7 @@ impl Control {
             self.mode = world.panel_press(m, b, self.mode);
         } else if h.button == Button::AttackUse && !h.fired && now - h.since >= HOLD {
             h.fired = true;
-            let torch = world
-                .slot_object(h.member, HAND)
-                .is_some_and(|o| o.item_kind() == Some(ItemKind::Torch));
-            if torch {
-                world.toggle_torch(h.member);
-            }
+            world.light_button(h.member);
         }
     }
 

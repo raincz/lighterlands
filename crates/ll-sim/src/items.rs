@@ -1761,6 +1761,55 @@ impl World {
         true
     }
 
+    /// The light button held for member `m` (panel button 3 held, or its key): a torch in
+    /// the hand is lit or put out (`toggle_torch`); with none there and DOUSE LIGHT on
+    /// (`World::douse_light`, D-C40) the member's own lights are put out (`douse`).
+    pub fn light_button(&mut self, m: usize) -> bool {
+        let torch = self
+            .slot_object(m, HAND)
+            .is_some_and(|o| o.item_kind() == Some(ItemKind::Torch));
+        if torch {
+            self.toggle_torch(m)
+        } else if self.douse_light {
+            self.douse(m)
+        } else {
+            false
+        }
+    }
+
+    /// Put out member `m`'s own lights, or relight its paused LIGHT (D-C40): a paused LIGHT
+    /// spell rises again with the time it had left; otherwise a running one is paused (it
+    /// fades to nothing, its time kept: `SpellLight::paused`) and every lit torch in its 16
+    /// slots fades out as one put out by hand (torches in containers stay lit, as DARKNESS
+    /// leaves them). A light of its own (the wizard's) stays. False when there was nothing
+    /// to do or the member can't act.
+    pub fn douse(&mut self, m: usize) -> bool {
+        if !self.can_act(m) {
+            return false;
+        }
+        if let Some(l) = self.party[m].light.as_mut()
+            && l.paused
+        {
+            l.paused = false;
+            return true;
+        }
+        let mut any = false;
+        if let Some(l) = self.party[m].light.as_mut()
+            && !l.fading
+        {
+            l.paused = true;
+            any = true;
+        }
+        for s in self.party[m].slots.into_iter().flatten() {
+            let o = &mut self.level.objects[s];
+            if o.item_kind() == Some(ItemKind::Torch) && o.lit && o.fade >= 0 {
+                o.fade = -1;
+                any = true;
+            }
+        }
+        any
+    }
+
     // ------------------------------------------------------------------------------------
     // Throwing (movement.md, Thrown and dropped items)
 

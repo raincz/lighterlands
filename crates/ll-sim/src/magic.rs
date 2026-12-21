@@ -106,9 +106,17 @@ pub struct SpellLight {
     pub intensity: i32,
     /// The intensity it rises to.
     pub full: i32,
-    /// Ticks of full light still to run (counted once the rise is over).
+    /// Retail ticks of full light still to run (counted once the rise is over), run down at
+    /// the player's LIGHT rate (`World::balance`, `World::light_tick`).
     pub hold: u32,
     pub fading: bool,
+    /// The LIGHT rate's remainder towards the next tick of `hold` (in torch burn steps).
+    #[serde(default)]
+    pub carry: u32,
+    /// Paused by DOUSE LIGHT (D-C40): the light fades to nothing and the hold stands still
+    /// until the member relights it (`World::douse`) or a recast does.
+    #[serde(default)]
+    pub paused: bool,
 }
 
 /// A spell effect object's own state (its record's `+0x10`/`+0x11` rate, power `+0x1E`,
@@ -823,20 +831,15 @@ impl World {
                 // intensity by level, duration by power; a recast adds the duration and only
                 // ever raises the intensity, and one during the fade rises again (magic.md)
                 let l = magic.light(level, p);
-                // in step with the player's LIGHT rate (`World::balance`): the hold scaled as
-                // a torch's period is (off: it holds while `light_tick` sees it off)
-                let burn = self.rules.rules().torch.burn_ticks;
-                let ticks = self
-                    .balance
-                    .light
-                    .period(l.ticks.max(0) as u32, burn)
-                    .unwrap_or(1);
+                // retail ticks: `light_tick` runs them down at the player's LIGHT rate
+                let ticks = l.ticks.max(0) as u32;
                 let mb = &mut self.party[k];
                 mb.light = Some(match mb.light {
                     Some(s) => SpellLight {
                         full: s.full.max(l.intensity),
                         hold: s.hold + ticks,
                         fading: false,
+                        paused: false,
                         ..s
                     },
                     None => SpellLight {
@@ -844,6 +847,8 @@ impl World {
                         full: l.intensity,
                         hold: ticks,
                         fading: false,
+                        carry: 0,
+                        paused: false,
                     },
                 });
             }
@@ -895,13 +900,19 @@ impl World {
 
     /// Member `m`'s LIGHT each tick: it rises by `light_rise_per_tick` to its intensity, holds
     /// it for its duration, then fades by `light_fade_per_tick` and ends at 0 (magic.md,
-    /// Sequence). The boost timers run on their own (D-S4).
+    /// Sequence). The hold runs at the player's LIGHT rate, in step with a torch's fuel: at a
+    /// rate of 1 per `n` ticks, `burn / n` retail ticks a tick, read every tick so a change
+    /// applies to a running spell (off: it holds). The boost timers run on their own (D-S4).
     pub(crate) fn light_tick(&mut self, m: usize) {
         let magic = &self.rules.rules().magic;
         let (rise, fade) = (magic.light_rise_per_tick, magic.light_fade_per_tick);
+        let burn = self.rules.rules().torch.burn_ticks.max(1);
+        let period = self.balance.light.period(burn, burn);
         let mb = &mut self.party[m];
         let Some(mut l) = mb.light else { return };
-        if l.fading {
+        if l.paused {
+            l.intensity = (l.intensity - fade.max(1)).max(0);
+        } else if l.fading {
             l.intensity -= fade.max(1);
             if l.intensity <= 0 {
                 mb.light = None;
@@ -909,16 +920,21 @@ impl World {
             }
         } else if l.intensity < l.full {
             l.intensity = (l.intensity + rise.max(1)).min(l.full);
-        } else if self.balance.light == crate::world::Rate::Never {
-            // LIGHT off: it holds
-        } else if l.hold > 0 {
-            l.hold -= 1;
-            if l.hold == 0 {
+        } else if let Some(n) = period {
+            if l.hold > 0 {
+                // `burn` steps a tick, one retail tick of the hold per `n` of them
+                let steps = l.carry as u64 + burn as u64;
+                let n = n.max(1) as u64;
+                l.hold = (l.hold as u64).saturating_sub(steps / n) as u32;
+                l.carry = (steps % n) as u32;
+                if l.hold == 0 {
+                    l.fading = true;
+                }
+            } else {
                 l.fading = true;
             }
-        } else {
-            l.fading = true;
         }
+        // LIGHT off (no period): it holds
         mb.light = Some(l);
     }
 

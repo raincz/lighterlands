@@ -389,6 +389,74 @@ fn lighting_and_putting_out_a_torch() {
     assert_eq!(seen, [Some(20), Some(4), None]);
 }
 
+/// D-C40, DOUSE LIGHT: the light button with no torch in hand pauses the member's LIGHT
+/// spell (it fades to nothing, its time kept) and puts out the lit torches in its pack; a
+/// second press relights the spell with the time it had (an accidental press costs
+/// nothing). Off (retail's) it does nothing.
+#[test]
+fn the_light_button_douses_a_members_own_light() {
+    let Some(mut w) = common::synthetic(ROOM) else {
+        return;
+    };
+    let sheet = Sheet::wizard(w.rules.rules());
+    w.party = vec![Member::mortal(sheet, 0, at(10.5), at(3.5), (0x40, 0x40))];
+    let torch = give(&mut w, 0, "ttorch", 3, json!({"charges": 36}));
+    w.rotate_ring(0, 3);
+    w.toggle_torch(0);
+    w.rotate_ring(0, 13);
+    assert_ne!(w.slot(0, HAND), Some(torch), "the torch back in the pack");
+    let long = 5000 * 60 * 12;
+    w.party[0].light = Some(ll_sim::magic::SpellLight {
+        intensity: 0x60,
+        full: 0x60,
+        hold: long,
+        fading: false,
+        carry: 0,
+        paused: false,
+    });
+    for _ in 0..4 {
+        w.step();
+    }
+    assert!(w.level.objects[torch].lit && w.gives_light(0));
+    assert!(
+        !w.light_button(0),
+        "retail's: no torch in hand, nothing happens"
+    );
+    w.douse_light = true;
+    assert!(w.light_button(0));
+    for _ in 0..60 {
+        w.step();
+    }
+    assert!(!w.level.objects[torch].lit, "the pack's torch went out");
+    let l = w.party[0].light.expect("the spell kept");
+    assert!(l.paused && l.intensity == 0 && l.hold == long - 4, "{l:?}");
+    assert!(!w.gives_light(0));
+    assert_eq!(w.level.light(10, 3), 0, "dark");
+    assert!(
+        w.light_status(0)
+            .last()
+            .unwrap()
+            .starts_with("PAUSED MAGIC LIGHT: ABOUT")
+    );
+    assert!(w.light_paused(0));
+    w.balance.light = ll_sim::Rate::Never;
+    assert_eq!(
+        w.light_status(0).last().unwrap(),
+        "PAUSED MAGIC LIGHT: IT HOLDS",
+        "off: no countdown to tell"
+    );
+    w.balance.light = ll_sim::Rate::Retail;
+    // the second press relights it
+    assert!(w.light_button(0));
+    for _ in 0..20 {
+        w.step();
+    }
+    let l = w.party[0].light.unwrap();
+    assert!(!l.paused && l.intensity == 0x60, "{l:?}");
+    assert!(w.gives_light(0) && w.level.light(10, 3) == 2, "lit again");
+    assert!(!w.level.objects[torch].lit, "the torch stays out");
+}
+
 /// party.md, Light: a lit torch anywhere in a member's inventory lights its cell; a member
 /// has no light of its own (the wizard's light is a power: `Powers::light`).
 #[test]
@@ -1184,6 +1252,47 @@ fn the_light_rate_sets_a_torch_s_burn() {
             assert_eq!(out, Some(35 * 184 - 1));
         }
     }
+}
+
+/// BALANCING: the LIGHT rate runs a LIGHT spell's hold down in step with a torch's fuel,
+/// read every tick, so a change applies to a spell already running, and the flame's
+/// estimate follows it (the user, 2026-12-21: a faster rate changed neither).
+#[test]
+fn the_light_rate_applies_to_a_running_spell() {
+    let Some(mut w) = common::synthetic(ROOM) else {
+        return;
+    };
+    let sheet = Sheet::wizard(w.rules.rules());
+    w.party = vec![Member::mortal(sheet, 0, at(10.5), at(3.5), (0x40, 0x40))];
+    let burn = w.rules.rules().torch.burn_ticks;
+    w.party[0].light = Some(ll_sim::magic::SpellLight {
+        intensity: 0x20,
+        full: 0x20,
+        hold: 100 * burn,
+        fading: false,
+        carry: 0,
+        paused: false,
+    });
+    let hold = |w: &World| w.party[0].light.unwrap().hold;
+    let estimate = |w: &World| w.light_status(0).last().unwrap().clone();
+    w.step();
+    assert_eq!(hold(&w), 100 * burn - 1, "retail's: a tick a tick");
+    let slow = estimate(&w);
+    // four times as fast: four of retail's ticks a tick
+    w.balance.light = ll_sim::Rate::Every(burn / 4);
+    assert_ne!(estimate(&w), slow, "the estimate follows the rate");
+    w.step();
+    assert_eq!(hold(&w), 100 * burn - 5);
+    // off: it holds
+    w.balance.light = ll_sim::Rate::Never;
+    w.step();
+    assert_eq!(hold(&w), 100 * burn - 5);
+    // a period that doesn't divide the burn keeps its remainder: 2.5 ticks a tick
+    w.balance.light = ll_sim::Rate::Every(burn * 2 / 5);
+    for _ in 0..4 {
+        w.step();
+    }
+    assert_eq!(hold(&w), 100 * burn - 15);
 }
 
 /// FIXED INVENTORY ORDER (`World::fixed_ring`, the user, 2026-12-20): the carried things

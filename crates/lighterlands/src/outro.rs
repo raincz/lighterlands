@@ -245,6 +245,8 @@ fn set_light(mb: &mut Member, v: f32) {
         full: v,
         hold: u32::MAX / 2,
         fading: false,
+        carry: 0,
+        paused: false,
     });
 }
 

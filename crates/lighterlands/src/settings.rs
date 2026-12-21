@@ -102,6 +102,7 @@ pub enum Id {
     ChestStorage,
     FixedInventory,
     TacticalAction,
+    DouseLight,
     RoutePreview,
     TickRate,
     ShowHidden,
@@ -199,7 +200,7 @@ const VOLUMES: &[(&str, &str)] = &[
 ];
 
 /// Every setting, in menu order within its page.
-pub const SETTINGS: [Setting; 24] = [
+pub const SETTINGS: [Setting; 25] = [
     // read by main.rs (`App::apply_window`): at start and when changed
     Setting {
         id: Id::WindowMode,
@@ -423,6 +424,17 @@ pub const SETTINGS: [Setting; 24] = [
         choices: &[("on", "ON"), ("off", "OFF (RETAIL)")],
         default: 0,
         help: "PLAN ORDERS, THEN LAUNCH THEM AT ONCE",
+        inert: false,
+    },
+    // read by main.rs (`App::sound_settings`, into `World::douse_light`); D-C40
+    Setting {
+        id: Id::DouseLight,
+        key: "douse_light",
+        label: "DOUSE LIGHT",
+        group: Group::Enhancements,
+        choices: &[("on", "ON"), ("off", "OFF (RETAIL)")],
+        default: 0,
+        help: "HELD LEFT ARM PAUSES A MEMBER'S LIGHT",
         inert: false,
     },
     // read by main.rs (`App::route_line`); design.md, Pathfinding
@@ -660,6 +672,12 @@ impl Settings {
     /// TACTICAL ACTION: its key opens the plan (`tactics`).
     pub fn tactical_action(&self) -> bool {
         self.get(Id::TacticalAction) == 0
+    }
+
+    /// DOUSE LIGHT: the held light button puts out a member's own lights
+    /// (`World::douse_light`).
+    pub fn douse_light(&self) -> bool {
+        self.get(Id::DouseLight) == 0
     }
 
     /// The BALANCING knobs, for `World::balance`.
