@@ -1763,8 +1763,16 @@ impl Draw<'_> {
 
 /// The compact layout's storage rows: the chests (`spells`: the books, those inside a chest
 /// where the chest is) member `m` carries, in ring order (the hand first), each with the
-/// ring slot it is in, directly or in its chest.
+/// ring slot it is in, directly or in its chest. None for a member away on another level:
+/// its slots index that level's objects, not the current one's (its sheet shows AWAY).
 pub(crate) fn storage_rows(world: &World, m: usize, spells: bool) -> Vec<(usize, usize)> {
+    if world
+        .party
+        .get(m)
+        .is_none_or(|mb| mb.level != world.level.index)
+    {
+        return Vec::new();
+    }
     let want = if spells {
         ItemKind::Book
     } else {
@@ -1907,7 +1915,7 @@ mod tests {
     use crate::settings::{Id, Scales, Settings};
 
     /// The compact layout's storage rows run in ring order: on STORAGE the chests; on SPELLS
-    /// the books, a book inside a chest where the chest is.
+    /// the books, a book inside a chest where the chest is; none for a member away.
     #[test]
     fn storage_rows_follow_the_ring() {
         let Some(mut w) = common::kitted_wizard_in("....\n....", 0.5, 0.5) else {
@@ -1927,6 +1935,11 @@ mod tests {
         let mut want = vec![(inner, 3)];
         want.extend(books.iter().zip(13..16).map(|(&b, s)| (b, s)));
         assert_eq!(storage_rows(&w, 0, true), want);
+        // away on another level, its slots index that level's objects: no rows (a crash
+        // when the current level's table is shorter, the user's, 2026-12-21)
+        w.party[0].level = w.level.index + 1;
+        assert!(storage_rows(&w, 0, false).is_empty());
+        assert!(storage_rows(&w, 0, true).is_empty());
     }
 
     /// The item line names a scroll by its spell (or SCROLL, beyond the member's magic

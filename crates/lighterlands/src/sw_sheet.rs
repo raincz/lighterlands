@@ -285,13 +285,15 @@ impl SwSheet {
             self.slot(&mut c, world, m, s, at, &fr, art, held, sprites, here, ink);
             zones.push(((at.0, at.1, PITCH, PITCH), Target::Slot(s)));
         }
-        // the item line, in two lines: the item under the pointer, else the hand's
+        // the item line, in two lines: the item under the pointer, else the hand's (none
+        // when away: its slots index another level's objects)
         let shown = match hovered {
             Some(Target::Slot(s)) => world.slot(m, s),
             Some(Target::Store(ct, k)) => world.content(ct, k),
             _ => None,
         }
-        .or_else(|| world.slot(m, 0));
+        .or_else(|| world.slot(m, 0))
+        .filter(|_| here);
         if let Some(i) = shown {
             let (n, detail) = crate::sheets::describe_parts(world, m, i);
             let ink = self.art.colour("item_name", 0);
