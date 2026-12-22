@@ -405,6 +405,11 @@ pub struct Cycle {
     /// Frames from this one on don't loop (a burnt-out torch).
     #[serde(default)]
     pub below_frame: Option<u16>,
+    /// Loop only frames `first..=last`, from the last back to the first; any other frame
+    /// stands still (Shadoworlds' specimen tanks, `tcolumn` frames 9–11, among still
+    /// furniture of the same type). Without it the loop runs in the frame's low two bits.
+    #[serde(default)]
+    pub span: Option<[u16; 2]>,
 }
 
 fn one() -> u8 {

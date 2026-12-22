@@ -69,7 +69,9 @@ pub fn type_info(kind: u16, class: u16) -> TypeInfo {
             box_frames: &[0, 1, 2, 3],
             ..prop("upright")
         },
+        // its own archetype for the specimen tanks' loop (`behaviour`)
         7 => TypeInfo {
+            archetype: "column",
             box_frames: &[7, 8],
             shadowless_frames: &[5, 6],
             ..prop("upright")
@@ -390,11 +392,22 @@ fn audio(s: &Sources, provenance: &mut Vec<(String, String)>) -> Result<AudioPie
 /// and 25) are force fields that fade out instead of sliding into the wall (deviations.md
 /// D-W9). Blocking keeps the retail states. Their frames come in sets of 8, so the cutaway
 /// outline version is bit 3 (Shadowlands' sets of 4: bit 2; `Motion::outline_bit`).
+///
+/// Its tick routines also differ: the teleporter (`ttele+$80`: `addq` the frame, `cmpi #3`,
+/// `clr`) loops 3 frames where Shadowlands' (`ttele+$88`: `andi #3`) loops 4; and type 7
+/// (`tcolumn+$D2`), still furniture otherwise, loops frames 9, 10, 11 when a record's frame
+/// is among them: the specimen tanks (files 02 and 06).
 fn behaviour(archetype: &str) -> serde_json::Value {
     let mut b = super::behaviour(archetype);
     if matches!(archetype, "door_slide" | "door_slide_pair") {
         b["motion"]["fade"] = serde_json::json!(true);
         b["motion"]["outline"] = serde_json::json!(8);
+    }
+    if archetype == "teleporter" {
+        b["cycle"]["len"] = serde_json::json!(3);
+    }
+    if archetype == "column" {
+        b["cycle"] = serde_json::json!({"len": 1, "span": [9, 11]});
     }
     b
 }

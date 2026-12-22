@@ -151,13 +151,13 @@ Confirmed in the emulator (`R4_shadoworlds_1`, leader at (20,16), view origin (2
 | 2 | chest | CRATE (container for anything but a crate) | 13 |
 | 4 | key | KEY: keycards, 9 icons by frame mod 9; each opens a card reader (type 9) and is consumed | 20 |
 | 6, 8, 9, 14, 18, 21 | lever, brick, lock, sign, switch, slot | wall lever, secret panel, card reader, sign plaque, red button, credit slot | 36, 15, 20, 26, 22, 4 |
-| 7 | column | grab-bag: chairs (frames 5, 6), filing cabinet (7, 8), glass specimen tubes (9–11, a toppled one 13), small items | 75 |
+| 7 | column | grab-bag: chairs (frames 5, 6), filing cabinet (7, 8), glass specimen tubes (9–11, a toppled one 13), small items. The tubes bubble: the tick (`tcolumn+$D2`) steps a frame in 9–11 every tick, 11 back to 9 (and sets `+0x15` bit 7); other frames stand still. Placed tubes: 3 on file 02, 5 on file 06 [static] | 75 |
 | 10 | table | desks (0; 1 with a computer), beds (2, 3), a wreck (4) | 28 |
 | 11 | sword | LIGHT SABRE, CUTLASS, BROAD SWORD, BASTARD SWORD by frame | 4 |
 | 13 | exit | exit marker (editor) | 4 |
 | 15 | book | MEDI KIT: container for consumables only | 2 |
 | 19 | floor switch | floor plate | 21 |
-| 20 | teleporter | stacked energy rings: the elevators | 46 |
+| 20 | teleporter | stacked energy rings: the elevators. Its tick (`ttele+$80`) loops 3 frames (`addq` the frame, `cmpi #3`, `clr`), where Shadowlands' (`ttele+$88`, `andi #3`) loops 4; the module has 3 pictures [static] | 46 |
 | 22 | coin | PLATINUM / GOLD / GREEN CARD: credit cards, paid into the credit slot (21) as Shadowlands' coins | 3 |
 | 23 | pit | hole in the floor | 11 |
 | 24, 25, 26 | sliding doors, portcullis | sliding doors (single, double), lifting door with an emblem | 28, 28, 47 Types 24 and 25 are force fields in the game's fiction; we draw their opening as a fade (deviations.md D-W9). |

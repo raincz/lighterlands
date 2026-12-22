@@ -1195,7 +1195,13 @@ impl World {
                 // frame loops: torch flames, teleporters, fountains, altar bowls
                 let o = &mut self.level.objects[i];
                 let phase = (o.frame & 3) as u8;
-                if self.tick.is_multiple_of(c.period.max(1) as u64)
+                if let Some([first, last]) = c.span {
+                    if self.tick.is_multiple_of(c.period.max(1) as u64)
+                        && (first..=last).contains(&o.frame)
+                    {
+                        o.frame = if o.frame >= last { first } else { o.frame + 1 };
+                    }
+                } else if self.tick.is_multiple_of(c.period.max(1) as u64)
                     && (!c.when_lit || o.lit)
                     && c.below_frame.is_none_or(|b| o.frame < b)
                     && c.stop_phase != Some(phase)

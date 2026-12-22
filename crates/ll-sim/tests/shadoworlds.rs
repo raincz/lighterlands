@@ -290,3 +290,55 @@ fn the_ending_lock() {
     assert!(w.level.objects[lock].on, "the lock took the key");
     assert!(w.won, "won");
 }
+
+/// Shadoworlds' own tick loops (`games::shadoworlds::behaviour`): the specimen tanks (type 7
+/// `tcolumn` at frames 9–11, file 06 has five) loop 9 → 10 → 11 while the rest of the
+/// furniture of that type stands still; the teleporters loop 3 frames (`ttele+$80`, `cmpi
+/// #3`), never Shadowlands' 4th, which this module has no picture for.
+#[test]
+fn tanks_bubble_and_teleporters_loop_three_frames() {
+    let Some(d) = data() else { return };
+    let mut w = World::new(d.clone(), 5);
+    let cols: Vec<(usize, u16)> = w
+        .level
+        .objects
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| o.type_name == "tcolumn")
+        .map(|(i, o)| (i, o.frame))
+        .collect();
+    let tanks: Vec<usize> = cols
+        .iter()
+        .filter(|(_, f)| (9..=11).contains(f))
+        .map(|&(i, _)| i)
+        .collect();
+    assert_eq!(tanks.len(), 5, "file 06's tanks");
+    let mut seen = vec![std::collections::BTreeSet::new(); tanks.len()];
+    for _ in 0..30 {
+        w.step();
+        for &(i, f) in &cols {
+            let now = w.level.objects[i].frame;
+            if let Some(k) = tanks.iter().position(|&t| t == i) {
+                assert!((9..=11).contains(&now));
+                seen[k].insert(now);
+            } else {
+                assert_eq!(now, f, "still furniture stays");
+            }
+        }
+    }
+    for s in seen {
+        assert_eq!(s.into_iter().collect::<Vec<_>>(), [9, 10, 11], "each tank loops");
+    }
+    // the one teleporter shown from the start (file 07's 11012; hidden ones don't tick)
+    let mut w = World::new(d.clone(), 6);
+    let t = (0..w.level.objects.len())
+        .find(|&i| w.level.objects[i].id == 11012)
+        .unwrap();
+    assert!(!w.level.objects[t].hidden);
+    let mut frames = std::collections::BTreeSet::new();
+    for _ in 0..30 {
+        w.step();
+        frames.insert(w.level.objects[t].frame);
+    }
+    assert_eq!(frames.into_iter().collect::<Vec<_>>(), [0, 1, 2]);
+}

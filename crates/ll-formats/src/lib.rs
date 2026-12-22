@@ -101,7 +101,9 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// 54 = monsters with a frame table per direction pair read each table to its own end, not
 ///      the shortest one's: the death poses in the pair their death script turns to (the
 ///      Lyncher's, the Minotaur's, the mummy's ...), `fixed` like poses past the banks.
-pub const BAKE_FORMAT: u32 = 54;
+/// 55 = Shadoworlds' teleporter loops 3 frames, not Shadowlands' 4, and its type 7 has its
+///      own archetype `column` with a `cycle` `span` (the specimen tanks, frames 9–11).
+pub const BAKE_FORMAT: u32 = 55;
 
 pub(crate) fn be32(d: &[u8], off: usize) -> Result<u32> {
     d.get(off..off + 4)
