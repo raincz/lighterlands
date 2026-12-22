@@ -257,6 +257,7 @@ impl World {
             balance: crate::world::Balance::default(),
             fixed_ring: false,
             douse_light: false,
+            danger_top: std::sync::OnceLock::new(),
             read: s.read,
         })
     }

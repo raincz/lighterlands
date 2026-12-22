@@ -103,6 +103,7 @@ pub enum Id {
     FixedInventory,
     TacticalAction,
     DouseLight,
+    DangerSigns,
     RoutePreview,
     TickRate,
     ShowHidden,
@@ -200,7 +201,7 @@ const VOLUMES: &[(&str, &str)] = &[
 ];
 
 /// Every setting, in menu order within its page.
-pub const SETTINGS: [Setting; 25] = [
+pub const SETTINGS: [Setting; 26] = [
     // read by main.rs (`App::apply_window`): at start and when changed
     Setting {
         id: Id::WindowMode,
@@ -435,6 +436,17 @@ pub const SETTINGS: [Setting; 25] = [
         choices: &[("on", "ON"), ("off", "OFF (RETAIL)")],
         default: 0,
         help: "HELD LEFT ARM PAUSES A MEMBER'S LIGHT",
+        inert: false,
+    },
+    // read by main.rs (into `Camera::danger`); design.md, Playtest round two, 5
+    Setting {
+        id: Id::DangerSigns,
+        key: "danger_signs",
+        label: "DANGER SIGNS",
+        group: Group::Enhancements,
+        choices: &[("on", "ON"), ("off", "OFF (RETAIL)")],
+        default: 0,
+        help: "RIMS ON DEADLY MONSTERS: RED FIRE, AMBER MELEE",
         inert: false,
     },
     // read by main.rs (`App::route_line`); design.md, Pathfinding
@@ -672,6 +684,11 @@ impl Settings {
     /// TACTICAL ACTION: its key opens the plan (`tactics`).
     pub fn tactical_action(&self) -> bool {
         self.get(Id::TacticalAction) == 0
+    }
+
+    /// DANGER SIGNS: dangerous monsters wear rims (`Camera::danger`).
+    pub fn danger_signs(&self) -> bool {
+        self.get(Id::DangerSigns) == 0
     }
 
     /// DOUSE LIGHT: the held light button puts out a member's own lights

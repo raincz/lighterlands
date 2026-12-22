@@ -913,6 +913,7 @@ fn run() -> Result<()> {
             cam.tick_alpha = 1.0;
         }
         cam.residual = session.residual_light(world.data.game);
+        cam.danger = session.danger_signs();
         cam.show_hidden = session.show_hidden();
         cam.cut_from = cut_cell(&world);
         cam.cut_ahead = cut_way(&world);
@@ -2490,6 +2491,7 @@ impl App {
             1.0
         };
         self.cam.residual = self.settings.residual_light(self.world.data.game);
+        self.cam.danger = self.settings.danger_signs();
         self.cam.cut_from = cut_cell(&self.world);
         self.cam.cut_ahead = cut_way(&self.world);
         self.cam.highlight = None;
@@ -2919,6 +2921,7 @@ impl App {
         // there at once
         // (the improvement can be turned off: retail draws them at their tick positions)
         self.cam.residual = self.settings.residual_light(self.world.data.game);
+        self.cam.danger = self.settings.danger_signs();
         self.cam.show_hidden = self.settings.show_hidden();
         self.cam.cut_from = cut_cell(&self.world);
         self.cam.cut_ahead = cut_way(&self.world);

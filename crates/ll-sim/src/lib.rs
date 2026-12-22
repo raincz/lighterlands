@@ -12,6 +12,7 @@ pub mod behaviour;
 pub mod collision;
 pub mod combat;
 pub mod damage;
+pub mod danger;
 pub mod data;
 pub mod formation;
 pub mod guns;

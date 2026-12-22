@@ -551,6 +551,8 @@ pub struct World {
     /// light button held with no torch in hand puts out the member's own lights
     /// (`World::light_button`, `World::douse`, D-C40).
     pub douse_light: bool,
+    /// The game's highest raw danger values (`crate::danger`), found on first use.
+    pub(crate) danger_top: std::sync::OnceLock<crate::danger::Raw>,
     /// A sign whose message a read reached (`World::order_read`, `take_read`).
     pub(crate) read: Option<usize>,
 }
@@ -636,6 +638,7 @@ impl World {
             balance: Balance::default(),
             fixed_ring: false,
             douse_light: false,
+            danger_top: std::sync::OnceLock::new(),
             read: None,
         };
         w.sync_day_light();

@@ -362,3 +362,21 @@ fn hold(w: &mut World, i: usize, facing: u8) {
     ai.state = 3;
     ai.counter = 255;
 }
+
+/// Danger signs (`World::danger`; design.md, Playtest round two, 5): each scale a fraction
+/// of the game's most dangerous value. Level 13's minotaurs come apart: 12260 hits as hard
+/// as anything (melee 1, no fire), 12261 at a sixth of that (50 of 300) and can be fought,
+/// 12262 throws fireballs too; the Lyncher is all but unkillable.
+#[test]
+fn danger_is_relative_to_the_game() {
+    let Some(w) = common::wizard_on(12, 26.5, 29.5) else {
+        return;
+    };
+    let d = |id: u16| w.danger(common::by_id(&w, id)).expect("a monster");
+    let (brute, weak, thrower, lyncher) = (d(12260), d(12261), d(12262), d(12263));
+    assert_eq!((brute.melee, brute.fire), (1.0, 0.0));
+    assert!((weak.melee - 50.0 / 300.0).abs() < 1e-4, "{weak:?}");
+    assert!(thrower.fire > 0.0 && thrower.melee == 1.0, "{thrower:?}");
+    assert_eq!(lyncher.toughness, 1.0);
+    assert!(brute.toughness < 0.5, "a minotaur is no 999");
+}

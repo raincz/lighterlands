@@ -96,6 +96,8 @@ pub struct Camera {
     pub highlight: Option<usize>,
     /// Party member to highlight the same way (a cast's target member under the pointer).
     pub highlight_member: Option<usize>,
+    /// Danger signs on monsters (the DANGER SIGNS Enhancement; `ll_sim::danger`).
+    pub danger: bool,
     /// Snap the projection so the world origin lands on a multiple of this many render-target
     /// pixels (the supersampling factor): texel edges then fall on output pixel edges at
     /// integer zoom, which keeps the downsampled image crisp.
@@ -135,6 +137,7 @@ impl Camera {
             floor_edges: 0,
             highlight: None,
             highlight_member: None,
+            danger: false,
             snap: 1.0,
             sky_drift: 3.0,
             tick_alpha: 1.0,
@@ -238,6 +241,12 @@ struct SpriteInstance {
     /// unlit (a shining emitter); w: on a wall along X (1) or Z (2), read from the cell on
     /// the side it is seen from, else 0.
     light: [f32; 4],
+    /// Danger signs (`Camera::danger`, `ll_sim::danger`): fire, melee and toughness
+    /// fractions, unused.
+    fx: [f32; 4],
+    /// The whole sprite's atlas rect (both parts of an upright one split at the ground
+    /// line), for the danger rings' edge test; zeros: `uvr`.
+    bounds: [f32; 4],
 }
 
 pub struct Gpu {
@@ -301,6 +310,8 @@ pub struct Renderer {
     world_pipeline: wgpu::RenderPipeline,
     floor_pipeline: wgpu::RenderPipeline,
     sprite_pipeline: wgpu::RenderPipeline,
+    /// The danger rings (`fs_glow`), composited after the sprites.
+    glow_pipeline: wgpu::RenderPipeline,
     globals_buf: wgpu::Buffer,
     globals_group: wgpu::BindGroup,
     tex_layout: wgpu::BindGroupLayout,
@@ -476,7 +487,7 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
-        let sprite_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4];
+        let sprite_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4];
         let sprite_pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("sprites"),
             layout: Some(&layout),
@@ -501,6 +512,49 @@ impl Renderer {
                 entry_point: Some("fs_sprite"),
                 compilation_options: Default::default(),
                 targets: &targets,
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        // the danger glow: the sprites again, alpha-blended over the frame in gamma space
+        // (as the panels: a translucent glow covers as much on a light floor as on a dark
+        // one), depth-tested but not written
+        let glow_targets = [Some(wgpu::ColorTargetState {
+            // drawn into the target's gamma-space view (its own pass: `render_scene`)
+            format: color.remove_srgb_suffix(),
+            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+        let glow_pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("danger rings"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_sprite"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<SpriteInstance>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &sprite_attrs,
+                })],
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_glow"),
+                compilation_options: Default::default(),
+                targets: &glow_targets,
             }),
             multiview_mask: None,
             cache: None,
@@ -688,6 +742,7 @@ impl Renderer {
             world_pipeline,
             floor_pipeline,
             sprite_pipeline,
+            glow_pipeline,
             globals_buf,
             globals_group,
             tex_layout,
@@ -935,7 +990,8 @@ impl Renderer {
                 format: self.color_format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                     | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
+                // the danger glow's gamma-space view (`ui::gamma_view`)
+                view_formats: &[self.color_format.remove_srgb_suffix()],
             });
             self.offscreen = Some((iw, ih, t.create_view(&Default::default())));
         }
@@ -1254,6 +1310,38 @@ impl Renderer {
                 pass.set_vertex_buffer(0, self.sprite_buf.slice(..));
                 pass.draw(0..6, 0..sprites.len() as u32);
             }
+        }
+        // the danger glow over it, in its own pass: into the target's gamma-space view, so it
+        // blends as it is seen (`ui::gamma_view`; the shader encodes its colour), the scene's
+        // depth kept for the walls in front (only instances with signs draw anything)
+        if sprites.iter().any(|s| s.fx != [0.0; 4]) {
+            let gamma = crate::ui::gamma_view(target);
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("danger glow"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: gamma.as_ref().unwrap_or(target),
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth.as_ref().unwrap().2,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_bind_group(0, &self.globals_group, &[]);
+            pass.set_bind_group(1, &lvl.tex_group, &[]);
+            pass.set_vertex_buffer(0, self.sprite_buf.slice(..));
+            pass.set_pipeline(&self.glow_pipeline);
+            pass.draw(0..6, 0..sprites.len() as u32);
         }
         gpu.queue.submit([enc.finish()]);
         Ok(())
@@ -1779,12 +1867,17 @@ fn build_sprites(
     // each object's instances get its light once they are all pushed (the loop has many
     // ways out)
     let (mut lit_from, mut lit) = (0, [0.0; 4]);
+    // and its danger signs (`danger_fx`): the fire and melee rims, a melee monster drawn a
+    // little bigger
+    let mut fx = [0.0f32; 4];
     for (oi, o, look, member) in objects.chain(members) {
         for s in &mut out[lit_from..] {
             s.light = lit;
+            apply_fx(s, fx);
         }
         lit_from = out.len();
         lit = sprite_light(o);
+        fx = danger_fx(world, cam, oi);
         // tint: 0 normal, 1 hidden (debug), 2 hovered (debug)
         let tint = if cam.highlight == Some(oi)
             || member.is_some_and(|k| cam.highlight_member == Some(k))
@@ -1890,6 +1983,8 @@ fn build_sprites(
                     (r[1] + r[3]) as f32 / ah,
                 );
                 out.push(SpriteInstance {
+                    fx: [0.0; 4],
+                    bounds: [0.0; 4],
                     light: [0.0; 4],
                     anchor,
                     rect: [x0, top - flat.h as f32, x0 + info.w as f32, top],
@@ -1930,6 +2025,8 @@ fn build_sprites(
                 let (ox, oy) = (o.x as f32 / CELL as f32, o.y as f32 / CELL as f32);
                 let y_bottom = -(info.y_off as f32);
                 out.push(SpriteInstance {
+                    fx: [0.0; 4],
+                    bounds: [0.0; 4],
                     light: [0.0; 4],
                     motion: [0.0; 4],
                     anchor: [ox, 0.0, oy],
@@ -1950,6 +2047,8 @@ fn build_sprites(
                     [(entry, &wd.entry, re, 4.0), (side, &wd.side, rs, 5.0)]
                 {
                     out.push(SpriteInstance {
+                        fx: [0.0; 4],
+                        bounds: [0.0; 4],
                         light: [0.0; 4],
                         motion: [0.0; 4],
                         anchor,
@@ -2030,6 +2129,8 @@ fn build_sprites(
                 let (ox, oz) = (ox + dx, oz + dz);
                 // the top: a rectangle over the footprint at the top's height (mode 15)
                 out.push(SpriteInstance {
+                    fx: [0.0; 4],
+                    bounds: [0.0; 4],
                     light: [0.0; 4],
                     motion: [0.0; 4],
                     anchor: [ox + cx - ex, 0.0, oz + cz - ez],
@@ -2059,6 +2160,8 @@ fn build_sprites(
                     for (px, img_) in [(cx - sx_, z_shown), (cx + sx_, z_copy)] {
                         if let Some(r) = img_ {
                             out.push(SpriteInstance {
+                                fx: [0.0; 4],
+                                bounds: [0.0; 4],
                                 light: [0.0; 4],
                                 motion: [0.0; 4],
                                 anchor: [ox + px, 0.0, oz + z0],
@@ -2074,6 +2177,8 @@ fn build_sprites(
                     for (pz, img_) in [(cz + sz_, x_shown), (cz - sz_, x_copy)] {
                         if let Some(r) = img_ {
                             out.push(SpriteInstance {
+                                fx: [0.0; 4],
+                                bounds: [0.0; 4],
                                 light: [0.0; 4],
                                 motion: [0.0; 4],
                                 anchor: [ox + x0, 0.0, oz + pz],
@@ -2090,6 +2195,8 @@ fn build_sprites(
                     let (sx, sy) = (16.0 * (bx_ + bz_), 8.0 * (bx_ - bz_));
                     let r0 = Camera::new().right();
                     out.push(SpriteInstance {
+                        fx: [0.0; 4],
+                        bounds: [0.0; 4],
                         light: [0.0; 4],
                         motion: [0.0, 0.0, r0.x, r0.z],
                         anchor: [ox + bx_, 0.0, oz + bz_],
@@ -2133,6 +2240,8 @@ fn build_sprites(
                 for &(a, b, bits) in &piece.runs {
                     let (d0, d1) = (b[0] - a[0], b[1] - a[1]);
                     out.push(SpriteInstance {
+                        fx: [0.0; 4],
+                        bounds: [0.0; 4],
                         light: [0.0; 4],
                         motion: [0.0, 0.0, knee[0], knee[1]],
                         anchor: [a[0], 0.0, a[1]],
@@ -2142,6 +2251,8 @@ fn build_sprites(
                     });
                     // the drawn shadow is about two rows deep: 1/8 cell across a run
                     out.push(SpriteInstance {
+                        fx: [0.0; 4],
+                        bounds: [0.0; 4],
                         light: [0.0; 4],
                         motion: [0.0; 4],
                         anchor: [a[0] + lx, 0.0, a[1] + lz],
@@ -2160,6 +2271,8 @@ fn build_sprites(
                     // rail, mitred with it at the knee; the base plate stays the original image
                     let anchor = [ox + p.at[0], 0.0, oz + p.at[1]];
                     out.push(SpriteInstance {
+                        fx: [0.0; 4],
+                        bounds: [0.0; 4],
                         light: [0.0; 4],
                         motion: [rail_h - 1.0, 0.0, anchor[0], anchor[2]],
                         anchor,
@@ -2188,6 +2301,8 @@ fn build_sprites(
                             continue;
                         }
                         out.push(SpriteInstance {
+                            fx: [0.0; 4],
+                            bounds: [0.0; 4],
                             light: [0.0; 4],
                             motion: [0.0; 4],
                             anchor,
@@ -2206,6 +2321,8 @@ fn build_sprites(
                 .get(&(o.type_name.clone(), f, fi, Variant::Floor))
         {
             out.push(SpriteInstance {
+                fx: [0.0; 4],
+                bounds: [0.0; 4],
                 light: [0.0; 4],
                 motion: [0.0; 4],
                 anchor: [ox, 0.0, oz],
@@ -2224,6 +2341,8 @@ fn build_sprites(
             {
                 let (sx, sy) = (16.0 * (fp.dx + fp.dz), 8.0 * (fp.dx - fp.dz));
                 out.push(SpriteInstance {
+                    fx: [0.0; 4],
+                    bounds: [0.0; 4],
                     light: [0.0; 4],
                     motion: [0.0; 4],
                     anchor: [ox + fp.dx, 0.0, oz + fp.dz],
@@ -2279,6 +2398,8 @@ fn build_sprites(
                 flat.top_px - sy - sx / 2.0
             };
             out.push(SpriteInstance {
+                fx: [0.0; 4],
+                bounds: [0.0; 4],
                 light: [0.0; 4],
                 motion: [0.0; 4],
                 anchor,
@@ -2324,23 +2445,29 @@ fn build_sprites(
                 // texture rows: v0 at the top, v1 at the bottom
                 let v_ground = v1 - (-y_bottom / info.h as f32) * (v1 - v0);
                 out.push(SpriteInstance {
+                    fx: [0.0; 4],
                     light: [0.0; 4],
                     motion,
                     anchor,
                     rect: [x0, y_bottom, x0 + info.w as f32, 0.0],
                     uvr: [u0, v_ground, u1, v1],
                     extra,
+                    bounds: [u0, v0, u1, v1],
                 });
                 out.push(SpriteInstance {
+                    fx: [0.0; 4],
                     light: [0.0; 4],
                     motion,
                     anchor,
                     rect: [x0, 0.0, x0 + info.w as f32, top],
                     uvr: [u0, v0, u1, v_ground],
                     extra,
+                    bounds: [u0, v0, u1, v1],
                 });
             } else {
                 out.push(SpriteInstance {
+                    fx: [0.0; 4],
+                    bounds: [0.0; 4],
                     light: [0.0; 4],
                     motion,
                     anchor,
@@ -2352,6 +2479,8 @@ fn build_sprites(
             continue;
         }
         out.push(SpriteInstance {
+            fx: [0.0; 4],
+            bounds: [0.0; 4],
             light: [0.0; 4],
             motion: [0.0; 4],
             anchor,
@@ -2362,9 +2491,83 @@ fn build_sprites(
     }
     for s in &mut out[lit_from..] {
         s.light = lit;
+        apply_fx(s, fx);
     }
     out
 }
+
+/// The danger signs of object `oi` (`Camera::danger`; `ll_sim::danger`, each scale a
+/// fraction of the game's most dangerous): fire, melee and toughness as their fractions (the
+/// glow's blue, red and green); a scale below its cut-off (`DANGER_MIN`) shows nothing, so
+/// ordinary monsters stay bare. Zeros for anything else or with the signs off.
+fn danger_fx(world: &ll_sim::World, cam: &Camera, oi: usize) -> [f32; 4] {
+    if !cam.danger || oi == usize::MAX {
+        return [0.0; 4];
+    }
+    let [fire_min, melee_min, tough_min] = DANGER_MIN;
+    world.danger(oi).map_or([0.0; 4], |d| {
+        let cut = |v: f32, min: f32| if v >= min { v } else { 0.0 };
+        [
+            cut(d.fire, fire_min),
+            cut(d.melee, melee_min),
+            cut(d.toughness, tough_min),
+            0.0,
+        ]
+    })
+}
+
+/// The danger signs' cut-offs, as fractions of the game's top value: fire (any real
+/// thrower), melee (Shadowlands' damage class 8, 50 of 300, and up), toughness (a fifth of
+/// the toughest: Shadowlands' 999s and its 245 HP fire man).
+const DANGER_MIN: [f32; 3] = [0.02, 0.15, 0.2];
+
+/// How much bigger a melee monster is drawn at the top melee level (`danger_fx`): its
+/// sprite scaled about its ground point, a third of this per level.
+const DANGER_GROWTH: f32 = 0.09;
+
+/// A sprite instance gets its object's danger signs: the rings (the shader's, drawn in
+/// the transparent texels around the art, so the quad grows by `DANGER_RING` texels on the
+/// sides where the sprite ends, not where an upright one is split at the ground line), and
+/// for melee a little more size, about the ground point its rect is relative to.
+fn apply_fx(s: &mut SpriteInstance, fx: [f32; 4]) {
+    if s.bounds == [0.0; 4] {
+        s.bounds = s.uvr;
+    }
+    s.fx = fx;
+    if fx == [0.0; 4] {
+        return;
+    }
+    let g = DANGER_RING;
+    let [x0, y0, x1, y1] = s.rect;
+    let [u0, v0, u1, v1] = s.uvr;
+    // atlas units per pixel along each axis (signed: a mirrored sprite runs backwards); y is
+    // up in the rect, v down in the atlas (dv: v per pixel downward)
+    let du = if x1 != x0 { (u1 - u0) / (x1 - x0) } else { 0.0 };
+    let dv = if y1 != y0 { (v1 - v0) / (y1 - y0) } else { 0.0 };
+    s.rect[0] -= g;
+    s.uvr[0] -= g * du;
+    s.rect[2] += g;
+    s.uvr[2] += g * du;
+    if s.uvr[1] == s.bounds[1] {
+        // the top is the sprite's own
+        s.rect[3] += g;
+        s.uvr[1] -= g * dv;
+    }
+    if v1 == s.bounds[3] {
+        // so is the bottom
+        s.rect[1] -= g;
+        s.uvr[3] += g * dv;
+    }
+    let _ = (x0, y0, v0);
+    if fx[1] > 0.0 {
+        let k = 1.0 + DANGER_GROWTH * fx[1];
+        s.rect = s.rect.map(|v| v * k);
+    }
+}
+
+/// How far the danger glow may reach out from the art, in texels (the shader's
+/// `DANGER_REACH` and its wider reach for the all but unkillable stay inside it).
+const DANGER_RING: f32 = 9.0;
 
 /// Where a sprite's light is read (`SpriteInstance::light`). As retail, an object is lit
 /// by its own cell (party.md, Drawing), here by the brighter of the light field at its

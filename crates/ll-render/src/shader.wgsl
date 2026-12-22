@@ -257,15 +257,22 @@ struct SpriteIn {
     // its light: read at (x, z) (cells); z = 1 drawn unlit (a shining emitter); w: on a wall
     // along X (1) or Z (2), read from the side it is seen from
     @location(5) light: vec4<f32>,
+    // danger signs (ll_sim::danger): fire fraction, melee fraction, 1 all but unkillable
+    @location(6) fx: vec4<f32>,
+    // the whole sprite's atlas rect (both parts of a split upright), for the rings' edge test
+    @location(7) bounds: vec4<f32>,
 };
 
 struct SpriteOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) world: vec3<f32>,
-    @location(2) tint: f32,
-    @location(3) mode: f32,
-    @location(4) keep: f32,
+    // the tint, mode and keep flags (SpriteIn's extra x, z, w), in one to stay within the
+    // stages' variable limit
+    @location(2) tmk: vec3<f32>,
+    // danger signs and the sprite's atlas rect (its edge texels take the rim)
+    @location(3) @interpolate(flat) fx: vec4<f32>,
+    @location(4) @interpolate(flat) uvr: vec4<f32>,
     @location(5) @interpolate(flat) anchor: vec3<f32>,
     // doors: position in the closed door's rect after the motion (px along, px up), the
     // rect's along range and top (clip to the doorway), and the motion kind
@@ -445,11 +452,11 @@ fn vs_sprite(@builtin(vertex_index) vi: u32, s: SpriteIn) -> SpriteOut {
     }
     o.uv = vec2<f32>(mix(s.uvr.x, s.uvr.z, c.x), mix(s.uvr.w, s.uvr.y, c.y));
     o.world = vec3<f32>(world.x, max(world.y, 0.4), world.z);
-    o.tint = s.extra.x;
-    o.mode = s.extra.z;
-    o.keep = s.extra.w;
+    o.tmk = vec3<f32>(s.extra.x, s.extra.z, s.extra.w);
     o.anchor = s.anchor;
     o.light = s.light;
+    o.fx = s.fx;
+    o.uvr = s.bounds;
     o.walls = select(0u, u32(s.motion.w + 0.5), mode == 0 && s.motion.x < 0.5);
     if (s.motion.x < 0.5 && mode != 12 && mode != 13) {
         o.door = vec2<f32>(0.0);
@@ -574,21 +581,157 @@ fn knee_colour(v: SpriteOut, own: vec3<f32>) -> vec3<f32> {
     return mix(own, other, 0.5 - dist);
 }
 
+// Is there art at atlas point `q`: inside the sprite's rect `r` (u0, v0, u1, v1) and opaque?
+fn sprite_art(q: vec2<f32>, r: vec4<f32>) -> bool {
+    let lo = min(r.xy, r.zw);
+    let hi = max(r.xy, r.zw);
+    return all(q >= lo) && all(q <= hi) && textureSampleLevel(atlas, samp, q, 0.0).a >= 0.5;
+}
+
+// The danger glow at a point `uv` outside the art (fx: fire, melee and toughness
+// fractions; r the sprite's atlas rect): its colour and coverage, alpha 0 for none. A
+// renderer's effect, not pixel art: the distance from the point (at screen resolution) to
+// the nearest art texel's square, searched as far as it reaches (`DANGER_REACH_MAX` at most), the glow fading
+// over `DANGER_RADIUS`. Its colour mixes the three dangers as light: red for melee, green
+// for toughness, blue for fireballs (the user, 2026-12-22), normalised so the strongest is
+// full, then darkened by the other dangers mixed in (`DANGER_DARKEN`: a tough brute a deep
+// yellow, all three at the top nearly black, the deadliest look); its opacity the
+// strongest of the three (`DANGER_ALPHA` at the art's edge for the game's most dangerous).
+// Each danger adds to the glow as a layer of its own (the user, 2026-12-22: all three mixed
+// were hardly visible beside one alone): its share of the radius (`DANGER_RADIUS` × its
+// fraction, so all three reach three times as far) and of the opacity (layers over each
+// other: 1 − Π(1 − `DANGER_ALPHA` × √fraction)).
+const DANGER_REACH_MAX: i32 = 9;
+const DANGER_RADIUS: f32 = 2.8;
+const DANGER_ALPHA: f32 = 0.27;
+// How far each further kind of danger takes the glow toward black (two: 1 − this, three:
+// 1 − twice this).
+const DANGER_DARKEN: f32 = 0.42;
+
+fn danger_glow(uv: vec2<f32>, r: vec4<f32>, fx: vec4<f32>) -> vec4<f32> {
+    // the fractions on a compressed scale (square roots), so the middle of the range shows
+    // (the user, 2026-12-22: a fifth of the top in melee and fire, deadly for its level,
+    // had no glow at all), the top staying at the top
+    let rgb = sqrt(vec3<f32>(fx.y, fx.z, fx.x));
+    let top = max(rgb.r, max(rgb.g, rgb.b));
+    if (top <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let radius = DANGER_RADIUS * (rgb.r + rgb.g + rgb.b);
+    let reach = min(i32(ceil(radius)), DANGER_REACH_MAX);
+    let dims = vec2<f32>(textureDimensions(atlas));
+    let p = uv * dims;
+    let lo = min(r.xy, r.zw) * dims;
+    let hi = max(r.xy, r.zw) * dims;
+    let base = floor(p);
+    var dmin = 1e3;
+    for (var dy = -reach; dy <= reach; dy++) {
+        for (var dx = -reach; dx <= reach; dx++) {
+            let t = base + vec2<f32>(f32(dx), f32(dy));
+            if (any(t < floor(lo + 0.001)) || any(t + 1.0 > ceil(hi - 0.001))) {
+                continue;
+            }
+            if (textureLoad(atlas, vec2<i32>(t), 0).a < 0.5) {
+                continue;
+            }
+            // to the texel's square
+            let q = max(max(t - p, p - (t + 1.0)), vec2<f32>(0.0));
+            dmin = min(dmin, length(q));
+        }
+    }
+    let fall = 1.0 - smoothstep(0.0, radius, dmin);
+    if (fall <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    // the layers' opacity over each other
+    let clear = (1.0 - DANGER_ALPHA * rgb.r) * (1.0 - DANGER_ALPHA * rgb.g)
+        * (1.0 - DANGER_ALPHA * rgb.b);
+    // the more kinds of danger, the darker (mixed as light, all three went white): the
+    // other dangers (0 to 2, as they are, so two weak ones darken little) take the colour
+    // toward black
+    let others = rgb.r + rgb.g + rgb.b - top;
+    let value = 1.0 - DANGER_DARKEN * others;
+    return vec4<f32>(rgb / top * value, (1.0 - clear) * fall);
+}
+
+
+// A sprite pixel's colour under the scene's light (fs_sprite, fs_glow): from the light
+// field at its point or its cell's centre, the brighter; on a wall from the side it is seen
+// from; a shining emitter unlit.
+fn sprite_shade(v: SpriteOut, colour: vec3<f32>) -> vec3<f32> {
+    var rgb = colour;
+    if (v.light.z < 0.5) {
+        var lp = v.light.xy;
+        // on a wall: from the cell on the side it is seen from
+        if (v.light.w > 1.5) {
+            lp.x = floor(lp.x + 0.5) + select(-0.02, 0.02, g.cam_back.x >= 0.0);
+        } else if (v.light.w > 0.5) {
+            lp.y = floor(lp.y + 0.5) + select(-0.02, 0.02, g.cam_back.z >= 0.0);
+        }
+        // the brighter of its point and its cell's centre: an object in a lit cell is never
+        // black for standing at the cell's dim edge; one in a dark cell stays black, a black
+        // shape against the faint dark floor (retail's silhouette; party.md, Drawing). What
+        // hangs on a wall (doors, decals, torches) is lit like the wall, residual included.
+        var lt = max(light_at(lp), light_at(floor(lp) + vec2<f32>(0.5)));
+        if (v.light.w > 0.5) {
+            lt = max(lt, vec3<f32>(g.params.z));
+        }
+        rgb = rgb * lt;
+    }
+    return rgb;
+}
+
+// The danger glow around a monster (`danger_glow`), composited over the frame after the
+// sprites, in its own pass in gamma space: alpha-blended, depth-tested but not written, in
+// its own colour but only as opaque as the light on the monster (no light of its own),
+// clipped at its cell's walls as the sprite is; the art itself is left to fs_sprite.
+@fragment
+fn fs_glow(v: SpriteOut) -> @location(0) vec4<f32> {
+    if (v.fx.x + v.fx.y + v.fx.z == 0.0 || sprite_art(v.uv, v.uvr)) {
+        discard;
+    }
+    if (v.walls != 0u) {
+        let cell = floor(v.anchor.xz);
+        let ci = vec2<i32>(cell);
+        let p = v.world.xz;
+        if (((v.walls & 1u) != 0u && p.y < cell.y && !edge_cut(ci, false))
+            || ((v.walls & 2u) != 0u && p.y > cell.y + 1.0 && !edge_cut(ci + vec2<i32>(0, 1), false))
+            || ((v.walls & 4u) != 0u && p.x < cell.x && !edge_cut(ci, true))
+            || ((v.walls & 8u) != 0u && p.x > cell.x + 1.0 && !edge_cut(ci + vec2<i32>(1, 0), true))) {
+            discard;
+        }
+    }
+    let ring = danger_glow(v.uv, v.uvr, v.fx);
+    // as faint as the light on it: in the dark there is nothing to see, not even a dark halo
+    let lt = sprite_shade(v, vec3<f32>(1.0));
+    // (full from a third of full light, so a torch-lit monster glows as a sunlit one)
+    let a = ring.a * clamp(3.0 * max(lt.r, max(lt.g, lt.b)), 0.0, 1.0);
+    if (a <= 0.004) {
+        discard;
+    }
+    // its own colour, its opacity following the light (so it shows by hue on a light floor
+    // and a dark one alike, and is gone in the dark); the target is viewed without its sRGB
+    // suffix, so the blend runs in gamma space, and the colour is given as seen (sRGB): its
+    // darkening by mixed dangers looks as dark as it says (in linear light a half-dark mix
+    // came out a pale khaki, all but white)
+    return vec4<f32>(ring.rgb, a);
+}
+
 @fragment
 fn fs_sprite(v: SpriteOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     var c = textureSampleLevel(atlas, samp, v.uv, 0.0);
     // pipes and their shadows: rounded ends (door: along, across; door_rect: length, half width)
-    if (v.mode > 11.5 && v.mode < 13.5) {
+    if (v.tmk.y > 11.5 && v.tmk.y < 13.5) {
         let a = v.door.x;
         let e = select(select(0.0, a - v.door_rect.x, a > v.door_rect.x), a, a < 0.0);
         if (e * e + v.door.y * v.door.y > v.door_rect.y * v.door_rect.y) {
             discard;
         }
     }
-    if (v.mode > 12.5 && v.mode < 13.5) {
+    if (v.tmk.y > 12.5 && v.tmk.y < 13.5) {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
-    if (v.mode > 11.5 && v.mode < 12.5 && v.knee.w > 0.5) {
+    if (v.tmk.y > 11.5 && v.tmk.y < 12.5 && v.knee.w > 0.5) {
         c = vec4<f32>(knee_colour(v, c.rgb), 1.0);
     }
     // upright objects: nothing beyond a wall of their own cell, where that wall is drawn (in
@@ -623,7 +766,7 @@ fn fs_sprite(v: SpriteOut, @builtin(front_facing) front: bool) -> @location(0) v
     }
     // the stairs ramp (opaque, filled past its edges) and cell-centred floor decals (mode
     // 10) are clipped to their cell
-    if (v.mode > 7.5 && v.mode < 10.5) {
+    if (v.tmk.y > 7.5 && v.tmk.y < 10.5) {
         let d = abs(v.world.xz - v.anchor.xz);
         if (max(d.x, d.y) > 0.5) {
             discard;
@@ -632,8 +775,8 @@ fn fs_sprite(v: SpriteOut, @builtin(front_facing) front: bool) -> @location(0) v
     // stairs pieces are painted on the side the original shows. Every such face is
     // counter-clockwise at the default view, so `front` tells which side we see. From behind,
     // the doorway (keep 4) and side (keep 5) are see-through; the ramp (keep 3) is solid.
-    if (v.keep > 2.5 && !front) {
-        if (v.keep > 3.5) {
+    if (v.tmk.z > 2.5 && !front) {
+        if (v.tmk.z > 3.5) {
             discard;
         }
         if (c.a < 0.5) {
@@ -641,35 +784,19 @@ fn fs_sprite(v: SpriteOut, @builtin(front_facing) front: bool) -> @location(0) v
         }
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
-    if (c.a < 0.5) {
+    // a sprite grown for its danger glow (`danger_glow`, drawn by fs_glow) shows only its
+    // art here: its grown margin samples other sprites in the atlas
+    if (c.a < 0.5 || (v.fx.x + v.fx.y + v.fx.z > 0.0 && !sprite_art(v.uv, v.uvr))) {
         discard;
     }
     // objects on a wall that is cut away disappear with it (doors switch to their outline)
-    if (v.mode > 1.5 && v.mode < 7.5 && v.keep < 0.5 && decal_cut(v.mode, v.anchor)) {
+    if (v.tmk.y > 1.5 && v.tmk.y < 7.5 && v.tmk.z < 0.5 && decal_cut(v.tmk.y, v.anchor)) {
         discard;
     }
-    var rgb = c.rgb;
-    if (v.light.z < 0.5) {
-        var lp = v.light.xy;
-        // on a wall: from the cell on the side it is seen from
-        if (v.light.w > 1.5) {
-            lp.x = floor(lp.x + 0.5) + select(-0.02, 0.02, g.cam_back.x >= 0.0);
-        } else if (v.light.w > 0.5) {
-            lp.y = floor(lp.y + 0.5) + select(-0.02, 0.02, g.cam_back.z >= 0.0);
-        }
-        // the brighter of its point and its cell's centre: an object in a lit cell is never
-        // black for standing at the cell's dim edge; one in a dark cell stays black, a black
-        // shape against the faint dark floor (retail's silhouette; party.md, Drawing). What
-        // hangs on a wall (doors, decals, torches) is lit like the wall, residual included.
-        var lt = max(light_at(lp), light_at(floor(lp) + vec2<f32>(0.5)));
-        if (v.light.w > 0.5) {
-            lt = max(lt, vec3<f32>(g.params.z));
-        }
-        rgb = rgb * lt;
-    }
-    if (v.tint > 1.5) {
+    var rgb = sprite_shade(v, c.rgb);
+    if (v.tmk.x > 1.5) {
         rgb = mix(rgb, vec3<f32>(1.0, 0.85, 0.2), 0.5);
-    } else if (v.tint > 0.5) {
+    } else if (v.tmk.x > 0.5) {
         rgb = mix(rgb, vec3<f32>(0.3, 0.6, 1.0), 0.55);
     }
     return vec4<f32>(rgb, 1.0);
