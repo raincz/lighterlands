@@ -61,7 +61,10 @@
 //!     retail's pictures (ui.md): the figure, the skull when dead, the away emblem on
 //!     another level, the face out of the leader's sight; a left click makes that member
 //!     the leader (the one the cursor modes, world clicks and keys act for; dead or alive;
-//!     on another level, the game goes there); its body parts are buttons, for the leader:
+//!     on another level, the game goes there); so do its number key, 1–4 (the
+//!     number under its name; the leader's own number opens or closes its sheet), a right
+//!     click on its figure in the view, and an order given with its item from the cursor
+//!     (the actor leads; D-C41); its body parts are buttons, for the leader:
 //!       arrows      rotate the ring of slots (held: again every 0.6 s)
 //!       right leg   walk cursor: a click walks there
 //!       left leg    walk-in-formation cursor (the party game: the others gather around
@@ -3630,8 +3633,14 @@ impl App {
             }
             return;
         }
-        if self.act_as(me, plan) && forced {
+        let acted = self.act_as(me, plan);
+        if acted && forced {
             self.panel_input[self.world.leader].acted();
+        }
+        // focus follows the actor (design.md, Playtest round two): a member given an order
+        // through its own item (on the cursor) becomes the leader
+        if acted && me != self.world.leader {
+            self.make_leader(me);
         }
     }
 
@@ -4771,6 +4780,18 @@ impl App {
             return;
         }
         if !self.wizard_mode() {
+            // 1–4: the member of that number (fixed keys, `bindings.rs`)
+            let number = [
+                KeyCode::Digit1,
+                KeyCode::Digit2,
+                KeyCode::Digit3,
+                KeyCode::Digit4,
+            ]
+            .iter()
+            .position(|&k| k == code);
+            if let Some(m) = number.filter(|_| !repeat && self.playing()) {
+                self.choose_member(m);
+            }
             return;
         }
         let tool_key = [
@@ -4794,6 +4815,41 @@ impl App {
         }
     }
 
+    /// The leader's inventory opened or closed (the INVENTORY key): Shadoworlds' classic
+    /// screen, else its sheet.
+    fn toggle_inventory(&mut self) {
+        if self.party_screen.is_some() {
+            self.close_screen();
+        } else if self.state.as_ref().is_some_and(|s| s.screen.is_some()) && !self.sw_sheets() {
+            self.open_screen(self.world.leader);
+        } else {
+            self.toggle_sheet(self.world.leader);
+        }
+    }
+
+    /// The party member whose figure is under the pointer in the view (`pick_member`), in
+    /// play.
+    fn member_under_pointer(&self) -> Option<usize> {
+        if !self.playing() || !matches!(self.spot(), Spot::Elsewhere) {
+            return None;
+        }
+        let (st, c) = (self.state.as_ref()?, self.cursor?);
+        ll_input::pick_member(&self.world, &self.cam, st.win.size(), c)
+    }
+
+    /// Member `m` chosen by its number (keys 1–4; design.md, Playtest round two): it becomes
+    /// the leader; the leader chosen again opens or closes its inventory.
+    fn choose_member(&mut self, m: usize) {
+        if m >= self.world.party.len() {
+            return;
+        }
+        if m == self.world.leader {
+            self.toggle_inventory();
+        } else {
+            self.make_leader(m);
+        }
+    }
+
     /// Action `a`'s key pressed (`repeat`: held, repeating). The moves, turns and zooms
     /// act while held (`CameraControl`, `walk_direction`), not here.
     fn key_action(&mut self, a: Action, repeat: bool) {
@@ -4814,17 +4870,7 @@ impl App {
                     f.toggle();
                 }
             }
-            Action::Inventory if playing && !repeat => {
-                if self.party_screen.is_some() {
-                    self.close_screen();
-                } else if self.state.as_ref().is_some_and(|s| s.screen.is_some())
-                    && !self.sw_sheets()
-                {
-                    self.open_screen(self.world.leader);
-                } else {
-                    self.toggle_sheet(self.world.leader);
-                }
-            }
+            Action::Inventory if playing && !repeat => self.toggle_inventory(),
             Action::EatDrink if playing && !repeat => {
                 let me = self.world.leader;
                 cursor::mouth(&mut self.world, &mut None, me);
@@ -5148,6 +5194,14 @@ impl ApplicationHandler for App {
                         return;
                     }
                     if closed {
+                        return;
+                    }
+                    // on another member's figure in the view: it becomes the leader
+                    // (design.md, Playtest round two)
+                    if let Some(m) = self.member_under_pointer()
+                        && m != self.world.leader
+                    {
+                        self.make_leader(m);
                         return;
                     }
                     if let (Some(t), Some(c)) = (self.hint_here(), self.cursor) {

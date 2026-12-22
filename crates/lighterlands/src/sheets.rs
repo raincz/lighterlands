@@ -54,6 +54,11 @@ pub const W: i32 = 234;
 pub const H: i32 = 140;
 
 /// Half the gap kept between the window's quarters, in window pixels.
+/// The member number watermarked across a sheet (`Draw::watermark`): its height in per cent
+/// of the sheet's, and how much of the member's colour is mixed into the ground under it.
+pub(crate) const WATERMARK_HEIGHT: i32 = 70;
+pub(crate) const WATERMARK_MIX: f32 = 0.22;
+
 const HALF_GAP: i32 = MARGIN / 2;
 
 /// The opening's length in seconds: the sheet fades in and grows out of its corner.
@@ -866,6 +871,7 @@ impl Draw<'_> {
                 self.c.set_alpha(x, y, OUTER_ALPHA);
             }
         }
+        self.watermark(m);
         self.frames();
         let mb = &world.party[m];
         let here = mb.level == world.level.index;
@@ -1037,6 +1043,7 @@ impl Draw<'_> {
                 self.c.set_alpha(x, y, OUTER_ALPHA);
             }
         }
+        self.watermark(m);
         // the frames: around, under the top strip, between the columns, under the pack,
         // under the item line
         let (strip, col, mid, right) = (
@@ -1441,6 +1448,21 @@ impl Draw<'_> {
 
     fn text(&mut self, x: i32, y: i32, s: &str, ink: [u8; 3]) {
         self.c.text(self.font, x, y, s, ink);
+    }
+
+    /// Member `m`'s number (1–4), large and faint in its colour across the sheet's ground,
+    /// under everything else (design.md, Playtest round two: members by number, keys 1–4).
+    fn watermark(&mut self, m: usize) {
+        let Some(f) = self.font else { return };
+        let digit = (m + 1).to_string();
+        // the glyph's rows less the gap under it
+        let rows = (f.height() - 1).max(1);
+        let scale = (self.c.h * WATERMARK_HEIGHT / 100 / rows).max(1);
+        let (w, h) = (f.width(&digit) * scale, rows * scale);
+        let at = ((self.c.w - w) / 2, (self.c.h - h) / 2);
+        let ink = self.ink.member;
+        self.c
+            .text_mixed(self.font, at, &digit, ink, (scale, WATERMARK_MIX));
     }
 
     /// `s` ending at x (right-aligned).

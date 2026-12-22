@@ -547,6 +547,10 @@ impl Strip {
         let ink = self.sheet.colour(&p.name.colour, art);
         let at = p.name.at;
         self.sheet.text(c, &name, o.0 + at[0], o.1 + at[1], ink);
+        // the member's number after the name (keys 1–4; design.md, Playtest round two)
+        let nx = o.0 + at[0] + self.sheet.text_width(&name) + 4;
+        self.sheet
+            .text(c, &(m + 1).to_string(), nx, o.1 + at[1], ink);
         if dead {
             return;
         }
@@ -649,6 +653,10 @@ impl Strip {
         };
         let clear = self.sheet.colour("clear", 0);
         self.figure(c, world, (LEAD_FIGURE[0], LEAD_FIGURE[1]), input);
+        // the leader's number in the top-left corner (its figure has no name; keys 1–4)
+        let art = world.member_look(m).min(3);
+        let ink = self.sheet.colour(&self.spec.panel.name.colour.clone(), art);
+        self.sheet.text(c, &(m + 1).to_string(), 2, 2, ink);
         let h = c.h;
         for y in FADE_FROM..h {
             let k = 1.0 - (1.0 - FADE_TO) * (y - FADE_FROM + 1) as f32 / (h - FADE_FROM) as f32;

@@ -731,6 +731,52 @@ impl Canvas {
         self.fill(x + BX, y + BY, n, h - 2 * BY, c);
     }
 
+    /// `text` blown up, each font pixel `scale` canvas pixels square, its ink mixed `k`
+    /// (0–1) into the colour already there, the alpha kept: a faint watermark.
+    pub fn text_mixed(
+        &mut self,
+        font: Option<&Font>,
+        at: (i32, i32),
+        text: &str,
+        ink: [u8; 3],
+        (scale, k): (i32, f32),
+    ) {
+        let Some(f) = font else { return };
+        let mut mask = Canvas::new(f.width(text).max(1) as u32, f.height().max(1) as u32);
+        mask.text(font, 0, 0, text, [255; 3]);
+        self.mix_mask(&mask, at, ink, (scale, k));
+    }
+
+    /// Every drawn pixel of `mask` blown up to `scale` canvas pixels square at `at`, `ink`
+    /// mixed `k` (0–1) into the colour already there, the alpha kept (`text_mixed`; a font
+    /// drawn elsewhere into a mask the same way).
+    pub fn mix_mask(
+        &mut self,
+        mask: &Canvas,
+        (x, y): (i32, i32),
+        ink: [u8; 3],
+        (scale, k): (i32, f32),
+    ) {
+        let s = scale.max(1);
+        for my in 0..mask.h {
+            for mx in 0..mask.w {
+                if mask.pixel(mx, my)[3] < 128 {
+                    continue;
+                }
+                for dy in 0..s {
+                    for dx in 0..s {
+                        let (cx, cy) = (x + mx * s + dx, y + my * s + dy);
+                        let was = self.pixel(cx, cy);
+                        let mix =
+                            |c: usize| (was[c] as f32 + (ink[c] as f32 - was[c] as f32) * k) as u8;
+                        self.put(cx, cy, [mix(0), mix(1), mix(2)]);
+                        self.set_alpha(cx, cy, was[3]);
+                    }
+                }
+            }
+        }
+    }
+
     /// `text` in the font with its top-left at (x, y), left-aligned, one line.
     pub fn text(&mut self, font: Option<&Font>, x: i32, y: i32, text: &str, ink: [u8; 3]) {
         if let Some(f) = font {

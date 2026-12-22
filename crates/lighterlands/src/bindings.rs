@@ -10,6 +10,9 @@
 //!   toggles fullscreen;
 //! - in the menu, the arrows, Enter, Esc, Backspace, Delete, Page Up / Down and Space
 //!   (the move bindings and the menu key work there too);
+//! - 1–4 (the top row; not bindable) choose the member of that number: it becomes the
+//!   leader, and the leader's own number opens or closes its sheet (design.md, Playtest
+//!   round two); in wizard mode they are its tools;
 //! - in wizard mode, its development keys (1–5, comma, period), when no action has them.
 //!
 //! The mouse is not bound (the action system is built on its two buttons). The menu's
@@ -274,7 +277,12 @@ impl Action {
 
 /// The controls that can't be rebound, shown under the actions on the controls page: the
 /// label, the keys, the help.
-pub const FIXED: [(&str, &str, &str); 6] = [
+pub const FIXED: [(&str, &str, &str); 7] = [
+    (
+        "CHOOSE MEMBER",
+        "1-4",
+        "LEADER BY NUMBER; THE LEADER'S: ITS SHEET",
+    ),
     (
         "CLOSE OR LEAVE",
         "ESC",
@@ -312,8 +320,7 @@ keys![
     KeyI "I", KeyJ "J", KeyK "K", KeyL "L", KeyM "M", KeyN "N", KeyO "O", KeyP "P",
     KeyQ "Q", KeyR "R", KeyS "S", KeyT "T", KeyU "U", KeyV "V", KeyW "W", KeyX "X",
     KeyY "Y", KeyZ "Z",
-    Digit0 "0", Digit1 "1", Digit2 "2", Digit3 "3", Digit4 "4", Digit5 "5", Digit6 "6",
-    Digit7 "7", Digit8 "8", Digit9 "9",
+    Digit0 "0", Digit5 "5", Digit6 "6", Digit7 "7", Digit8 "8", Digit9 "9",
     F1 "F1", F2 "F2", F3 "F3", F4 "F4", F5 "F5", F6 "F6", F7 "F7", F8 "F8", F9 "F9",
     F10 "F10", F11 "F11", F12 "F12",
     ArrowUp "UP", ArrowDown "DOWN", ArrowLeft "LEFT", ArrowRight "RIGHT",
@@ -530,6 +537,11 @@ mod tests {
         // the game menu's key is locked, both ways
         assert!(!b.bind(Action::Menu, 0, Some(KeyCode::KeyM)));
         assert!(!b.bind(Action::Torch, 0, Some(KeyCode::KeyP)));
+        // 1–4 choose members by number: fixed (design.md, Playtest round two)
+        for k in [KeyCode::Digit1, KeyCode::Digit4] {
+            assert!(!b.bind(Action::Torch, 0, Some(k)));
+        }
+        assert!(FIXED.iter().any(|f| f.1 == "1-4"));
         assert_eq!(b.action(KeyCode::KeyP), Some(Action::Menu));
     }
 

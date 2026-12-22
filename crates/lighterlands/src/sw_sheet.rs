@@ -177,9 +177,30 @@ impl SwSheet {
                 c.set_alpha(x, y, OUTER_ALPHA);
             }
         }
+        let art = world.member_look(m).min(3);
+        // the member's number, large and faint across the ground (as Shadowlands' sheet:
+        // `sheets::Draw::watermark`)
+        let digit = (m + 1).to_string();
+        let (tw, th) = (self.art.text_width(&digit).max(1), 12);
+        let mut mask = Canvas::new(tw as u32, th as u32);
+        self.art.text(&mut mask, &digit, 0, 0, [255; 3]);
+        let drawn: Vec<i32> = (0..th)
+            .filter(|&y| (0..tw).any(|x| mask.pixel(x, y)[3] >= 128))
+            .collect();
+        let (top, rows) = match (drawn.first(), drawn.last()) {
+            (Some(&a), Some(&b)) => (a, b - a + 1),
+            _ => (0, 1),
+        };
+        let scale = (h * crate::sheets::WATERMARK_HEIGHT / 100 / rows).max(1);
+        let ink = self.art.colour("member", art);
+        c.mix_mask(
+            &mask,
+            ((w - tw * scale) / 2, (h - rows * scale) / 2 - top * scale),
+            ink,
+            (scale, crate::sheets::WATERMARK_MIX),
+        );
         let mut zones = Vec::new();
         let mb = &world.party[m];
-        let art = world.member_look(m).min(3);
         let here = mb.level == world.level.index;
         let held = input.held.filter(|&(hm, _)| hm == m).map(|(_, p)| p);
         let lit_ink = self.art.colour("label_lit", 0);

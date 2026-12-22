@@ -447,6 +447,8 @@ pub struct Shown {
     pub hover: Option<Button>,
     /// The leader's ground, in steps of `GLOW_STEPS` (`Control::glow`).
     pub glow: u8,
+    /// The member's number (1–4: its place in the party; keys 1–4 choose it), in a corner.
+    pub number: u8,
     /// The flame: the member gives light, or its LIGHT spell is paused.
     pub light: bool,
     /// Its LIGHT spell is paused (D-C40): a pause sign over the flame.
@@ -487,6 +489,7 @@ impl Shown {
                 .hover
                 .filter(|_| matches!(picture, Portrait::Leader | Portrait::Figure)),
             glow: (control.glow.clamp(0.0, 1.0) * GLOW_STEPS as f32).round() as u8,
+            number: (m + 1) as u8,
             light: world.gives_light(m) || world.light_paused(m),
             light_paused: world.light_paused(m),
             hand: (!away)
@@ -679,8 +682,13 @@ fn compose(art: &mut Art, sprites: &mut Sprites, world: &World, s: &Shown, p: u1
     let clear = art.colour("clear", m, p);
     c.fill(n.x, n.y, n.w, n.h, clear);
     let ink = art.colour(&n.colour.clone(), m, p);
-    let (nx, ny) = (n.x, n.y);
+    let (nx, ny, nh) = (n.x, n.y, n.h);
     text(art, &mut c, &s.name, nx, ny, ink);
+    // the member's number under the name's left end (keys 1–4; design.md, Playtest round
+    // two)
+    if s.number > 0 {
+        text(art, &mut c, &s.number.to_string(), nx + 1, ny + nh + 1, ink);
+    }
     if s.picture == Portrait::Skull {
         return c;
     }
@@ -770,6 +778,7 @@ fn outer_mask(art: &mut Art, sprites: &mut Sprites, world: &World, s: &Shown, p:
         implied: None,
         hover: None,
         glow: 0,
+        number: 0,
         light: false,
         light_paused: false,
         hand: None,
