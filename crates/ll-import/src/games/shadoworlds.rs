@@ -87,6 +87,17 @@ pub fn type_info(kind: u16, class: u16) -> TypeInfo {
             },
             ..prop("wall")
         },
+        // the stasis pods: class $8000 as a monster's, but their own tick (`teggs+$A4`)
+        // and no creature bit (+0x27 = $0A): not monsters (`behaviour`, the rules' `pods`)
+        78 => TypeInfo {
+            archetype: "pod",
+            ..prop("upright")
+        },
+        // the light strips: their own archetype for their flicker (`behaviour`)
+        62 => TypeInfo {
+            archetype: "strip",
+            ..prop("wall")
+        },
         _ if class & CLASS_KIND == CLASS_MONSTER => TypeInfo {
             archetype: "monster",
             record: RecordLayout {
@@ -396,7 +407,9 @@ fn audio(s: &Sources, provenance: &mut Vec<(String, String)>) -> Result<AudioPie
 /// Its tick routines also differ: the teleporter (`ttele+$80`: `addq` the frame, `cmpi #3`,
 /// `clr`) loops 3 frames where Shadowlands' (`ttele+$88`: `andi #3`) loops 4; and type 7
 /// (`tcolumn+$D2`), still furniture otherwise, loops frames 9, 10, 11 when a record's frame
-/// is among them: the specimen tanks (files 02 and 06).
+/// is among them: the specimen tanks (files 02 and 06); the light strip (`tstrip+$B8`:
+/// `frame = frame & ~3 | (frame + 1) & 3`) loops its 4 frames every tick, two pictures
+/// alternating (0 = 2, 1 = 3): its flicker.
 fn behaviour(archetype: &str) -> serde_json::Value {
     let mut b = super::behaviour(archetype);
     if matches!(archetype, "door_slide" | "door_slide_pair") {
@@ -405,6 +418,12 @@ fn behaviour(archetype: &str) -> serde_json::Value {
     }
     if archetype == "teleporter" {
         b["cycle"]["len"] = serde_json::json!(3);
+    }
+    if archetype == "pod" {
+        b["pod"] = serde_json::json!(true);
+    }
+    if archetype == "strip" {
+        b["cycle"] = serde_json::json!({"len": 4});
     }
     if archetype == "column" {
         b["cycle"] = serde_json::json!({"len": 1, "span": [9, 11]});

@@ -479,10 +479,14 @@ mod pods {
     use super::*;
 
     /// File 11 (0-based 10): the pod room x 16–22, y 0–3, behind the door 11157 at
-    /// (19.5, 4.0); the antechamber x 16–22, y 4–10. Its four pods (the only ones the game
-    /// creates: the level's other `teggs` records have 0 HP), each stand-in's.
+    /// (19.5, 4.0); the antechamber x 16–22, y 4–10. Its twelve pods (ten in the room, two in
+    /// the antechamber) are in the scene as props: solid, wobbling, never hatching. The four
+    /// the stand-ins blow up, one each, are the room's front row (clear floor in front of
+    /// them to kneel on); every other pod goes with the blast nearest it.
     const LEVEL: usize = 10;
-    const PODS: [u16; 4] = [11174, 11173, 11175, 11172];
+    const PODS: [u16; 4] = [11174, 11182, 11177, 11178];
+    /// A pod's wobble (`teggs+$14C`), a frame every 2nd game tick.
+    const WOBBLE: [u16; 4] = [0, 1, 2, 1];
     /// The four's spots before the door, facing north.
     const BEFORE: [(f32, f32); 4] = [(19.0, 5.5), (20.0, 5.5), (19.0, 6.5), (20.0, 6.5)];
     /// How far south of its pod each kneels, and where its charge lies.
@@ -535,6 +539,8 @@ mod pods {
     pub struct Pods {
         /// Each pod's prop and position, its charge's prop (once planted) and its fire.
         pod: [Option<usize>; 4],
+        /// The level's other pods as props, each with the blast that empties it.
+        others: Vec<(usize, usize)>,
         at: [(f32, f32); 4],
         charge: [Option<usize>; 4],
         fire: [Option<usize>; 4],
@@ -552,6 +558,7 @@ mod pods {
             }
             Some(Pods {
                 pod: [None; 4],
+                others: Vec::new(),
                 at,
                 charge: [None; 4],
                 fire: [None; 4],
@@ -564,13 +571,29 @@ mod pods {
 
         pub fn stage(&mut self, world: &mut World) {
             stage_party(world, &BEFORE, 0);
-            // the pods as props (a real one hatches when lit), in their place
-            for (k, id) in PODS.iter().enumerate() {
-                if let Some(i) = world.level.objects.iter().position(|o| o.id == *id) {
-                    world.level.objects[i].hidden = true;
-                    let (x, y) = self.at[k];
-                    self.pod[k] = Some(prop(world, "teggs", x, y));
-                }
+            // every real pod (a lamp-lit one would hatch) replaced by a solid prop in its
+            // place: the scene's four, and the others, each going with the nearest blast
+            let real: Vec<(u16, f32, f32)> = (world.level.objects.iter_mut())
+                .filter(|o| o.beh.pod && !o.hidden)
+                .map(|o| {
+                    o.hidden = true;
+                    (o.id, o.x as f32 / CELL as f32, o.y as f32 / CELL as f32)
+                })
+                .collect();
+            let solid = |world: &mut World, i: usize| {
+                world.level.objects[i].beh.solid = true;
+                i
+            };
+            for k in 0..PODS.len() {
+                let (x, y) = self.at[k];
+                let i = prop(world, "teggs", x, y);
+                self.pod[k] = Some(solid(world, i));
+            }
+            for (_, x, y) in real.into_iter().filter(|(id, ..)| !PODS.contains(id)) {
+                let d = |k: usize| (self.at[k].0 - x).powi(2) + (self.at[k].1 - y).powi(2);
+                let near = (0..4).min_by(|&a, &b| d(a).total_cmp(&d(b))).unwrap_or(0);
+                let i = prop(world, "teggs", x, y);
+                self.others.push((solid(world, i), near));
             }
         }
 
@@ -716,9 +739,16 @@ mod pods {
                         });
                     }
                 }
-                // the pod left empty by its blast
-                if let Some(p) = self.pod[k] {
-                    world.level.objects[p].frame = if since >= 0.0 { EMPTY } else { 0 };
+                // the pods left empty by its blast, wobbling until then (each out of step)
+                let pods = self.pod[k].into_iter().map(|p| (p, k));
+                let others = self.others.iter().copied().filter(|&(_, b)| b == k);
+                for (n, (p, _)) in pods.chain(others).enumerate() {
+                    let phase = (world.tick / 2) as usize + p + n;
+                    world.level.objects[p].frame = if since >= 0.0 {
+                        EMPTY
+                    } else {
+                        WOBBLE[phase % WOBBLE.len()]
+                    };
                 }
             }
         }
@@ -779,9 +809,10 @@ mod tests {
         gathered(&w, &vashnar::ROUND);
     }
 
-    /// The whole Shadoworlds outro on file 11, after the game is won there: the four pods
+    /// The whole Shadoworlds outro on file 11, after the game is won there: all twelve pods
     /// shown by props (the real ones hidden: lit, they would hatch), every creature gone, a
-    /// charge and a blast at each pod, the four at the antechamber's far side, every pod empty.
+    /// charge and a blast at each of the four front-row pods, the four at the antechamber's
+    /// far side, every pod empty and none hatched.
     #[test]
     fn the_shadoworlds_outro_plays_through() {
         let Some(d) = common::data(Game::Shadoworlds) else {
@@ -807,7 +838,12 @@ mod tests {
                 .filter(|o| o.type_name == ty && o.id == 0)
                 .count()
         };
-        assert_eq!(props("teggs"), 4, "the four pods as props");
+        assert_eq!(props("teggs"), 12, "every pod as a prop");
+        assert!(
+            (w.level.objects.iter()).all(|o| !o.beh.pod || o.hidden),
+            "the real pods out of the scene"
+        );
+        assert_eq!(props("tfireman"), 0, "nothing hatched");
         assert_eq!(props("mine"), 4, "a charge at each");
         assert_eq!(props("tlightin"), 4, "a blast at each");
         assert!(

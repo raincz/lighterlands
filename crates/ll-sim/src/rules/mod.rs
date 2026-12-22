@@ -56,6 +56,12 @@ pub struct Rules {
     /// Shadoworlds only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guns: Option<Guns>,
+    /// Head lamps (`crate::lamp`); Shadoworlds only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lamp: Option<Lamp>,
+    /// Stasis pods (objects with the `pod` behaviour); Shadoworlds only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pods: Option<Pods>,
     /// The effect each event plays (sound.md "Every event and its effect"; `crate::sound`).
     #[serde(default)]
     pub sounds: BTreeMap<crate::sound::Sound, crate::sound::SoundRef>,
@@ -101,6 +107,10 @@ pub struct Party {
     /// A dead member's bones show their member: frame = the member number (Shadoworlds' DNA
     /// POD, four capsules in the member colours); else frame 0.
     pub bones_frame_member: bool,
+    /// The type drawn over each member as its visor (Shadoworlds' `tvisor`: the helmet,
+    /// drawn unshaded where retail's visor sync `$1014` leaves it so); none in Shadowlands.
+    #[serde(default)]
+    pub visor: Option<String>,
     pub creation: Creation,
     /// The new game's party: `template`, in order, as members 0–3.
     pub quick_start: QuickStart,
@@ -595,6 +605,49 @@ impl Monsters {
     pub fn ranged_fire_chance(&self, aggression: i32) -> i32 {
         255 - self.ranged_threshold.at(aggression)
     }
+}
+
+/// Head lamps (shadoworlds-mechanics.md "Head lamp"; `crate::lamp`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Lamp {
+    /// Game ticks per charge a lit lamp takes from its battery (`party_effects_member`
+    /// `$16600`: the effects counter & $7F).
+    pub drain_ticks: u64,
+    /// The beam (D-W19, ours): how far from its member it reaches (cells), and how far short
+    /// of a wall it stops (cells).
+    pub range: f32,
+    pub wall_margin: f32,
+    /// Its spot: the radius at the member's feet and its growth per cell of distance
+    /// (cells), its power (the peak is power / radius², at most 1), and the peak from which
+    /// the cell under it is bright for play.
+    pub radius_at_feet: f32,
+    pub widening: f32,
+    pub power: f32,
+    pub bright_peak: f32,
+}
+
+/// Stasis pods (shadoworlds-mechanics.md "Stasis pods"; `teggs` tick `+$A4`,
+/// `World::pod_tick`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pods {
+    /// Game ticks per pod tick (the pod's init sets its period `+0x10` to 1).
+    pub period: u64,
+    /// The dormant pod's frames, one per pod tick, in a loop (`teggs+$14C`).
+    pub wobble: Vec<u16>,
+    /// Consecutive lit pod ticks (its cell dim or bright) that start the hatching.
+    pub lit_ticks: u8,
+    /// The hatching's frames, one per pod tick after the first hatching frame
+    /// (`teggs+$EC`); the last is the empty pod, which stays.
+    pub hatch: Vec<u16>,
+    /// The frame that starts the hatching.
+    pub hatch_frame: u16,
+    /// What hatches (`pod_spawn_alien` `$181BC`): its type, its offset from the pod in
+    /// position units, and its record (monster params, as the bake writes them).
+    pub alien: String,
+    pub alien_at: [i32; 2],
+    pub alien_params: serde_json::Value,
 }
 
 /// Shadoworlds guns (shadoworlds-mechanics.md "Combat and guns"; `crate::guns`).

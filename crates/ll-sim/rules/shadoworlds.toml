@@ -18,6 +18,11 @@ ticks_per_second = 23.333
 # its member's number (`tbones` + $76, [needs-emulator]); its four inventory icons are
 # capsules in the member colours (shadoworlds-ui.md "Item icons and names").
 bones_frame_member = true
+# shadoworlds-mechanics.md "Visor overlay" (`sw_visor_sync` $1014): each member's helmet is a
+# type-63 `tvisor` record copying its position, facing and frame every tick, drawn
+# unshaded while the member's cell is dim or bright, the member flashes, or its head lamp
+# is on; hidden for a member at HP 0, hidden, in transit or on another level.
+visor = "tvisor"
 
 # The Default Squad (shadoworlds-mechanics.md "Starting a game", "The Default Squad"): the
 # boot menu's Default Squad is Shadowlands' quick start. `party_place_start` ($4D36 = SL $42AC)
@@ -218,6 +223,44 @@ exit_step = [0x13]          # $125CC
 teleport = [0x13]           # ttele+$282
 wall_removed = [0x0C]       # $319C
 brick = [0x0C]
-shot_burst = [0x0D, 0]       # tflame1+$272, tlaser1+$2BE, tgrenade+$3FE: an area projectile bursts
+shot_burst = [0x0D, 0]
+pod_hatch = [0x03, 0]       # teggs+$D6: a stasis pod hatches
+type_key = [0x0B, 0]        # $2C14: each character the message box types       # tflame1+$272, tlaser1+$2BE, tgrenade+$3FE: an area projectile bursts
 lock_opens = [0x0C]
 coin_accepted = [0x0C]
+
+# shadoworlds-mechanics.md "Stasis pods" (`teggs` tick +$A4, `pod_spawn_alien` $181BC;
+# confirmed in the emulator, R1-3, R2-4): a pod ticks every 2nd game tick (init: period 1).
+# Dormant it wobbles 0-1-2-1 and counts the pod ticks its cell is dim or bright (dark resets
+# the count); at 10 it shows frame 3 and hatches: 3, 4 ... 4, then the empty frame 5 with
+# sfx 3, and the alien appears at (x - $40, y + $40). The alien's record: HP 40, attack 3,
+# defence 1, damage class 0 (0-2), +$25 = $99 (scan nibble 9, aggression 9), period 0,
+# sight $28, the whole level its territory, no ranged attack, state counter 0; its scan
+# counter starts at 1 instead of retail's 0, which delays its first scan by 256 look ticks
+# (deviations.md D-W7).
+[pods]
+period = 2
+wobble = [0, 1, 2, 1]
+lit_ticks = 10
+hatch_frame = 3
+hatch = [3, 4, 3, 4, 3, 4, 3, 4, 3, 4, 3, 4, 5]
+alien = "tfireman"
+alien_at = [-64, 64]        # (-$40, +$40)
+alien_params = { hp = 40, attack = 3, defence = 1, damage_class = 0, damage = [0, 2], scan_nibble = 9, aggression = 9, period = 0, countdown = 0, counter = 0, scan = 1, sight = 0x28, home = [0, 0], range = [63, 63], ranged = false, light_bound = false, wants_light = false }
+
+# shadoworlds-mechanics.md "Head lamp" (`crate::lamp`): a lit lamp takes one charge from the
+# first charged battery every 128 game ticks (`party_effects_member` $16600), and goes off
+# when none is left; switched by the panel figure's head held, on only with a charged battery.
+[lamp]
+drain_ticks = 128
+# The beam (deviations.md D-W19, ours; retail lights fixed cell shapes by distance): it goes
+# toward the pointer at most `range` cells and stops `wall_margin` short of a wall; its spot's
+# radius is radius_at_feet + widening · distance, its peak power / radius² (at most 1),
+# bright for play from bright_peak: about retail's bright beam cell up to 3 cells out, a
+# 2-cell-radius pool at 4.5, a faint 3-cell one at the 8-cell reach.
+range = 8.0
+wall_margin = 0.25
+radius_at_feet = 0.55
+widening = 0.32
+power = 1.3
+bright_peak = 0.6

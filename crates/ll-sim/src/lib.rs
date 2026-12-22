@@ -18,6 +18,7 @@ pub mod formation;
 pub mod guns;
 pub mod icon;
 pub mod items;
+pub mod lamp;
 pub mod light;
 pub mod logic;
 pub mod magic;

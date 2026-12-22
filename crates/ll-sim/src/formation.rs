@@ -336,7 +336,10 @@ impl World {
                 let mb = &self.party[m];
                 mb.level == here
                     && self.standing(m)
-                    && (mb.target.is_some() || mb.heading.is_some() || mb.order.is_some())
+                    && (mb.target.is_some()
+                        || mb.heading.is_some()
+                        || mb.order.is_some()
+                        || mb.climb.is_some())
             });
             if !walking {
                 let l = self.party[lead].level;
@@ -374,7 +377,7 @@ impl World {
             mb.level == self.level.index
                 && mb.life == Life::Alive
                 && !mb.asleep
-                && mb.fall.is_none()
+                && !mb.passing()
                 && mb.body.transit == 0
                 && !mb.body.frozen
                 && !mb.body.hidden

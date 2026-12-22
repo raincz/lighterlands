@@ -20,6 +20,9 @@ pub struct Behaviour {
     pub transport: bool,
     /// Runs its frames in a loop by itself.
     pub cycle: Option<Cycle>,
+    /// A stasis pod (Shadoworlds' `teggs`): wobbles while dark, hatches a creature after its
+    /// cell has been lit long enough (the rules' `pods`, `World::pod_tick`).
+    pub pod: bool,
     /// Gives light.
     pub light: Option<Emitter>,
     /// The original never draws it: its image is a level-editor marker.

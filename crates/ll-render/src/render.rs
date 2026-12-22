@@ -1850,7 +1850,11 @@ fn build_sprites(
             (b, world.member_look(k), k)
         })
         .collect();
-    let members = (drawn.iter()).map(|(b, look, k)| (usize::MAX, b, Some(*look), Some(*k)));
+    // each member's visor over it (`visors`), after the members
+    let visors = visors(world, &drawn);
+    let visor_type = world.rules.rules().party.visor.clone();
+    let members = (drawn.iter().chain(visors.iter()))
+        .map(|(b, look, k)| (usize::MAX, b, Some(*look), Some(*k)));
     // objects that moved in the last tick (monsters, missiles, thrown items) drawn between
     // their two positions as the members are
     let shown: Vec<std::borrow::Cow<ll_sim::Object>> = (world.level.objects.iter())
@@ -1877,6 +1881,11 @@ fn build_sprites(
         }
         lit_from = out.len();
         lit = sprite_light(o);
+        let visor = member.is_some() && visor_type.as_deref() == Some(o.type_name.as_str());
+        if visor {
+            // drawn unshaded where retail's visor sync leaves it so (`visors`: `o.lit`)
+            lit[2] = o.lit as u32 as f32;
+        }
         fx = danger_fx(world, cam, oi);
         // tint: 0 normal, 1 hidden (debug), 2 hovered (debug)
         let tint = if cam.highlight == Some(oi)
@@ -2365,7 +2374,7 @@ fn build_sprites(
         // chest they pick up, an item they walk over), their poses included: else the two
         // upright cards are coplanar and the depth test flickers between them
         if mode == 0 && (look.is_some() || o.beh.monster) {
-            offset = CREATURE_OFFSET;
+            offset = if visor { VISOR_OFFSET } else { CREATURE_OFFSET };
         }
         // The frame's offsets are relative to the object's position; a wall decal is anchored
         // on its wall line instead (e.g. x.875 → the edge at x + 1). Re-express the image
@@ -2650,7 +2659,9 @@ fn placement(o: &ll_sim::Object, lies_flat: bool) -> (u32, [f32; 3], f32) {
         // cell-centred floor decals, clipped to their cell (mode 10): the image's edge pixels
         // straddle the cell boundary and would otherwise peek out in front of a wall there.
         // Floor fixtures (pressure plates, pits, exits) lie at the very bottom: anything on
-        // them, an object's foot included, draws over them; other flat frames a layer up.
+        // them, an object's foot included, draws over them; other flat frames (low stairs) a
+        // layer up. Neither hides a figure standing in its cell (the shader pushes their depth
+        // back): a member climbing down the stairs stands in theirs.
         let lift = if o.mount == Mount::Floor { 0.0 } else { 0.002 };
         return (10, [x, 0.0, y], lift);
     }
@@ -2661,6 +2672,47 @@ fn placement(o: &ll_sim::Object, lies_flat: bool) -> (u32, [f32; 3], f32) {
 /// upright object's (`placement`: 0.02) at the same spot. The shader also lifts the part of
 /// its picture that lies on the floor above every floor layer (`place`, mode 0).
 const CREATURE_OFFSET: f32 = 0.04;
+
+/// A member's visor stands just in front of the member's own card (`CREATURE_OFFSET`).
+const VISOR_OFFSET: f32 = 0.045;
+
+/// Each drawn member's visor (the rules' `party.visor`: Shadoworlds' helmet overlay,
+/// `sw_visor_sync` `$1014`, shadoworlds-mechanics.md Visor overlay): the visor type at the
+/// member's drawn position, facing and frame (where the type has no picture for the frame,
+/// as in the take, death and fall poses, none shows and the body's own head does), with
+/// `lit` meaning drawn unshaded: the member's cell dim or bright, or its head lamp on. The
+/// idle leader aiming its lamp looks at the beam (`Member::visor_facing`). None for a member
+/// at HP 0, hidden or in transit. Retail also draws it unshaded while the member itself
+/// flashes (`+0x15` bit 7); our members don't flash.
+fn visors(
+    world: &World,
+    drawn: &[(ll_sim::Object, usize, usize)],
+) -> Vec<(ll_sim::Object, usize, usize)> {
+    let Some(ty) = world.rules.rules().party.visor.as_deref() else {
+        return Vec::new();
+    };
+    if !matches!(world.data.sprites.get(ty), Some(Some(_))) {
+        return Vec::new();
+    }
+    drawn
+        .iter()
+        .filter(|(b, _, k)| {
+            let m = &world.party[*k];
+            m.sheet.hp > 0 && !b.hidden && b.transit == 0
+        })
+        .map(|(b, look, k)| {
+            let mut v = b.clone();
+            v.type_name = ty.to_string();
+            let (cx, cy) = (b.x.div_euclid(CELL), b.y.div_euclid(CELL));
+            let m = &world.party[*k];
+            v.lit = world.level.light(cx, cy) != 0 || m.lamp;
+            if let Some(f) = m.visor_facing {
+                v.facing = f;
+            }
+            (v, *look, *k)
+        })
+        .collect()
+}
 
 /// Sprite flag (`extra.w`): 1 = doors stay in the cutaway (they show their outline frame).
 fn keep_flag(o: &ll_sim::Object) -> f32 {

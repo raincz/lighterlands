@@ -264,6 +264,8 @@ pub enum LightKind {
     Spell,
     /// Other one-cell marks (teleporters, altars).
     Mark,
+    /// Shadoworlds' head-lamp beam (`crate::lamp`).
+    Beam,
 }
 
 /// Who a light belongs to, so the picture can follow it between ticks.
@@ -275,7 +277,26 @@ pub enum LightOwner {
     Member(usize),
     /// Party member k's LIGHT spell.
     Spell(usize),
+    /// Party member k's head-lamp beam.
+    Lamp(usize),
 }
+
+/// How a source reaches its cells (`reach`): retail's spread by its `Glow`, or a head-lamp
+/// beam's round spot (`crate::lamp`, D-W19).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum Shape {
+    #[default]
+    Spread,
+    /// A round spot at the source's point (`LightSource::at`) of `radius` cells and light
+    /// `peak` at its centre (0-1). For play it raises every cell it reaches a step (dark to
+    /// dim, dim to bright; retail's beam spreads do the same, `light_spread_dim` `$DF9C`),
+    /// and with `bright` lights the cell under it bright.
+    Spot { radius: f32, peak: f32, bright: bool },
+}
+
+/// How far past a spot's radius a cell's centre may lie and still be one it reaches: its
+/// soft edge, so the picture's disc isn't cut by the cells' mask.
+pub const SPOT_EDGE: f32 = 0.35;
 
 /// A light source: everything the cell light and the light field are computed from.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -294,6 +315,8 @@ pub struct LightSource {
     pub fade: f32,
     pub kind: LightKind,
     pub owner: LightOwner,
+    /// How it reaches its cells (play and picture alike).
+    pub shape: Shape,
 }
 
 impl LightSource {
@@ -307,6 +330,35 @@ impl LightSource {
             fade: 1.0,
             kind,
             owner,
+            shape: Shape::Spread,
+        }
+    }
+}
+
+/// Where source `s` reaches, with its level there (1 dim, 2 bright): `spread` by its glow,
+/// or for a beam's spot (`Shape::Spot`) its own cell (2 if `bright`, else 1) and every cell
+/// whose centre lies within the radius and `SPOT_EDGE` of its point and that its cell sees
+/// (walls cut it as any light), at 1.
+pub fn reach(lvl: &Level, s: &LightSource, mut f: impl FnMut(i32, i32, u8)) {
+    let Shape::Spot { radius, bright, .. } = s.shape else {
+        return spread(lvl, s.cell, s.glow, f);
+    };
+    let (cx, cy) = s.cell;
+    let inside = |x: i32, y: i32| x >= 0 && y >= 0 && x < lvl.width && y < lvl.height;
+    let reach = radius + SPOT_EDGE;
+    let r = reach.ceil() as i32 + 1;
+    for dy in -r..=r {
+        for dx in -r..=r {
+            let (x, y) = (cx + dx, cy + dy);
+            let d = ((x as f32 + 0.5 - s.at.0).powi(2) + (y as f32 + 0.5 - s.at.1).powi(2)).sqrt();
+            if !inside(x, y) {
+                continue;
+            }
+            if (dx, dy) == (0, 0) {
+                f(x, y, if bright { 2 } else { 1 });
+            } else if d <= reach && line_of_sight(lvl, (cx, cy), (x, y), 0).is_some() {
+                f(x, y, 1);
+            }
         }
     }
 }
@@ -442,7 +494,7 @@ pub fn paint_field(
         .iter()
         .map(|s| {
             let mut cells = Vec::new();
-            spread(lvl, s.cell, s.glow, |x, y, l| {
+            reach(lvl, s, |x, y, l| {
                 any[(y * lw + x) as usize] = true;
                 cells.push((x, y, l));
             });
@@ -468,7 +520,14 @@ pub fn paint_field(
                     let (fx, fy) = ((tx as f32 + 0.5) * inv, (ty as f32 + 0.5) * inv);
                     let (px, py) = (x as f32 + fx, y as f32 + fy);
                     let d = ((px - s.at.0).powi(2) + (py - s.at.1).powi(2)).sqrt();
-                    let v = if s.glow.mark != 0 {
+                    let v = if let Shape::Spot { radius, peak, .. } = s.shape {
+                        // a beam's spot: its peak, eased like any light's intensity, out to
+                        // a soft rim past its radius
+                        let k = s.shown / s.glow.intensity.max(1) as f32;
+                        let t = ((d - 0.55 * radius) / (radius + SPOT_EDGE - 0.55 * radius))
+                            .clamp(0.0, 1.0);
+                        peak * k * (1.0 - t * t * (3.0 - 2.0 * t))
+                    } else if s.glow.mark != 0 {
                         fall.mark_value(level, d)
                     } else {
                         fall.value(s.shown, d)
@@ -543,15 +602,23 @@ impl Level {
 
     /// Recompute the light field from `sources` (the level's and the party's,
     /// `World::light_sources`): the base light (outdoors the day phase's,
-    /// `Level::day_light`; else 0), then every source's spread. Light never darkens a cell.
+    /// `Level::day_light`; else 0), then every source's spread, and last the head-lamp
+    /// beams' raising spreads (`Shape`; retail's `light_member` runs after the level's
+    /// sources). Light never darkens a cell.
     pub fn relight_from(&mut self, sources: &[LightSource]) {
         let base = if self.daylight { self.day_light } else { 0 };
         let mut field = vec![base; (self.width * self.height).max(0) as usize];
         let w = self.width;
-        for s in sources {
+        for s in sources.iter().filter(|s| s.shape == Shape::Spread) {
             spread(self, s.cell, s.glow, |x, y, l| {
                 let c = &mut field[(y * w + x) as usize];
                 *c = (*c).max(l);
+            });
+        }
+        for s in sources.iter().filter(|s| s.shape != Shape::Spread) {
+            reach(self, s, |x, y, l| {
+                let c = &mut field[(y * w + x) as usize];
+                *c = if l >= 2 { 2 } else { (*c + 1).min(2) };
             });
         }
         self.light = field;
@@ -648,6 +715,41 @@ mod tests {
             LightKind::Fire,
             LightOwner::Object(0),
         )
+    }
+
+    /// A head-lamp spot (D-W19): it raises every cell it reaches a step (dark to dim, dim to
+    /// bright) after the level's sources, lights the cell under it bright when `bright`,
+    /// reaches the cells whose centres lie within its radius and soft edge, and walls cut it.
+    #[test]
+    fn spots_raise_a_step() {
+        let mut lvl = open(20, 20);
+        let mut beam = source(10.5, 10.5, 64, 0);
+        beam.shape = Shape::Spot {
+            radius: 1.0,
+            peak: 0.5,
+            bright: false,
+        };
+        // a dim mark on (11, 10)
+        let dim = source(11.5, 10.5, 0, 1);
+        lvl.relight_from(&[beam, dim]);
+        assert_eq!(lvl.light(10, 10), 1);
+        assert_eq!(lvl.light(11, 10), 2, "dim raised to bright");
+        assert_eq!(lvl.light(11, 11), 0, "1.41 from the point: outside 1.35");
+        assert_eq!(lvl.light(12, 10), 0);
+        beam.shape = Shape::Spot {
+            radius: 1.8,
+            peak: 0.4,
+            bright: true,
+        };
+        lvl.relight_from(&[beam]);
+        assert_eq!(lvl.light(10, 10), 2, "the cell under it bright");
+        // (12, 10) is 2 from the point, (12, 11) 2.24: the reach is 1.8 + 0.35
+        assert_eq!((lvl.light(12, 10), lvl.light(11, 11), lvl.light(12, 11)), (1, 1, 0));
+        assert_eq!(lvl.light(13, 10), 0);
+        // a wall west of x = 10 cuts the cells beyond it
+        lvl.tiles[10 * 20 + 10].block_west = true;
+        lvl.relight_from(&[beam]);
+        assert_eq!((lvl.light(9, 10), lvl.light(8, 10)), (0, 0));
     }
 
     /// A 30×20 level with a room wall: x = 12 closed from y 0 to 13, a door gap at y 14,

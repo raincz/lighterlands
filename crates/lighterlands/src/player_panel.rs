@@ -1136,7 +1136,9 @@ impl Control {
     /// Every frame: a held ring button turns the ring again each `HOLD` (`$A81C`); the
     /// attack/use button held `HOLD` with a torch in hand lights it or puts it out, once a
     /// hold (`$A88E`, latch `$A958`); with none there it may douse the member's own lights
-    /// (`World::light_button`, D-C40).
+    /// (`World::light_button`, D-C40). Shadoworlds' head held `HOLD` switches the member's
+    /// head lamp, once a hold (`sw_lamp_hold_button` `$C0CC`: 30 interrupt calls, the
+    /// torch's hold; `World::lamp_button`).
     pub fn tick(&mut self, world: &mut World, now: f32) {
         let Some(h) = self.hold.as_mut() else {
             return;
@@ -1148,6 +1150,9 @@ impl Control {
         } else if h.button == Button::AttackUse && !h.fired && now - h.since >= HOLD {
             h.fired = true;
             world.light_button(h.member);
+        } else if h.button == Button::Head && !h.fired && now - h.since >= HOLD {
+            h.fired = true;
+            world.lamp_button(h.member);
         }
     }
 

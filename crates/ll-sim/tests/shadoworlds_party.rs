@@ -478,3 +478,99 @@ fn the_pistol_poses_are_drawn_at_facing_0() {
         );
     }
 }
+
+/// shadoworlds-mechanics.md "Head lamp" (`crate::lamp`): the lamp goes on only with a charged
+/// battery in the member's slots (`$C0CC`), its beam on the member's own cell; a lit lamp
+/// takes a charge every 128 game ticks (`$16600`) and goes off when none is left; off needs
+/// no battery.
+#[test]
+fn the_head_lamp_runs_on_a_battery() {
+    let Some(mut w) = squad() else { return };
+    assert!(w.has_lamps());
+    assert!(!w.lamp_button(0), "no battery: stays off");
+    let b = give(&mut w, 0, "tbattery", 3, json!({"charges": 2, "max": 50}));
+    assert!(w.lamp_button(0));
+    let mb = &w.party[0];
+    assert!(mb.lamp);
+    assert_eq!(mb.beam, (mb.body.x, mb.body.y), "the beam at its feet");
+    let first = common::run_until(&mut w, 200, |w| w.level.objects[b].charges == 1).unwrap();
+    assert!(first <= 128);
+    let n = common::run_until(&mut w, 200, |w| !w.party[0].lamp).unwrap();
+    assert_eq!(n, 128, "the next charge 128 ticks later, the last: off");
+    assert_eq!(w.level.objects[b].charges, 0);
+    assert!(!w.lamp_button(0), "a flat battery doesn't switch it on");
+    // off at any time
+    w.level.objects[b].charges = 10;
+    assert!(w.lamp_button(0) && w.lamp_button(0));
+    assert!(!w.party[0].lamp);
+    // the battery taken away: off on the next tick
+    assert!(w.lamp_button(0));
+    w.party[0].slots[3] = None;
+    w.step();
+    assert!(!w.party[0].lamp);
+}
+
+/// The head lamp's beam (D-W18, D-W19; `crate::lamp`): the leader's aim is the floor point
+/// under the pointer in any cursor mode; the beam falls there, at most 8 cells out (further,
+/// on that circle along the line to the pointer) and short of the first wall on the way. Its
+/// spot grows and fades with distance: near the feet the cell under it is bright; 4.5 cells
+/// out a dim pool about 2 cells across. In examine or attack/use mode the idle leader turns
+/// toward the beam, its visor looking at it; otherwise it doesn't turn.
+#[test]
+fn the_beam_follows_the_pointer() {
+    let Some(mut w) =
+        squad_in_room(24, 12, [(3.5, 5.5), (1.5, 1.5), (1.5, 2.5), (2.5, 1.5)])
+    else {
+        return;
+    };
+    give(&mut w, 0, "tbattery", 3, json!({"charges": 50, "max": 50}));
+    assert!(w.lamp_button(0));
+    w.party[0].body.facing = 0;
+    let cell = |p: (i32, i32)| (p.0 >> 8, p.1 >> 8);
+    // 1.5 cells out: the cell under it bright, its neighbour dark
+    // (the light is recomputed at the start of a tick: it shows the beam a tick later)
+    w.aim_lamp(true, Some((5.0, 5.5)));
+    w.step();
+    w.step();
+    assert_eq!(w.party[0].beam, (at(5.0), at(5.5)), "on the exact point");
+    assert_eq!((w.level.light(5, 5), w.level.light(7, 5)), (2, 0));
+    // 4.5 cells out: a dim pool, raised a step, about 2 cells round
+    w.aim_lamp(true, Some((8.0, 5.5)));
+    w.step();
+    w.step();
+    let c = cell(w.party[0].beam);
+    assert_eq!(c, (8, 5));
+    let row: Vec<u8> = (5..=11).map(|x| w.level.light(x, 5)).collect();
+    // radius 1.99 (+0.35 soft edge) round x 8.0: centres 6.5 … 9.5 inside, 10.5 not
+    assert_eq!(row, [0, 1, 1, 1, 1, 0, 0], "x 5..=11");
+    assert_eq!(w.level.light(8, 7), 1);
+    // past the reach: on the 8-cell circle toward the pointer
+    w.aim_lamp(true, Some((23.5, 5.5)));
+    w.step();
+    let b = w.party[0].beam;
+    assert_eq!((b.0, b.1), (at(3.5 + 8.0), at(5.5)), "8 cells out on the line");
+    // a wall on the way: short of it
+    w.level.tiles[5 * 24 + 9].block_west = true;
+    w.aim_lamp(true, Some((11.5, 5.5)));
+    w.step();
+    w.step();
+    let b = w.party[0].beam;
+    assert!(b.0 < at(9.0) && b.0 > at(8.5), "short of the wall at x 9: {:x}", b.0);
+    assert_eq!(w.level.light(9, 5), 0, "nothing past the wall");
+    // it turned east toward the beam, its visor looking straight at it
+    for _ in 0..4 {
+        w.step();
+    }
+    assert!(matches!(w.party[0].body.facing, 1..=3), "turned toward the beam");
+    assert_eq!(w.party[0].visor_facing, Some(2));
+    // no aiming mode: the beam follows, the leader doesn't turn; off the world it stays
+    let facing = w.party[0].body.facing;
+    w.aim_lamp(false, Some((3.5, 9.5)));
+    w.step();
+    assert_eq!(w.party[0].beam, (at(3.5), at(9.5)));
+    assert_eq!(w.party[0].visor_facing, None);
+    assert_eq!(w.party[0].body.facing, facing);
+    w.aim_lamp(false, None);
+    w.step();
+    assert_eq!(w.party[0].beam, (at(3.5), at(9.5)));
+}

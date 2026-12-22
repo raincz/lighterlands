@@ -63,24 +63,35 @@ fn stops_at_walls() {
     assert!(w.party[0].body.x < x + 40 * CELL);
 }
 
-/// Bumping into stairs takes the member to their destination, at its landing spot.
+/// Bumping into stairs (movement.md, When blocked: Stairs): the member stands in them at
+/// the stairs frame's spot (frame 3: + (0x70, 0x10)) and climbs, script `$0B` from the entry
+/// for that frame (facing 6, a stand, then the climb down from the front, frames 48-53), and
+/// the climb's end takes it to the destination, at its landing spot.
 #[test]
 fn stairs_change_level() {
     let Some(d) = data() else { return };
     let mut w = World::new(d, 0);
     let st = w.level.objects.iter().position(|o| o.id == 10029).unwrap();
     let (sx, sy) = (w.level.objects[st].x, w.level.objects[st].y);
+    assert_eq!(w.level.objects[st].frame & 3, 3);
     let (dl, dx, dy) = w.level.objects[st].destination().unwrap();
     // start two cells south of the stairs and walk north into them
     let (x, y) = w.free_spot_near(sx, sy + 2 * CELL).unwrap();
     w.spawn_wizard(0, x, y);
     w.order_walk(0, sx, sy);
+    let mut climbed = Vec::new();
     for _ in 0..100 {
         w.step();
         if w.level.index != 0 {
             break;
         }
+        let m = &w.party[0];
+        if m.climb.is_some() {
+            assert_eq!((m.body.x, m.body.y), (sx + 0x70, sy + 0x10), "in the stairs");
+            climbed.push(m.body.frame);
+        }
     }
+    assert_eq!(climbed, [2, 0, 48, 49, 50, 51, 52, 53], "the climb down");
     assert_eq!(w.level.index, dl);
     assert_eq!(w.party[0].level, dl);
     let b = &w.party[0].body;

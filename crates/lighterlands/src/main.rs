@@ -215,6 +215,11 @@
 //!   --torch: a new full torch, lit, into the leader's hand
 //!   --douse: a LIGHT spell on the leader, paused by DOUSE LIGHT (D-C40: the panel's flame
 //!             with the pause sign)
+//!   --read ID[:N]: sign ID's message opens at start, as a click on it would (Shadoworlds: its
+//!             terminal with N characters typed; all when N is left out)
+//!   --lamp X,Y: Shadoworlds: the leader's head lamp on (a charged battery given if it has
+//!             none), its beam aimed at the cell X,Y as the examine cursor would aim it; the
+//!             wizard's own light goes out, so the beam shows alone
 //!   --pocket: coins (gold, silver, copper) and keys put away in the leader's purse and
 //!             keyring (CHEST STORAGE's; with --sheet-tab purse or keyring to show them)
 //!   --yaw DEG: the shot's view turned DEG degrees (as Q/E turn it)
@@ -323,6 +328,10 @@ struct Args {
     /// A new lit torch into the leader's hand.
     torch: bool,
     douse: bool,
+    /// The leader's head lamp on, aimed at this cell (`--lamp X,Y`).
+    lamp: Option<(i32, i32)>,
+    /// A sign's message open at start, with this many characters typed (`--read ID[:N]`).
+    read: Option<(u16, Option<usize>)>,
     pocket: bool,
     /// The tactical action open at start (`--tactics`; in a shot with sample orders).
     tactics: bool,
@@ -506,6 +515,19 @@ fn parse_args() -> Result<Args> {
             }
             "--torch" => a.torch = true,
             "--douse" => a.douse = true,
+            "--read" => {
+                let s = v()?;
+                let (id, n) = match s.split_once(':') {
+                    Some((id, n)) => (id.parse()?, Some(n.parse()?)),
+                    None => (s.parse()?, None),
+                };
+                a.read = Some((id, n));
+            }
+            "--lamp" => {
+                let s = v()?;
+                let (x, y) = s.split_once(',').context("--lamp X,Y")?;
+                a.lamp = Some((x.parse()?, y.parse()?));
+            }
             "--pocket" => a.pocket = true,
             "--yaw" => a.yaw = Some(v()?.parse::<f32>()?.to_radians()),
             "--mount" => {
@@ -792,6 +814,19 @@ fn run() -> Result<()> {
                     (l, ll_sim::items::Place::Pocket(usize::MAX)),
                 );
             }
+        }
+    }
+    if let Some(c) = args.lamp.filter(|_| !world.party.is_empty() && world.has_lamps()) {
+        let l = world.leader;
+        world.party[l].body.lit = false;
+        if !world.lamp_button(l) {
+            let slot = (0..16).find(|&s| world.slot(l, s).is_none()).unwrap_or(15);
+            world.give_new_item(l, "tbattery", slot, serde_json::json!({"charges": 50, "max": 50}));
+            world.lamp_button(l);
+        }
+        world.aim_lamp(true, Some((c.0 as f32 + 0.5, c.1 as f32 + 0.5)));
+        for _ in 0..4 {
+            world.step();
         }
     }
     if args.douse && !world.party.is_empty() {
@@ -1210,17 +1245,34 @@ fn run() -> Result<()> {
                         .or_else(|| at.light_hint(c))
                         .or_else(|| at.panel_hint(c, mode))
                 });
+                // `--read ID[:N]`: the sign's message, as the window shows it (Shadoworlds: its
+                // terminal with N characters typed, D-W20)
+                let read_shown = args.read.and_then(|(id, n)| {
+                    let i = world.level.objects.iter().position(|o| o.id == id)?;
+                    let lines = world.message(i)?.to_vec();
+                    let st = if world.data.game == Game::Shadoworlds {
+                        ui::Style::Terminal {
+                            look: ui::SignLook::TERMINAL,
+                            typed: n.unwrap_or(usize::MAX),
+                        }
+                    } else {
+                        let (cx, cy) = world.level.objects[i].cell();
+                        hud.sign_style(pal, world.level.light(cx, cy) == 0)
+                    };
+                    Some((lines, st))
+                });
                 let v = View {
                     held,
                     menu: (args.wizard && party_open.is_none()).then(|| match &picked {
                         Some((l, st)) => (&l[..], *st),
                         None => (&lines[..], menu_style(args.tool, has_magic(&world), None)),
                     }),
-                    // (the game over's menu stands in its place)
+                    // (the game over's menu stands in its place); a sign read (`--read`)
                     message: game_over
                         .as_deref()
                         .filter(|_| !menu.is_open())
-                        .map(|l| (l, hud.sign_style(pal, false))),
+                        .map(|l| (l, hud.sign_style(pal, false)))
+                        .or(read_shown.as_ref().map(|(l, st)| (&l[..], *st))),
                     cursor: None,
                     menu_band: panels.as_ref().and_then(|p| menu_band(p, &sheets, size)),
                     scale: sc.plaque,
@@ -1295,6 +1347,7 @@ fn run() -> Result<()> {
         tactics: tactics_open.then(tactics::Plan::default),
         shown: None,
         shown_sign: None,
+        typed: None,
         tool: args_tool,
         open_at_start: open,
         held,
@@ -1331,6 +1384,14 @@ fn run() -> Result<()> {
         spawn: None,
     };
     app.follow_held();
+    if let Some((id, n)) = app.args.read {
+        let i = app.world.level.objects.iter().position(|o| o.id == id);
+        let i = i.with_context(|| format!("--read: no object {id} on this level"))?;
+        app.read(i);
+        if app.typed.is_some() {
+            app.typed = Some(n.unwrap_or(usize::MAX).min(app.message_chars()) as f32);
+        }
+    }
     // the intro before the main menu (none with --no-intro, nor for a game set up by flags);
     // --cinema plays its sequence instead
     match &args_cinema {
@@ -1505,6 +1566,9 @@ struct App {
     /// For a sign's message: the level's palette and whether the sign's cell is dark (it
     /// shows in retail's box, `Hud::sign_style`); None: an inspection, on our plaque.
     shown_sign: Option<(u16, bool)>,
+    /// A Shadoworlds sign's message types itself out: the characters typed so far (D-W20);
+    /// None: shown whole.
+    typed: Option<f32>,
     /// The wizard's cursor tool; None is the normal cursor.
     tool: Option<Tool>,
     /// The sheets to open once the window is up (`--inventory`, `--open`).
@@ -2811,11 +2875,22 @@ impl App {
                 .world
                 .party
                 .get(shown)
-                .is_none_or(|mb| !mb.alive() || mb.fall.is_some())
+                .is_none_or(|mb| !mb.alive() || mb.passing())
             {
                 self.close_screen();
             }
         }
+        // the head lamp's aim (Shadoworlds): the pointer over the world puts the beam's aim
+        // on the cell under it, if the leader sees it, in any cursor mode (D-W18); in the
+        // examine and attack/use modes the idle leader also turns toward it (retail's)
+        let free = self.playing() && !self.menu.is_open() && self.party_screen.is_none();
+        let aiming = free && matches!(self.mode(), Some(Mode::AttackUse | Mode::Examine));
+        let point = self.world_cursor().filter(|_| free).map(|(size, c)| {
+            let p = ll_input::view_point(&self.world, &self.cam, size, c);
+            (p.x, p.y)
+        });
+        self.world.aim_lamp(aiming, point);
+        self.type_message(dt);
         // the world runs at a fixed tick: the game's retail rate times TICK RATE
         if !paused {
             self.acc += dt;
@@ -3190,6 +3265,7 @@ impl App {
         self.menu.close();
         self.shown = None;
         self.shown_sign = None;
+        self.typed = None;
         self.held = None;
         self.held_item = None;
         self.drag = None;
@@ -3516,6 +3592,8 @@ impl App {
 
     /// Show sign `i`'s message (if it has one), as retail does: in the level palette's box,
     /// all dark when the sign's cell is dark (`msg_dark` `$1C1E`, docs/ui.md, Messages).
+    /// Shadoworlds' signs are terminals (D-W20): the text types itself out in the message
+    /// box, readable whatever the light (a monitor lights itself).
     fn read(&mut self, i: usize) {
         let Some(lines) = self.world.message(i) else {
             return;
@@ -3524,6 +3602,58 @@ impl App {
         let (cx, cy) = self.world.level.objects[i].cell();
         let pal = self.world.data.levels[self.world.level.index].palette;
         self.shown_sign = Some((pal, self.world.level.light(cx, cy) == 0));
+        self.typed = (self.world.data.game == Game::Shadoworlds).then_some(0.0);
+    }
+
+    /// A click or Enter on the message: a terminal still typing shows the rest at once (ours;
+    /// retail's typing takes no input), else the message closes. False with no message.
+    fn message_click(&mut self) -> bool {
+        if self.shown.is_none() {
+            return false;
+        }
+        let total = self.message_chars();
+        match self.typed {
+            Some(t) if (t as usize) < total => self.typed = Some(total as f32),
+            _ => {
+                self.shown = None;
+                self.typed = None;
+            }
+        }
+        true
+    }
+
+    /// The characters of the message shown (what a terminal types).
+    fn message_chars(&self) -> usize {
+        self.shown
+            .as_ref()
+            .map_or(0, |l| l.iter().map(|l| l.chars().count()).sum())
+    }
+
+    /// Every frame: a terminal types on, its key sound with each new character
+    /// (`text_box_print`, sfx `$0B`).
+    fn type_message(&mut self, dt: f32) {
+        /// Characters a second. The Amiga code waits 2 vblanks a character (`$3152`: 25 a
+        /// second on PAL), which looked far too fast to the user against footage of the DOS
+        /// version (D-W20); slowed to this.
+        const TYPE_RATE: f32 = 12.0;
+        let total = self.message_chars() as f32;
+        let Some(t) = self.typed.filter(|_| self.shown.is_some()) else {
+            return;
+        };
+        if t >= total {
+            return;
+        }
+        let next = (t + dt * TYPE_RATE).min(total);
+        if next.floor() > t.floor() {
+            let l = self.world.leader;
+            let at = self
+                .world
+                .party
+                .get(l)
+                .map_or((0, 0), |m| (m.body.x, m.body.y));
+            self.world.play_sound(ll_sim::sound::Sound::TypeKey, at);
+        }
+        self.typed = Some(next);
     }
 
     /// While a click would cast (the attack/use cursor with a spell item, or the context
@@ -3596,7 +3726,7 @@ impl App {
             self.game_over_menu();
             return;
         }
-        if self.shown.take().is_some() {
+        if self.message_click() {
             return;
         }
         let (Some(st), Some(c)) = (&self.state, self.cursor) else {
@@ -3679,6 +3809,7 @@ impl App {
                 if let Some(lines) = lines {
                     self.shown = Some(lines);
                     self.shown_sign = None;
+                    self.typed = None;
                 }
             }
             Some(Tool::Spawn) => {
@@ -4888,9 +5019,7 @@ impl App {
         }
         match code {
             KeyCode::Enter | KeyCode::NumpadEnter => {
-                if self.shown.is_some() {
-                    self.shown = None;
-                }
+                self.message_click();
                 return;
             }
             // Esc closes what is open, one thing per press; with nothing left it asks whether
@@ -5006,6 +5135,9 @@ impl App {
             }
             Action::Torch if playing && !repeat => {
                 self.world.light_button(self.world.leader);
+            }
+            Action::Lamp if playing && !repeat => {
+                self.world.lamp_button(self.world.leader);
             }
             Action::Tactical
                 if playing && !repeat && !self.game_over() && self.settings.tactical_action() =>
@@ -5518,12 +5650,25 @@ impl ApplicationHandler for App {
                 s.hud.set_scale(sc.plaque);
                 let pal = self.world.data.levels[self.world.level.index].palette;
                 let message = match &over {
-                    // the game over: retail's message box, always readable (`$17E36`)
+                    // the game over: retail's message box, always readable (`$17E36`;
+                    // Shadoworlds' terminal box, `$1ABD2`)
+                    Some(l) if self.world.data.game == Game::Shadoworlds => Some((
+                        &l[..],
+                        ui::Style::Terminal {
+                            look: ui::SignLook::TERMINAL,
+                            typed: usize::MAX,
+                        },
+                    )),
                     Some(l) => Some((&l[..], s.hud.sign_style(pal, false))),
                     None => self.shown.as_deref().map(|l| {
-                        let style = match self.shown_sign {
-                            Some((pal, dark)) => s.hud.sign_style(pal, dark),
-                            None => ui::Style::Plaque,
+                        let style = match (self.shown_sign, self.typed) {
+                            // a terminal lights itself (D-W20)
+                            (Some(_), Some(t)) => ui::Style::Terminal {
+                                look: ui::SignLook::TERMINAL,
+                                typed: t as usize,
+                            },
+                            (Some((pal, dark)), None) => s.hud.sign_style(pal, dark),
+                            (None, _) => ui::Style::Plaque,
                         };
                         (l, style)
                     }),

@@ -103,7 +103,11 @@ pub type Result<T> = std::result::Result<T, Error>;
 ///      Lyncher's, the Minotaur's, the mummy's ...), `fixed` like poses past the banks.
 /// 55 = Shadoworlds' teleporter loops 3 frames, not Shadowlands' 4, and its type 7 has its
 ///      own archetype `column` with a `cycle` `span` (the specimen tanks, frames 9–11).
-pub const BAKE_FORMAT: u32 = 55;
+/// 56 = Shadoworlds' light strips (type 62) have their own archetype `strip`, looping their
+///      4 frames (their flicker).
+/// 57 = Shadoworlds' stasis pods (type 78) are no longer monsters: archetype `pod`, the `pod`
+///      behaviour (their own tick), no monster record.
+pub const BAKE_FORMAT: u32 = 57;
 
 pub(crate) fn be32(d: &[u8], off: usize) -> Result<u32> {
     d.get(off..off + 4)

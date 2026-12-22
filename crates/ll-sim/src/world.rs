@@ -163,6 +163,10 @@ pub struct Object {
     pub signalled: bool,
     /// Frame animation in progress (doors, levers, bricks): +1 / −1 frame per tick, 0 idle.
     pub door_step: i8,
+    /// A stasis pod's counters (`teggs` record `+0x28`, `+0x2A`): its wobble phase, and the
+    /// pod ticks its cell has been lit (while dormant) or its hatch step (while hatching).
+    #[serde(default)]
+    pub pod: [u8; 2],
     /// Swinging doors (tdoor): the closed frame (0: standing in the west edge, 2: in the
     /// north edge). The door swings on the hinge at its cell's corner (x, y) to the other one.
     pub door_closed: u16,
@@ -334,6 +338,7 @@ impl Object {
             touched: false,
             signalled: false,
             door_step: 0,
+            pod: [0, 0],
             door_closed: 0,
             invisible: false,
             extent: (0, 0),
@@ -547,6 +552,9 @@ pub struct World {
     /// it): the pack never shifts; the hand takes items from their slots and puts them back
     /// (`World::rotate_ring`, `World::hand_out`).
     pub fixed_ring: bool,
+    /// The leader's cursor is in an aiming mode (examine, attack/use): its head lamp's beam
+    /// follows the pointer (`World::aim_lamp`; set by the front end, not saved).
+    pub lamp_aiming: bool,
     /// DOUSE LIGHT (an Enhancement; off here, retail's, unless the front end sets it): the
     /// light button held with no torch in hand puts out the member's own lights
     /// (`World::light_button`, `World::douse`, D-C40).
@@ -637,6 +645,7 @@ impl World {
             pathfinding: true,
             balance: Balance::default(),
             fixed_ring: false,
+            lamp_aiming: false,
             douse_light: false,
             danger_top: std::sync::OnceLock::new(),
             read: None,
@@ -1015,6 +1024,7 @@ impl World {
         }
         self.party_life_tick();
         self.party_tick();
+        self.lamp_tick();
         self.carry_sync();
         self.thrown_tick();
         self.update_objects();
@@ -1078,6 +1088,8 @@ impl World {
                 ));
             }
         }
+        // the head lamps' beams (`crate::lamp`)
+        self.lamp_lights(&mut out);
         out
     }
 
@@ -1191,6 +1203,8 @@ impl World {
                 }
                 ai.countdown = ai.period;
                 self.monster_tick(i, scripts[i].as_ref());
+            } else if self.level.objects[i].beh.pod {
+                self.pod_tick(i);
             } else if let Some(c) = self.level.objects[i].beh.cycle {
                 // frame loops: torch flames, teleporters, fountains, altar bowls
                 let o = &mut self.level.objects[i];
@@ -1209,6 +1223,51 @@ impl World {
                     o.frame = (o.frame & !3) | ((phase + 1) % c.len.max(1)) as u16;
                 }
             }
+        }
+    }
+
+    /// A stasis pod's tick (`teggs+$A4`; the rules' `pods`), every `period` game ticks.
+    /// Empty (the last hatch frame): nothing. Hatching: the next hatch frame; at the empty
+    /// one the hatch sound and the alien (`pod_spawn_alien` `$181BC`). Dormant: the next
+    /// wobble frame, and the lit count: up by one while its cell is dim or bright, else back
+    /// to 0; reaching `lit_ticks` it starts hatching.
+    fn pod_tick(&mut self, i: usize) {
+        let Some(p) = self.rules.rules().pods.clone() else {
+            return;
+        };
+        if !self.tick.is_multiple_of(p.period.max(1)) {
+            return;
+        }
+        let empty = p.hatch.last().copied().unwrap_or(p.hatch_frame);
+        let o = &mut self.level.objects[i];
+        if o.frame == empty {
+            return;
+        }
+        if o.frame >= p.hatch_frame {
+            let k = o.pod[1] as usize;
+            o.frame = p.hatch.get(k).copied().unwrap_or(empty);
+            o.pod[1] = o.pod[1].saturating_add(1);
+            if o.frame == empty {
+                let (x, y) = (o.x, o.y);
+                self.sound(Sound::PodHatch, (x, y));
+                self.place(
+                    &p.alien,
+                    x + p.alien_at[0],
+                    y + p.alien_at[1],
+                    p.alien_params.clone(),
+                );
+            }
+            return;
+        }
+        o.pod[0] = (o.pod[0] + 1) % p.wobble.len().max(1) as u8;
+        o.frame = p.wobble.get(o.pod[0] as usize).copied().unwrap_or(0);
+        let (cx, cy) = (o.x.div_euclid(CELL), o.y.div_euclid(CELL));
+        let lit = self.level.light(cx, cy) != 0;
+        let o = &mut self.level.objects[i];
+        o.pod[1] = if lit { o.pod[1].saturating_add(1) } else { 0 };
+        if o.pod[1] >= p.lit_ticks {
+            o.pod[1] = 0;
+            o.frame = p.hatch_frame;
         }
     }
 
@@ -1365,7 +1424,7 @@ impl World {
             if mb.level == here
                 && !mb.body.hidden
                 && mb.body.transit == 0
-                && mb.fall.is_none()
+                && !mb.passing()
                 && collision::overlap(
                     at,
                     half,

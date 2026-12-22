@@ -24,7 +24,8 @@
 //! indices, which show in the strip's own palette under its copper split, so they are
 //! recoloured index for index (`Strip::icon`).
 //!
-//! Not drawn: the head lamp's lens and lit face (the sim has no head lamp yet).
+//! While a member's head lamp is on (`Member::lamp`) its face is the lamp face and the lens
+//! sits on its helmet (`panel_face_draw` `$143E2`; the strip, What a face panel shows).
 
 use crate::cursor::Held;
 use crate::damage::{self, Badge, Badges};
@@ -83,6 +84,9 @@ struct PanelSpec {
     mic: MicSpec,
     helmet: HelmetSpec,
     shoulder: ShoulderSpec,
+    /// The head lamp's lens on the helmet.
+    #[serde(default)]
+    lens: Option<LensSpec>,
     name: NameSpec,
     boxes: Vec<BoxSpec>,
     silhouette_colour: usize,
@@ -96,6 +100,15 @@ struct FaceSpec {
     at: Pt,
     image: String,
     dead: String,
+    /// The face while the head lamp is on.
+    #[serde(default)]
+    lamp: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct LensSpec {
+    at: Pt,
+    image: String,
 }
 
 #[derive(Deserialize)]
@@ -502,10 +515,10 @@ impl Strip {
         c.fill(o.0, o.1, pw, ph, clear);
         let p = &self.spec.panel;
         if !away {
-            let face = if dead {
-                p.face.dead.clone()
-            } else {
-                p.face.image.clone()
+            let face = match &p.face.lamp {
+                _ if dead => p.face.dead.clone(),
+                Some(lamp) if mb.lamp => lamp.clone(),
+                _ => p.face.image.clone(),
             };
             let at = p.face.at;
             self.put(c, &face, art, o, at);
@@ -540,6 +553,15 @@ impl Strip {
         let p = &self.spec.panel;
         if !away && p.shoulder.members.contains(&art) {
             let (img, at) = (p.shoulder.image.clone(), p.shoulder.at);
+            self.put(c, &img, art, o, at);
+        }
+        // the head lamp's lens, after the shoulder (`$14536`)
+        if let Some(l) = &self.spec.panel.lens
+            && !away
+            && !dead
+            && mb.lamp
+        {
+            let (img, at) = (l.image.clone(), l.at);
             self.put(c, &img, art, o, at);
         }
         let p = &self.spec.panel;
@@ -768,8 +790,8 @@ pub(crate) fn damage_badge(sheet: &mut Sheet, d: &DamageSpec, v: u32) -> Option<
     Some(c)
 }
 
-/// What the figure's part for button `b` does, for its hover hint (the head's examine; its
-/// held head lamp isn't modelled yet).
+/// What the figure's part for button `b` does, for its hover hint (the head's examine, held
+/// its head lamp).
 pub fn button_hint(world: &World, b: Button) -> &'static str {
     match b {
         Button::RingForward => world.ring_arrow_hint(true),
@@ -778,7 +800,7 @@ pub fn button_hint(world: &World, b: Button) -> &'static str {
         Button::Formation => "LEAD THE PARTY",
         Button::AttackUse => "ATTACK OR USE",
         Button::Take => "TAKE OR OPERATE",
-        Button::Head => "EXAMINE",
+        Button::Head => "EXAMINE\nHOLD: HEAD LAMP",
     }
 }
 

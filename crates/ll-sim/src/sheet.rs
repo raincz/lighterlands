@@ -221,8 +221,9 @@ impl World {
                 Life::Alive => {}
             }
             let mb = &self.party[m];
-            // a member at HP 0 starts dying, unless it is falling (combat.md, Dying)
-            if mb.sheet.hp <= 0 && !mb.powers.invulnerable && mb.fall.is_none() {
+            // a member at HP 0 starts dying, unless it is falling or climbing (combat.md,
+            // Dying)
+            if mb.sheet.hp <= 0 && !mb.powers.invulnerable && !mb.passing() {
                 let t = self
                     .member_script_ticks(DEATH_SCRIPT, 2)
                     .unwrap_or(self.rules.rules().party.death_ticks)

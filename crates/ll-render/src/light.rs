@@ -43,6 +43,8 @@ pub fn tint(kind: LightKind) -> [f32; 3] {
         LightKind::Lamp => [0.76, 0.88, 1.0],
         LightKind::Spell => [1.0, 0.78, 0.5],
         LightKind::Mark => [0.8, 0.88, 1.0],
+        // a head lamp's white electric light
+        LightKind::Beam => [0.86, 0.93, 1.0],
     }
 }
 
@@ -147,6 +149,7 @@ fn owner_seed(o: LightOwner) -> u32 {
         LightOwner::Object(i) => i as u32,
         LightOwner::Member(k) => 0x1000_0000 | k as u32,
         LightOwner::Spell(k) => 0x2000_0000 | k as u32,
+        LightOwner::Lamp(k) => 0x3000_0000 | k as u32,
     }
 }
 
@@ -187,6 +190,21 @@ pub fn drawn_sources(world: &World, alpha: f32) -> Vec<LightSource> {
         let member = match s.owner {
             LightOwner::Member(k) | LightOwner::Spell(k) => Some(k),
             LightOwner::Object(i) => carrier.get(&i).copied(),
+            // a head-lamp beam shines at its beam point, moved between its last two (as a
+            // member is), its spot sized by its distance from the member as drawn
+            LightOwner::Lamp(k) => {
+                if let Some(m) = world.party.get(k) {
+                    let t = alpha.clamp(0.0, 1.0);
+                    let lerp = |a: i32, b: i32| a as f32 + (b - a) as f32 * t;
+                    let (bx, by) = (lerp(m.beam_prev.0, m.beam.0), lerp(m.beam_prev.1, m.beam.1));
+                    let (mx, my) = crate::drawn_at(m, alpha);
+                    let d = ((bx - mx as f32).powi(2) + (by - my as f32).powi(2)).sqrt();
+                    s.at = (bx / CELL as f32, by / CELL as f32);
+                    s.cell = (s.at.0.floor() as i32, s.at.1.floor() as i32);
+                    s.shape = world.beam_spot(d / CELL as f32);
+                }
+                None
+            }
         };
         if let Some(m) = member.and_then(|k| world.party.get(k)) {
             let (x, y) = crate::drawn_at(m, alpha);

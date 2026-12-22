@@ -294,9 +294,10 @@ fn the_ending_lock() {
 /// Shadoworlds' own tick loops (`games::shadoworlds::behaviour`): the specimen tanks (type 7
 /// `tcolumn` at frames 9–11, file 06 has five) loop 9 → 10 → 11 while the rest of the
 /// furniture of that type stands still; the teleporters loop 3 frames (`ttele+$80`, `cmpi
-/// #3`), never Shadowlands' 4th, which this module has no picture for.
+/// #3`), never Shadowlands' 4th, which this module has no picture for; the light strips
+/// loop their 4 frames.
 #[test]
-fn tanks_bubble_and_teleporters_loop_three_frames() {
+fn tanks_bubble_strips_flicker_and_teleporters_loop_three_frames() {
     let Some(d) = data() else { return };
     let mut w = World::new(d.clone(), 5);
     let cols: Vec<(usize, u16)> = w
@@ -341,4 +342,88 @@ fn tanks_bubble_and_teleporters_loop_three_frames() {
         frames.insert(w.level.objects[t].frame);
     }
     assert_eq!(frames.into_iter().collect::<Vec<_>>(), [0, 1, 2]);
+    // the light strips flicker (`tstrip+$B8`): file 05's shown strip 10616 (frame 4, the
+    // other slant) runs 4, 5, 6, 7 and keeps its slant
+    let mut w = World::new(d.clone(), 4);
+    let s = (0..w.level.objects.len())
+        .find(|&i| w.level.objects[i].id == 10616)
+        .unwrap();
+    let mut frames = std::collections::BTreeSet::new();
+    for _ in 0..8 {
+        w.step();
+        frames.insert(w.level.objects[s].frame);
+    }
+    assert_eq!(frames.into_iter().collect::<Vec<_>>(), [4, 5, 6, 7]);
+}
+
+/// shadoworlds-mechanics.md "Stasis pods" (`teggs+$A4`, the rules' `pods`; R1-3, R2-4): file
+/// 06's pods are props, not monsters. In the dark each wobbles 0-1-2-1, a frame every 2nd
+/// game tick. Lit, it hatches after 10 lit pod ticks (frames 3, 4 … for 13 pod ticks) into
+/// the empty frame 5 with the hatch sound, and the alien (HP 40, attack 3, no ranged attack,
+/// the whole level its territory) stands at (x − $40, y + $40): about 46 game ticks after the
+/// first light, as measured. The empty pod stays empty.
+#[test]
+fn pods_wobble_in_the_dark_and_hatch_in_the_light() {
+    let Some(d) = data() else { return };
+    let mut w = World::new(d, 5);
+    let pods: Vec<usize> = (0..w.level.objects.len())
+        .filter(|&i| w.level.objects[i].type_name == "teggs")
+        .collect();
+    assert_eq!(pods.len(), 10, "file 06's pods");
+    for &i in &pods {
+        let o = &w.level.objects[i];
+        assert!(o.monster.is_none() && o.beh.pod && o.beh.solid);
+    }
+    // a dark pod: find one whose cell is dark and stays so
+    let p = *pods
+        .iter()
+        .find(|&&i| {
+            let o = &w.level.objects[i];
+            w.level.light(o.x.div_euclid(CELL), o.y.div_euclid(CELL)) == 0
+        })
+        .expect("a pod in the dark");
+    let mut frames = Vec::new();
+    for _ in 0..16 {
+        w.step();
+        let f = w.level.objects[p].frame;
+        if frames.last() != Some(&f) {
+            frames.push(f);
+        }
+    }
+    assert!(
+        frames.windows(4).any(|s| s == [0, 1, 2, 1] || s == [1, 2, 1, 0] || s == [2, 1, 0, 1]),
+        "wobbles: {frames:?}"
+    );
+    assert!(frames.iter().all(|&f| f <= 2));
+    // light it: a torch on its cell
+    let (x, y) = (w.level.objects[p].x, w.level.objects[p].y);
+    w.place("ttorch", x, y, serde_json::json!({"glow": {"intensity": 36}, "charges": 5000}));
+    assert_ne!(w.level.light(x.div_euclid(CELL), y.div_euclid(CELL)), 0);
+    let before = w.level.objects.len();
+    w.take_sounds();
+    let mut heard = false;
+    let t = (1..=200)
+        .find(|_| {
+            w.step();
+            heard |= w
+                .take_sounds()
+                .iter()
+                .any(|c| c.sound == ll_sim::sound::Sound::PodHatch);
+            w.level.objects[p].frame == 5
+        })
+        .expect("hatched");
+    assert!(heard, "the hatch sound");
+    assert!((40..=50).contains(&t), "hatched {t} ticks after the light");
+    let a = (before..w.level.objects.len())
+        .find(|&i| w.level.objects[i].type_name == "tfireman")
+        .expect("the alien");
+    let o = &w.level.objects[a];
+    assert_eq!((o.x, o.y), (x - 0x40, y + 0x40));
+    let ai = o.monster.as_ref().unwrap();
+    assert_eq!((ai.hp, ai.attack, ai.ranged), (40, 3, false));
+    assert!(ai.in_territory(0, 0) && ai.in_territory(62 * CELL, 62 * CELL));
+    for _ in 0..50 {
+        w.step();
+    }
+    assert_eq!(w.level.objects[p].frame, 5, "stays empty");
 }

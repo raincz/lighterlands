@@ -437,11 +437,12 @@ fn vs_sprite(@builtin(vertex_index) vi: u32, s: SpriteIn) -> SpriteOut {
         world = place(mode, s.anchor, px, s.extra.y);
         o.clip = g.view_proj * vec4<f32>(world, 1.0);
     }
-    if (mode == 10 && s.extra.y < 0.001) {
-        // a floor fixture (pressure plate, pit, exit) never hides what stands on the floor:
-        // its cell reaches nearer the camera than a figure standing in it, so its depth is
-        // pushed a quarter cell back along the view (the floor itself writes none; a wall in
-        // front of it still hides it)
+    if (mode == 10) {
+        // a floor fixture (pressure plate, pit, exit) or a flat picture on the floor (low,
+        // descending stairs) never hides what stands on the floor: its cell reaches nearer
+        // the camera than a figure standing in it (a member climbing down the stairs stands
+        // in theirs), so its depth is pushed a quarter cell back along the view (the floor
+        // itself writes none; a wall in front of it still hides it)
         let to_cam = g.cam_back.xyz * 0.8660254 + vec3<f32>(0.0, 0.5, 0.0);
         o.clip.z = (g.view_proj * vec4<f32>(world - to_cam * 0.25, 1.0)).z;
     }

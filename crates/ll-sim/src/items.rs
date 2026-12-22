@@ -771,7 +771,7 @@ impl World {
         if swinging
             || mb.cast.is_some()
             || mb.acting.is_some()
-            || mb.fall.is_some()
+            || mb.passing()
             || mb.body.transit != 0
             || mb.body.frozen
         {

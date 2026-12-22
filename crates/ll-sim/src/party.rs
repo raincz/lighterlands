@@ -76,6 +76,24 @@ pub struct Member {
     pub step: i32,
     /// Falling through a pit (script `$10`): where it lands and the fall's ticks so far.
     pub fall: Option<Fall>,
+    /// Climbing stairs (script `$0B`): where it lands when the climb ends.
+    #[serde(default)]
+    pub climb: Option<(usize, i32, i32)>,
+    /// Shadoworlds' head lamp is on (ctrl `+0x2A` bit 7; `crate::lamp`).
+    #[serde(default)]
+    pub lamp: bool,
+    /// The lamp's beam point, where it was a tick ago (the picture moves it between them),
+    /// and its aim, in position units (ctrl `+0xA2`, `+0xA6`; `crate::lamp`).
+    #[serde(default)]
+    pub beam: (i32, i32),
+    #[serde(default)]
+    pub beam_prev: (i32, i32),
+    #[serde(default)]
+    pub aim: (i32, i32),
+    /// Where the visor looks when it doesn't follow the body: at the beam, for the idle
+    /// leader aiming (`beam_follow_leader` `$DE50`; not saved: set every tick).
+    #[serde(skip)]
+    pub visor_facing: Option<u8>,
     /// The character sheet.
     pub sheet: Sheet,
     /// Alive, dying, dead (bones) or reviving.
@@ -173,6 +191,9 @@ pub struct Fall {
 /// frames, one per member tick; the end event (landing) comes on the tick after the last.
 const FALL_FRAMES: [u16; 5] = [71, 72, 72, 72, 72];
 
+/// The party's stairs script (movement.md, When blocked: Stairs).
+const CLIMB_SCRIPT: u8 = 0x0B;
+
 /// The wizard's light: a full torch's intensity (`$24`).
 pub const WIZARD_LIGHT: u8 = 0x24;
 
@@ -266,6 +287,12 @@ impl Member {
             pending: 0,
             step: RETAIL_STEP,
             fall: None,
+            climb: None,
+            lamp: false,
+            beam: (0, 0),
+            beam_prev: (0, 0),
+            aim: (0, 0),
+            visor_facing: None,
             sheet,
             life: Life::Alive,
             asleep: false,
@@ -334,13 +361,18 @@ impl Member {
     }
 
     /// Busy with something that holds its orders: acting, swinging, casting, falling,
-    /// dying, reviving.
+    /// climbing, dying, reviving.
     pub fn busy(&self) -> bool {
         self.acting.is_some()
             || self.cast.is_some()
             || self.attack.is_some_and(|a| a.swing.is_some())
-            || self.fall.is_some()
+            || self.passing()
             || self.life != Life::Alive
+    }
+
+    /// On its way to another place through a pit or stairs: falling or climbing.
+    pub fn passing(&self) -> bool {
+        self.fall.is_some() || self.climb.is_some()
     }
 }
 
@@ -540,6 +572,10 @@ impl World {
                 self.fall_tick(m);
                 continue;
             }
+            if self.party[m].climb.is_some() {
+                self.climb_tick(m);
+                continue;
+            }
             if !matches!(self.party[m].life, Life::Alive) {
                 continue;
             }
@@ -556,6 +592,9 @@ impl World {
                 continue;
             }
             self.walk_tick(m);
+            if self.party[m].climb.is_some() {
+                continue; // walked into stairs: the climb runs from the next tick
+            }
             self.order_arrival(m);
             if self.party[m].acting.is_some() {
                 continue; // its item script started on arrival
@@ -690,6 +729,40 @@ impl World {
         self.place_member(m, level, x, y);
     }
 
+    /// Member `m` walked into stairs `i` (movement.md, When blocked: Stairs; `$10C18`): it
+    /// stops, stands in the stairs at its frame's spot, faces frame × 2 and plays the climb,
+    /// script `$0B` entered at `+0x1D` = frame × 2 (one entry per stairs frame: up from
+    /// behind, down from the front). It lands at the destination when the climb ends.
+    pub(crate) fn start_climb(&mut self, m: usize, i: usize, dest: (usize, i32, i32)) {
+        /// The member's spot in the stairs by stairs frame (`$10C18`).
+        const SPOT: [(i32, i32); 4] = [(0x20, 0xC0), (-0xD0, 0x30), (0, -0x60), (0x70, 0x10)];
+        let o = &self.level.objects[i];
+        let f = (o.frame & 3) as usize;
+        let (x, y) = (o.x + SPOT[f].0, o.y + SPOT[f].1);
+        let mb = &mut self.party[m];
+        mb.target = None;
+        mb.heading = None;
+        mb.body.x = x;
+        mb.body.y = y;
+        mb.body.facing = (f * 2) as u8;
+        mb.climb = Some(dest);
+        self.start_member_script_at(m, CLIMB_SCRIPT, (f * 2) as u16);
+    }
+
+    /// One tick of a climb: a step of the climb script; its end event lands the member
+    /// (`party_land` `$FF6A` → `$FF84`).
+    fn climb_tick(&mut self, m: usize) {
+        self.member_script_step(m);
+        if self.party[m].body.anim.events & 1 == 0 {
+            return;
+        }
+        let Some((level, x, y)) = self.party[m].climb.take() else {
+            return;
+        };
+        self.start_member_script_at(m, 0, 0);
+        self.place_member(m, level, x, y);
+    }
+
     /// Retail walking (`$1028E`): turn 45° toward the target or take one step, never both.
     fn walk_tick(&mut self, m: usize) {
         let div = self.rules.rules().party.overload_speed_div.max(1);
@@ -769,16 +842,24 @@ impl World {
                 mb.waited = 0;
             }
             Some(Blocker::Object(i)) if self.level.objects[i].beh.transport => {
-                // stairs and exits take the member at once (retail first plays the climb);
-                // a leader the party follows takes the followers along (D-C19)
+                // stairs: the member climbs, landing when the climb ends; an exit takes it
+                // at once; a leader the party follows takes the followers along (D-C19)
                 self.party[m].target = None;
                 // only exits sound (`$10BC2`); stairs are silent
                 if let Some(snd) = self.level.objects[i].beh.sound {
                     self.member_sound(m, snd);
                 }
                 self.follow_to_transport(m, i);
-                if let Some((level, dx, dy)) = self.level.objects[i].destination() {
-                    self.place_member(m, level, dx, dy);
+                if let Some(dest) = self.level.objects[i].destination() {
+                    let climbs = self.level.objects[i].arch == crate::Archetype::Stairs
+                        && self.scripts("tplayer").is_some_and(|s| {
+                            s.offsets.get(CLIMB_SCRIPT as usize).is_some_and(|&o| o != 0)
+                        });
+                    if climbs {
+                        self.start_climb(m, i, dest);
+                    } else {
+                        self.place_member(m, dest.0, dest.1, dest.2);
+                    }
                 }
             }
             Some(b) => {
@@ -997,6 +1078,7 @@ impl World {
             (b.frozen, "FROZEN".into()),
             (b.transit != 0, format!("TRANSIT {}", b.transit)),
             (mb.fall.is_some(), "FALLING".into()),
+            (mb.climb.is_some(), "CLIMBING".into()),
             (b.hidden, "HIDDEN".into()),
             (mb.waited > 0, format!("WAITED {}", mb.waited)),
         ];

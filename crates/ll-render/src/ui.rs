@@ -57,8 +57,12 @@ pub enum Style {
     /// a box in the level palette's colours, the lines centred.
     Sign(SignLook),
     /// Our orange plaque with bevels, fitted to the text: messages where the bake has no
-    /// retail message colours (Shadoworlds).
+    /// retail message colours.
     Plaque,
+    /// Shadoworlds' terminal: the sign box (`SignLook`, laid out for all the lines) with only
+    /// the first `typed` characters written, the block cursor after them while it types
+    /// (`text_box_print` `$2B72` with `dat_2b68` set, shadoworlds.md Message box).
+    Terminal { look: SignLook, typed: usize },
     /// A readable scroll: parchment between two rolls. Kept for scroll items (with the party).
     #[allow(dead_code)]
     Scroll,
@@ -343,6 +347,28 @@ impl Font {
         self.cell.1 + LEADING
     }
 
+    /// The blank rows above and below the capitals and digits in a glyph cell (what messages
+    /// are written in; punctuation reaches further): the small font 0 and 1, Shadoworlds'
+    /// 8×8 font 3 and 0.
+    pub fn blank_rows(&self) -> (i32, i32) {
+        let (cw, ch) = self.cell;
+        let glyphs: Vec<u32> = ('A'..='Z')
+            .chain('0'..='9')
+            .filter_map(|c| self.glyph(c))
+            .collect();
+        let inked = |gy: i32| {
+            glyphs.iter().any(|&g| {
+                (0..cw).any(|gx| {
+                    let i = ((gy * self.img.w as i32 + g as i32 * cw + gx) * 4 + 3) as usize;
+                    self.img.rgba.get(i).is_some_and(|&a| a > 127)
+                })
+            })
+        };
+        let top = (0..ch).find(|&y| inked(y)).unwrap_or(0);
+        let bottom = (0..ch).rev().find(|&y| inked(y)).map_or(0, |y| ch - 1 - y);
+        (top, bottom)
+    }
+
     /// The width of `text` in panel pixels.
     pub fn width(&self, text: &str) -> i32 {
         text.chars().count() as i32 * self.advance
@@ -388,6 +414,17 @@ pub struct SignLook {
 }
 
 impl SignLook {
+    /// Shadoworlds' message box (shadoworlds.md, Message box; R1_shadoworlds_1): black, a blue
+    /// bevelled frame (light `$68E` over `$024` / `$026`), green text (`$262`), the Amiga's
+    /// 12-bit colours.
+    pub const TERMINAL: SignLook = SignLook {
+        face: [0, 0, 0],
+        ink: [0x22, 0x66, 0x22],
+        light: [0x66, 0x88, 0xEE],
+        bottom: [0x00, 0x22, 0x44],
+        right: [0x00, 0x22, 0x66],
+    };
+
     /// Retail's box for a sign in a dark cell (`msg_dark` `$1C1E`): everything in one colour
     /// (index 7, black), so nothing can be read.
     pub fn dark(c: [u8; 3]) -> SignLook {
@@ -459,14 +496,31 @@ impl Signs {
 /// then a one-pixel frame around it: top and left in the light colour, bottom and right in
 /// their own (drawn top, bottom, left, right, so the top-right corner is the right line's and
 /// the bottom-left the bottom's).
+/// The margin a sign's or terminal's box keeps round its text, each side (x, y), in retail
+/// pixels (D-V23: retail's Shadowlands box fits the text, its frame almost touching it).
+const SIGN_MARGIN: (i32, i32) = (5, 3);
+
 fn compose_sign(font: Option<&Font>, lines: &[String], look: &SignLook) -> (u32, u32, Vec<u8>) {
+    compose_box(font, lines, look, None)
+}
+
+/// A sign's box (`compose_sign`), or with `typed` a terminal's: laid out for all of `lines`,
+/// only their first `typed` characters written (line by line), and while some are left a
+/// block cursor in the frame's light colour where the next one goes.
+fn compose_box(
+    font: Option<&Font>,
+    lines: &[String],
+    look: &SignLook,
+    typed: Option<usize>,
+) -> (u32, u32, Vec<u8>) {
     let adv = font.map_or(6, Font::advance);
     let pitch = font.map_or(6, Font::height);
     let lw = |l: &String| l.chars().count() as i32 * adv;
     let maxw = lines.iter().map(lw).max().unwrap_or(0);
     let n = lines.len().max(1) as i32;
-    // the face: bw × (bh + 1), at (1, 1) inside the frame
-    let (bw, bh) = (maxw + 3, pitch * n + 2);
+    // the face: bw × (bh + 1), at (1, 1) inside the frame; retail's fits the text (widest
+    // line + 3 by a line's pitch each + 2), ours keeps a margin round it (D-V23)
+    let (bw, bh) = (maxw + 3 + 2 * SIGN_MARGIN.0, pitch * n + 2 + 2 * SIGN_MARGIN.1);
     let (w, h) = (bw + 2, bh + 3);
     let mut px = vec![0u8; (w * h * 4) as usize];
     let mut put = |x: i32, y: i32, c: [u8; 3]| {
@@ -480,16 +534,35 @@ fn compose_sign(font: Option<&Font>, lines: &[String], look: &SignLook) -> (u32,
             put(x, y, look.face);
         }
     }
+    // the letters centred between the face's top and bottom, whatever blank rows the font's
+    // cells hold (the small font's give retail's placement, 3 rows down)
+    let (blank_top, blank_bottom) = font.map_or((0, 1), Font::blank_rows);
+    let ink = pitch * (n - 1) + (pitch - blank_top - blank_bottom);
+    let text_y = 1 + (bh + 1 - ink) / 2 - blank_top;
     if let Some(f) = font {
+        let mut left = typed.unwrap_or(usize::MAX);
+        let mut cursor = None;
         for (k, l) in lines.iter().enumerate() {
             let x = if k == 0 {
                 (bw - lw(l)) / 2
             } else {
                 2 + ((bw - lw(l)) / 2 - 1).max(0)
             };
-            f.draw(l, (1 + x, 1 + 2 + pitch * k as i32), &mut |x, y| {
-                put(x, y, look.ink)
-            });
+            let n = l.chars().count();
+            let shown: String = l.chars().take(left).collect();
+            let at = (1 + x, text_y + pitch * k as i32);
+            f.draw(&shown, at, &mut |x, y| put(x, y, look.ink));
+            if left < n && cursor.is_none() {
+                cursor = Some((at.0 + left as i32 * adv, at.1));
+            }
+            left = left.saturating_sub(n);
+        }
+        if let (Some((cx, cy)), Some(_)) = (cursor, typed) {
+            for y in cy..cy + pitch - 1 {
+                for x in cx..cx + adv - 1 {
+                    put(x, y, look.light);
+                }
+            }
         }
     }
     for x in 0..w {
@@ -1140,6 +1213,9 @@ impl Overlay {
         }
         let (w, h, px) = match style {
             Style::Sign(look) => compose_sign(self.font.as_ref(), lines, &look),
+            Style::Terminal { look, typed } => {
+                compose_box(self.font.as_ref(), lines, &look, Some(typed))
+            }
             Style::Plaque => compose_plaque(self.font.as_ref(), lines),
             Style::Scroll => compose_scroll(self.font.as_ref(), lines),
             Style::Menu {
@@ -1420,7 +1496,8 @@ mod tests {
     }
     use super::*;
 
-    /// Retail's message box (`$1CD0`): widest line + 3 by 6 per line + 3, framed; the frame's
+    /// Retail's message box (`$1CD0`): widest line + 3 by 6 per line + 3, framed, with our
+    /// margin round the text (D-V23); the frame's
     /// top-right corner is the right line's, the bottom-left the bottom's (docs/ui.md,
     /// Messages; the sizes SIGN.py logged: 69×26 for four lines of 11, 69×14 for two).
     #[test]
@@ -1437,7 +1514,9 @@ mod tests {
             .map(|s| s.to_string())
             .collect();
         let (w, h, px) = compose_sign(None, &lines, &look);
-        assert_eq!((w, h), (69 + 2, 26 + 3));
+        // retail's 69 × 26, framed, and our margin round the text (D-V23)
+        let (mx, my) = (2 * SIGN_MARGIN.0 as u32, 2 * SIGN_MARGIN.1 as u32);
+        assert_eq!((w, h), (69 + 2 + mx, 26 + 3 + my));
         let at = |x: u32, y: u32| px[((y * w + x) * 4) as usize];
         assert_eq!(at(0, 0), 6);
         assert_eq!(at(w - 1, 0), 4, "top right: the right line");
@@ -1448,6 +1527,6 @@ mod tests {
         assert_eq!(at(1, 1), 10);
         assert_eq!(at(w - 2, h - 2), 10);
         let (_, h2, _) = compose_sign(None, &lines[..2], &look);
-        assert_eq!(h2, 14 + 3);
+        assert_eq!(h2, 14 + 3 + my);
     }
 }

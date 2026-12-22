@@ -70,6 +70,10 @@ pub enum Sound {
     GunShot,
     /// An area projectile bursts (Shadoworlds `tflame1`, `tlaser1`, `tgrenade`).
     ShotBurst,
+    /// A stasis pod hatches (Shadoworlds `teggs`).
+    PodHatch,
+    /// A character typed on a terminal (Shadoworlds' message box, `$2C14`; the front end).
+    TypeKey,
 }
 
 /// A game's effect for an event: `[]` is silent, `[id]` plays at the sample's own rate,
