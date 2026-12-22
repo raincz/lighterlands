@@ -57,7 +57,7 @@ pub const H: i32 = 140;
 /// The member number watermarked across a sheet (`Draw::watermark`): its height in per cent
 /// of the sheet's, and how much of the member's colour is mixed into the ground under it.
 pub(crate) const WATERMARK_HEIGHT: i32 = 70;
-pub(crate) const WATERMARK_MIX: f32 = 0.22;
+pub(crate) const WATERMARK_MIX: f32 = 0.28;
 
 const HALF_GAP: i32 = MARGIN / 2;
 

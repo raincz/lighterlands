@@ -1083,7 +1083,7 @@ impl Overlay {
                 // a panel's pixels are opaque or left out (alpha 0), but for translucent ones
                 // and the backdrop; the target's alpha stays opaque
                 targets: &[Some(wgpu::ColorTargetState {
-                    format,
+                    format: format.remove_srgb_suffix(),
                     blend: Some(wgpu::BlendState {
                         color: wgpu::BlendComponent {
                             src_factor: wgpu::BlendFactor::SrcAlpha,
@@ -1268,12 +1268,13 @@ impl Overlay {
         data[16..].copy_from_slice(&colour);
         gpu.queue
             .write_buffer(&self.rect, 0, bytemuck::cast_slice(&data));
+        let gamma = gamma_view(target);
         let mut enc = gpu.device.create_command_encoder(&Default::default());
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ui"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
+                    view: gamma.as_ref().unwrap_or(target),
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -1289,6 +1290,24 @@ impl Overlay {
         }
         gpu.queue.submit([enc.finish()]);
     }
+}
+
+/// The UI blends in gamma space, as the art is seen (2026-12-22: in linear light a
+/// translucent ground let half the view's brightness through on light floors and went black
+/// on dark ones): the overlays draw into a view of the target without its sRGB suffix, their
+/// shaders encoding the colour themselves, so opaque pixels come out as before and a
+/// translucent one covers what it says. That view of an sRGB `target` (its texture lists
+/// the format among its view formats: `WindowSurface`, `capture`); None when `target` isn't
+/// sRGB (drawn into as it is).
+pub fn gamma_view(target: &wgpu::TextureView) -> Option<wgpu::TextureView> {
+    let tex = target.texture();
+    let format = tex.format();
+    format.is_srgb().then(|| {
+        tex.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(format.remove_srgb_suffix()),
+            ..Default::default()
+        })
+    })
 }
 
 impl Overlay {

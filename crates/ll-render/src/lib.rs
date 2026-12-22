@@ -35,7 +35,8 @@ pub fn capture(
         dimension: wgpu::TextureDimension::D2,
         format: COLOR_FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
+        // the UI's gamma-space view (`ui::gamma_view`)
+        view_formats: &[COLOR_FORMAT.remove_srgb_suffix()],
     });
     draw(&tex.create_view(&Default::default()))?;
     let row = (w * 4).div_ceil(256) * 256;

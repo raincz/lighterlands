@@ -12,7 +12,7 @@ use wgpu::util::DeviceExt;
 struct Vertex {
     /// Clip space.
     pos: [f32; 2],
-    /// Linear RGB, alpha.
+    /// sRGB (as the art; drawn into the target's gamma-space view, `ui::gamma_view`), alpha.
     col: [f32; 4],
     /// Signed distance from the line's centre across it (window pixels), the line's width; a
     /// negative width marks a triangle's vertex.
@@ -97,7 +97,7 @@ impl Lines {
                 module: &shader,
                 entry_point: Some("fs"),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format,
+                    format: format.remove_srgb_suffix(),
                     blend: Some(wgpu::BlendState {
                         color: wgpu::BlendComponent {
                             src_factor: wgpu::BlendFactor::SrcAlpha,
@@ -139,7 +139,7 @@ impl Lines {
         if points.len() < 2 {
             return;
         }
-        let col = [lin(rgb[0]), lin(rgb[1]), lin(rgb[2]), alpha];
+        let col = [srgb(rgb[0]), srgb(rgb[1]), srgb(rgb[2]), alpha];
         let (fw, fh) = (w as f32, h as f32);
         let clip = |x: f32, y: f32| [x / fw * 2.0 - 1.0, 1.0 - y / fh * 2.0];
         // each segment a quad a pixel wider on each side than the line, for the soft edge
@@ -181,7 +181,7 @@ impl Lines {
         rgb: [u8; 3],
         alpha: f32,
     ) {
-        let col = [lin(rgb[0]), lin(rgb[1]), lin(rgb[2]), alpha];
+        let col = [srgb(rgb[0]), srgb(rgb[1]), srgb(rgb[2]), alpha];
         let (fw, fh) = (w as f32, h as f32);
         let clip = |x: f32, y: f32| [x / fw * 2.0 - 1.0, 1.0 - y / fh * 2.0];
         // signed distance of p from the edge a→b, positive on the side of `inside`
@@ -227,12 +227,13 @@ impl Lines {
                 contents: bytemuck::cast_slice(verts),
                 usage: wgpu::BufferUsages::VERTEX,
             });
+        let gamma = crate::ui::gamma_view(target);
         let mut enc = gpu.device.create_command_encoder(&Default::default());
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("lines"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
+                    view: gamma.as_ref().unwrap_or(target),
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -250,12 +251,7 @@ impl Lines {
     }
 }
 
-/// An sRGB channel in linear light (the target is sRGB: blending is in linear light).
-fn lin(c: u8) -> f32 {
-    let c = c as f32 / 255.0;
-    if c <= 0.04045 {
-        c / 12.92
-    } else {
-        ((c + 0.055) / 1.055).powf(2.4)
-    }
+/// An sRGB channel as a fraction (the lines draw in gamma space, as the UI: `ui::gamma_view`).
+fn srgb(c: u8) -> f32 {
+    c as f32 / 255.0
 }
