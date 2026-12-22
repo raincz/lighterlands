@@ -165,8 +165,23 @@ fn a_member_dies_into_bones() {
     w.step();
     assert!(matches!(w.party[m].life, Life::Dying(_)));
     assert!(!w.party[m].alive());
-    let t = common::run_until(&mut w, 30, |w| w.party[m].life == Life::Dead).unwrap() + 1;
+    // the death script 3 plays: turned to facing 0, frames 28-32 (combat.md, Party
+    // animation scripts), the last held until the death event
+    let mut shown = Vec::new();
+    let t = common::run_until(&mut w, 30, |w| {
+        let b = &w.party[m].body;
+        if !b.hidden {
+            shown.push((b.frame, b.facing));
+        }
+        w.party[m].life == Life::Dead
+    })
+    .unwrap()
+        + 1;
     assert!((9..=11).contains(&t), "death after {t} ticks");
+    for f in 28..=32 {
+        assert!(shown.contains(&(f, 0)), "frame {f} at facing 0: {shown:?}");
+    }
+    assert_eq!(shown.last(), Some(&(32, 0)), "{shown:?}");
     let bones = w
         .level
         .objects

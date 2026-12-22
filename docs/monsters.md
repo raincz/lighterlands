@@ -415,6 +415,21 @@ tlyncher  s0 0 0 rnd-turn     s1 0 1 2       s2=s6 3 3 4 [ev1] 5 6 [ev0] 6      
 - **Cardinals in practice.** Every monster starts with facing 0, and every AI turn is ±2 or a cardinal (`dir4_toward` `$13B2C`). So monsters face only 0/2/4/6, except after a death script's `83 7`.
   - Ties in `dir4_toward`: SE → south, NE → north, SW → west, NW → north; (0,0) → south.
 - **Four image sets only.** Pixel banks come in direction pairs, and the blitter (`$D7CA`..) has no mirroring.
+- **Death poses in one set only.** A module with a frame table per direction pair (`+0x36` bit 6) has its death frames only in the table of the pair its death script turns to, and the script always turns first (`83 7` → the 4th pair, `83 0` → the 1st). Frame table lengths per pair, Shadowlands Amiga [static]:
+
+  | Module | Tables (offsets) | Frames per pair | Death frames (s3) |
+  |---|---|---|---|
+  | monster1 | 8, 88, 168, 248 | 10, 10, 10, 10 | 5–9 at face 0 |
+  | monster4 | 8, 56, 104, 152 | 6, 6, 6, 10 | 6–9 at face 7 |
+  | monster6 | 8, 8, 32, 32 | 3, 3, 5, 5 | 3–4 at face 7 |
+  | tanubis | 8, 8, 64, 64 | 7, 7, 12, 12 | 7–11 at face 7 |
+  | tfireman | 8, 88, 168, 248 | 10, 10, 10, 14 | 10–13 at face 7 |
+  | tlyncher | 8, 64, 120, 176 | 7, 7, 7, 10 | 7–9 at face 7 |
+  | tmummy | 8, 56, 104, 152 | 6, 6, 6, 11 | 6–10 at face 7 |
+  | tvalk | 8, 88, 168, 248 | 10, 10, 10, 15 | 10–14 at face 7 |
+
+  So each death is drawn from one direction only. The Lyncher's frames 7–9 (32, 28 and 20 rows) are its dissolving spirit, and they end at the last byte of the module. Its 4th set's cast frames 3–6 have their own pictures too (46 and 45 rows tall, against 34–41 in the other sets). Shadoworlds' directional monsters are laid out the same way (e.g. talien3 10, 10, 10, 17).
+  - The other modules (monster2, monster3, monster5, monster7, trat) have a single frame table, so every frame exists in all four sets.
 - **8 image sets** exist only for the projectiles and spell effects (`tfireb`, `tmissile`, `twaterb`, `tnonmat`, `tunlock`) and `tplayer`.
 - **4 image sets** for all monsters, crows included. Their 12 frames per set are a flap cycle, an attack and gliding poses; the banking can look like a diagonal turn.
 - **Crow shadow:** crow frames include the bird's ground shadow, far below it. That matters once monsters get real heights.

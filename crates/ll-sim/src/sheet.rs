@@ -11,6 +11,12 @@ use crate::rules::{Rules, TemplateMember, rand_range};
 use crate::sound::Sound;
 use crate::world::World;
 
+/// The party's scripts for idling, dying and getting up again (combat.md, Party animation
+/// scripts; Shadoworlds' party module numbers them the same).
+const IDLE_SCRIPT: u8 = 0;
+const DEATH_SCRIPT: u8 = 3;
+const REVIVAL_SCRIPT: u8 = 5;
+
 /// The stats a member's records hold.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Sheet {
@@ -198,23 +204,30 @@ impl World {
                     if t <= 1 {
                         self.member_died(m);
                     } else {
+                        self.member_script_step(m);
                         self.party[m].life = Life::Dying(t - 1);
                     }
                     continue;
                 }
                 Life::Reviving(t) => {
-                    self.party[m].life = if t <= 1 {
-                        Life::Alive
+                    if t <= 1 {
+                        self.party[m].life = Life::Alive;
+                        self.start_member_script_at(m, IDLE_SCRIPT, 0);
                     } else {
-                        Life::Reviving(t - 1)
-                    };
+                        self.member_script_step(m);
+                        self.party[m].life = Life::Reviving(t - 1);
+                    }
                 }
                 Life::Alive => {}
             }
             let mb = &self.party[m];
             // a member at HP 0 starts dying, unless it is falling (combat.md, Dying)
             if mb.sheet.hp <= 0 && !mb.powers.invulnerable && mb.fall.is_none() {
-                let t = self.rules.rules().party.death_ticks.max(1);
+                let t = self
+                    .member_script_ticks(DEATH_SCRIPT, 2)
+                    .unwrap_or(self.rules.rules().party.death_ticks)
+                    .max(1);
+                self.start_member_script_at(m, DEATH_SCRIPT, 0);
                 let mb = &mut self.party[m];
                 mb.life = Life::Dying(t);
                 mb.order = None;
@@ -456,6 +469,25 @@ impl World {
         }
     }
 
+    /// Ticks of the dying or the revival: one per step of the party's script `script` up to
+    /// the step that raises event bit `event` (the death event 2, the revival's end 1), and
+    /// the tick that acts on it. Shadowlands' death: 9 steps, so 10 ticks from HP 0 to the
+    /// death event, as measured (combat.md, Death and resurrection); its revival 8 steps.
+    /// None when the party has no such script (the rules' `death_ticks` / `revive_ticks`).
+    fn member_script_ticks(&self, script: u8, event: u8) -> Option<u32> {
+        let s = self.scripts("tplayer")?;
+        let mut a = crate::anim::AnimState {
+            script,
+            ..Default::default()
+        };
+        // no party death or revival script draws random numbers; a throwaway stream anyway
+        let mut rng = crate::Rng(1);
+        (1..=64).find(|_| {
+            a.step(s, &mut rng);
+            a.events & (1 << event) != 0
+        }).map(|n| n + 1)
+    }
+
     /// Revive the member whose bones `bones` are (an altar, combat.md Resurrection): HP 1,
     /// FORCE as it was at death, standing where the bones are (in their carrier's cell);
     /// the bones vanish. The revival script plays before it can act.
@@ -468,8 +500,11 @@ impl World {
         };
         let (x, y, force) = (b.x, b.y, (b.charges - 1).max(0));
         self.consume_item(bones);
-        let t = self.rules.rules().party.revive_ticks;
+        let t = self
+            .member_script_ticks(REVIVAL_SCRIPT, 1)
+            .unwrap_or(self.rules.rules().party.revive_ticks);
         let here = self.level.index;
+        self.start_member_script_at(m, REVIVAL_SCRIPT, 0);
         let mb = &mut self.party[m];
         mb.life = Life::Reviving(t.max(1));
         mb.body.hidden = false;

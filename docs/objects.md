@@ -189,13 +189,16 @@ The bulk of each module is sprite pixel data, identical on Amiga and DOS. The he
        (a negative height −h marks a 32-pixel-wide frame of h rows in a 16-wide module; only
        Shadoworlds uses it, e.g. its gun-wielding soldier, type 37)
        Modules with facings start instead with 4 × u16 table offsets (relative to +0x44, first = 8).
-       Equal offsets mean shared tables (e.g. tanubis 8,8,64,64).
+       Equal offsets mean shared tables (e.g. tanubis 8,8,64,64). Each table runs to the next
+       one, the last to the end of the frame table, so the tables can differ in length: the
+       death poses lie only in the table of the pair the death script turns to (monsters.md,
+       Facings). The draw (`$D776`–`$D796`) doesn't bound the index.
 ```
 **Collision box:** 0x40 for carryable items and party members, 0x80 for the big monsters (monster1, monster4, the Lyncher), 0x80 × 0x60 for a table (read at run time in the emulator, M2, M3, O15).
 
 Pixel rows are plane-major: 4 planes, each `width/16` big-endian words. Colour 0 is transparent. Draw anchor, as used by the renderer: top-left = (sx + x_off, sy − height + y_off), where (sx, sy) is the object's projected position.
 
-867 frames on Amiga with the full frame tables (e.g. 8-direction projectiles, 8-orientation wall switch), each image set read at its own bank; a frame whose bank + offset runs past the module's end has none.
+902 frames on Amiga with the full frame tables (each monster direction table to its own end) (e.g. 8-direction projectiles, 8-orientation wall switch), each image set read at its own bank; a frame whose bank + offset runs past the module's end has none.
 
 ### The party's sprite: each member in its colours
 The members share one sprite (`tplayer`), but each is drawn in its own colour, the one its panel shows (ui.md): colour 15 of the frame becomes 11 + member (member 0 orange, 1 green, 2 blue, 3 pale in the level palettes).

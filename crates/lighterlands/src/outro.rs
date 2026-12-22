@@ -317,6 +317,11 @@ mod vashnar {
     const OWN_LIGHT: f32 = 40.0;
     const SETTLE: f32 = 1.5;
     const STAND: f32 = 4.0;
+    /// Vashnar gets up from his bones as a member revived at an altar does (the party's
+    /// revival script 5: frames 32 down to 28 at facing 0), staged slower than retail's
+    /// 8 ticks for the moment.
+    const GET_UP_STEP: f32 = 0.15;
+    const REVIVAL_SCRIPT: u8 = 5;
 
     // steps
     const WAIT: u8 = 0;
@@ -327,12 +332,47 @@ mod vashnar {
     pub struct Vashnar {
         /// The member index Vashnar got.
         risen: Option<usize>,
+        /// His getting up: the revival script's (frame, facing) per step.
+        getting_up: Vec<(u16, u8)>,
+    }
+
+    /// The party's revival script as (frame, facing) per step, up to its end (event 1),
+    /// from facing 0 as a revived member starts (`tbones+$8E`, combat.md Resurrection).
+    fn revival_steps(world: &World) -> Vec<(u16, u8)> {
+        let Some(s) = world.scripts("tplayer") else {
+            return Vec::new();
+        };
+        let mut a = ll_sim::anim::AnimState {
+            script: REVIVAL_SCRIPT,
+            ..Default::default()
+        };
+        let mut rng = ll_sim::Rng(1);
+        let (mut frame, mut facing) = (0u16, 0u8);
+        let mut steps = Vec::new();
+        for _ in 0..64 {
+            let out = a.step(s, &mut rng);
+            if let Some(f) = out.facing {
+                facing = f & 7;
+            }
+            facing = (facing as i8 + out.turn).rem_euclid(8) as u8;
+            if let Some(f) = out.frame {
+                frame = f as u16;
+            }
+            steps.push((frame, facing));
+            if a.events & 2 != 0 {
+                break;
+            }
+        }
+        steps
     }
 
     impl Vashnar {
         pub fn here(world: &World) -> Option<Vashnar> {
             (world.level.index == LEVEL && world.level.objects.iter().any(|o| o.id == BONES))
-                .then_some(Vashnar { risen: None })
+                .then(|| Vashnar {
+                    risen: None,
+                    getting_up: revival_steps(world),
+                })
         }
 
         pub fn stage(&mut self, world: &mut World) {
@@ -387,8 +427,12 @@ mod vashnar {
                     }
                     if let Some(v) = self.risen.and_then(|v| world.party.get_mut(v)) {
                         set_light(v, OWN_LIGHT + (LIGHT_PEAK - OWN_LIGHT) * k);
-                        v.body.facing = FACING;
-                        v.body.frame = 0;
+                        let step = (t / GET_UP_STEP) as usize;
+                        let (frame, facing) =
+                            self.getting_up.get(step).copied().unwrap_or((0, FACING));
+                        v.body.facing = facing;
+                        v.body.frame = frame;
+                        v.body.anim.start(0);
                     }
                 }
                 _ => {}
@@ -410,7 +454,10 @@ mod vashnar {
             let mut v = world.new_member(t, level, x, y);
             // named as the template, so it is drawn in that member's look
             v.sheet.name = t.name.clone();
-            v.body.facing = FACING;
+            // lying where the bones were: the revival's first pose
+            let (frame, facing) = self.getting_up.first().copied().unwrap_or((0, FACING));
+            v.body.frame = frame;
+            v.body.facing = facing;
             world.party.push(v);
             self.risen = Some(world.party.len() - 1);
             for m in 0..world.party.len().min(4) {
@@ -694,8 +741,25 @@ mod tests {
         };
         crate::win_at_start(&mut w).expect("won");
         let mut o = Outro::for_world(&w).expect("an outro on level 13");
-        let t = run(&mut o, &mut w);
+        // Vashnar's poses, frame by frame, once he is there
+        let hz = w.rules.rules().ticks_per_second;
+        let (mut t, mut poses) = (0.0, Vec::<(u16, u8)>::new());
+        while !o.advance(&mut w, 1.0 / 60.0, hz).done {
+            if let Some(v) = w.party.get(4) {
+                let p = (v.body.frame, v.body.facing);
+                if poses.last() != Some(&p) {
+                    poses.push(p);
+                }
+            }
+            t += 1.0 / 60.0;
+            assert!(t < 60.0, "not over within a minute");
+        }
         assert!(t > 8.0, "not cut short ({t:.1} s)");
+        // he gets up from his bones as a revived member: lying (frame 32 at facing 0),
+        // rising through 28, then standing facing the view
+        assert_eq!(poses.first(), Some(&(32, 0)), "{poses:?}");
+        assert!(poses.contains(&(28, 0)), "{poses:?}");
+        assert_eq!(poses.last(), Some(&(0, vashnar::FACING)), "{poses:?}");
         assert!(
             w.level.objects.iter().all(|o| !o.beh.monster || o.hidden),
             "no creature shows"

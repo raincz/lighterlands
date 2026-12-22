@@ -148,8 +148,9 @@ fn type_modules_parse_and_match_across_platforms() {
         }
     }
     // frame tables run to the first handler entry (the +0x30 word is not a count); frames
-    // whose bank + offset runs past the module's end have no image
-    assert_eq!(frames, 867);
+    // whose bank + offset runs past the module's end have no image; a monster's direction
+    // pair tables each run to their own end (the death poses in the 4th: 35 frames)
+    assert_eq!(frames, 902);
     let tree = module::parse(&dos2_file(&adf, "ttree.obj")).unwrap();
     assert_eq!(tree.facings.len(), 1);
     assert_eq!(

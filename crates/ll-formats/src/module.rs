@@ -21,8 +21,9 @@ pub enum Endian {
 
 #[derive(Debug, Clone)]
 pub struct Frame {
-    /// The frame's offset lies past the direction banks (`+0x0E`): one pose drawn at the
-    /// single facing its script sets, not one image per direction.
+    /// The frame's offset lies past the direction banks (`+0x0E`), or (monsters with a frame
+    /// table per direction pair) its index lies past the shortest pair's table: one pose
+    /// drawn at the single facing its script sets, not one image per direction.
     pub past_banks: bool,
     pub x_off: i16,
     pub y_off: i16,
@@ -214,11 +215,23 @@ pub fn parse(d: &[u8]) -> Result<Module> {
     } else {
         vec![0; 4]
     };
-    let span = dir_tables
-        .iter()
-        .filter(|&&x| x > dir_tables[0])
-        .min()
-        .map_or(8, |&n| n - dir_tables[0]);
+    // Each direction pair's table runs up to the next table, the last one up to the end of
+    // the frame table. The pairs' tables can differ in length: the death poses come only in
+    // the table of the pair the death script turns to (`83 7` → the 4th, e.g. the Lyncher's
+    // dissolving frames 7–9, monsters.md Animation scripts). Retail's draw (`$D776`–`$D796`)
+    // doesn't bound the index, so in a shorter table those frame numbers read the next
+    // table's entries; no script shows them there.
+    let table_len = |t: usize| -> usize {
+        let next = dir_tables
+            .iter()
+            .copied()
+            .filter(|&x| x > t)
+            .min()
+            .unwrap_or_else(|| table_end.saturating_sub(0x44));
+        next.saturating_sub(t) / 8
+    };
+    // Frames past the shortest table exist in one pair only: a pose for one facing.
+    let common = dir_tables.iter().map(|&t| table_len(t)).min().unwrap_or(0);
     // One image set per distinct (bank, frame table); `facing_map[dir]` picks it.
     let key = |f: usize| (banks[f], dir_tables[f >> 1]);
     let mut unique: Vec<(usize, usize)> = Vec::new();
@@ -233,8 +246,14 @@ pub fn parse(d: &[u8]) -> Result<Module> {
     let mut facings = Vec::new();
     for &(bank, table) in &unique {
         let fr = if directional {
-            (0..span / 8)
-                .map(|i| frame_at(0x44 + table + 8 * i, bank))
+            (0..table_len(table))
+                .map(|i| {
+                    let f = frame_at(0x44 + table + 8 * i, bank)?;
+                    Ok(f.map(|mut f| {
+                        f.past_banks |= i >= common;
+                        f
+                    }))
+                })
                 .collect::<Result<_>>()?
         } else {
             let n = table_end.saturating_sub(0x44) / 8;

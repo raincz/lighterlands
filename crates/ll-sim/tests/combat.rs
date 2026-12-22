@@ -325,6 +325,44 @@ fn area_damage_falloff_and_walls() {
     assert!(!cells.iter().any(|c| c.0 == (11, 5)));
 }
 
+/// monsters.md Facings, "Death poses in one set only": the Lyncher's death script turns it
+/// to facing 7 (`83 7`) and shows frames 7-9, its dissolving spirit, which only the 4th
+/// direction pair's frame table holds (objects.md, Type modules). Whatever its facing when
+/// killed, it dies through all three, and the image set drawn has them.
+#[test]
+fn the_lyncher_dissolves() {
+    let Some(mut w) = common::wizard_on(12, 10.5, 10.5) else {
+        return;
+    };
+    let i = w
+        .level
+        .objects
+        .iter()
+        .position(|o| o.type_name == "tlyncher")
+        .expect("the Lyncher on level 13");
+    w.level.objects[i].facing = 2;
+    w.kill_monster(i);
+    let mut shown = Vec::new();
+    common::run_until(&mut w, 100, |w| {
+        let o = &w.level.objects[i];
+        if o.anim.script == 3 && !o.gone {
+            shown.push((o.frame, o.facing));
+        }
+        o.gone
+    })
+    .expect("freed");
+    for f in 7..=9 {
+        assert!(shown.contains(&(f, 7)), "frame {f} at facing 7: {shown:?}");
+    }
+    let st = w.data.sprites["tlyncher"].as_ref().unwrap();
+    let set = &st.facings[st.facing(7)];
+    for f in 7..=9 {
+        let fr = set.get(f).and_then(|f| f.as_ref()).expect("baked death frame");
+        assert!(fr.fixed, "frame {f}: a pose for one facing only");
+    }
+    assert!(st.facings[st.facing(2)].get(7).is_none(), "not in the other sets");
+}
+
 /// monsters.md Death (`$154B4`), movement.md "Dropped items" (`api_8a` `$113AC`), combat.md
 /// "Killing": retail level 2's monster7 11687 (HP 85) carries dagger 11996, which isn't
 /// drawn and follows it. The wizard's DAMAGE tool takes 25 a click: 4 clicks. At HP 0 it

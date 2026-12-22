@@ -98,7 +98,10 @@ pub type Result<T> = std::result::Result<T, Error>;
 ///      (`iso::straighten_keeps`; Shadoworlds' light sensor had become a 2-row strip).
 /// 53 = the intro's and the ending's pieces (`cinema/<id>/NN.png`) and `cinema.json` (their
 ///      frames, and the sequences that play them).
-pub const BAKE_FORMAT: u32 = 53;
+/// 54 = monsters with a frame table per direction pair read each table to its own end, not
+///      the shortest one's: the death poses in the pair their death script turns to (the
+///      Lyncher's, the Minotaur's, the mummy's ...), `fixed` like poses past the banks.
+pub const BAKE_FORMAT: u32 = 54;
 
 pub(crate) fn be32(d: &[u8], off: usize) -> Result<u32> {
     d.get(off..off + 4)
