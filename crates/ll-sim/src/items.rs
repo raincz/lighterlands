@@ -57,6 +57,9 @@ pub enum Place {
     Slot(usize),
     Content(usize),
     In(usize, usize),
+    /// Item k of the member's pocket (`Member::pocket`: its purse and keyring); as a target,
+    /// any k past the end puts the item at the end.
+    Pocket(usize),
 }
 
 /// How member `k` stands to the member whose inventory is shown (Shadoworlds' inventory
@@ -387,6 +390,9 @@ impl World {
         if let Some(s) = mb.slots.iter().position(|&s| s == Some(i)) {
             return Some(Place::Slot(s));
         }
+        if let Some(k) = mb.pocket.iter().position(|&p| p == i) {
+            return Some(Place::Pocket(k));
+        }
         if let Some(c) = self.open_container(m)
             && let Some(k) = self.content_slots(c).iter().position(|&x| x == Some(i))
         {
@@ -411,6 +417,7 @@ impl World {
             Place::Slot(s) => self.slot(m, s),
             Place::Content(k) => self.content(self.open_container(m)?, k),
             Place::In(c, k) => self.content(self.carried_container(m, c)?, k),
+            Place::Pocket(k) => self.party.get(m)?.pocket.get(k).copied(),
         }
     }
 
@@ -427,6 +434,7 @@ impl World {
         mb.slots
             .iter()
             .flatten()
+            .chain(&mb.pocket)
             .map(|&i| item_weight(lvl, i, mul, 0))
             .sum()
     }
@@ -736,6 +744,7 @@ impl World {
         match self.place_of(m, i)? {
             Place::Slot(HAND) => self.hand_out(m),
             Place::Slot(s) => self.party[m].slots[s].take(),
+            Place::Pocket(k) => Some(self.party[m].pocket.remove(k)),
             Place::Content(_) | Place::In(..) => {
                 for o in &mut self.level.objects {
                     for c in o.contents.iter_mut().filter(|c| **c == Some(i)) {
@@ -1587,6 +1596,10 @@ impl World {
         if from == to || fm >= self.party.len() || tm >= self.party.len() {
             return false;
         }
+        // within one member's pocket nothing moves (its order is the order put away)
+        if fm == tm && matches!((fp, tp), (Place::Pocket(_), Place::Pocket(_))) {
+            return false;
+        }
         let allowed = if fm == tm {
             self.can_act(fm)
         } else {
@@ -1643,6 +1656,7 @@ impl World {
     fn box_of(&self, m: usize, p: Place) -> Option<Option<usize>> {
         match p {
             Place::Slot(s) => (s < SLOTS).then_some(None),
+            Place::Pocket(_) => Some(None),
             Place::Content(k) => {
                 let n = self.rules.rules().items.container_slots;
                 (k < n).then(|| self.open_container(m)).flatten().map(Some)
@@ -1668,6 +1682,8 @@ impl World {
                 self.has_armour_slot() && kind == Some(ItemKind::Shield)
             }
             (Place::Slot(_), _) => true,
+            // the purse and keyring: coins and keys only
+            (Place::Pocket(_), _) => matches!(kind, Some(ItemKind::Coin | ItemKind::Key)),
             (Place::Content(_) | Place::In(..), Some(c)) => match self.level.objects[c].item_kind()
             {
                 Some(ItemKind::Chest) => kind != Some(ItemKind::Chest),
@@ -1682,6 +1698,17 @@ impl World {
     fn set_place(&mut self, m: usize, p: Place, c: Option<usize>, i: Option<usize>) {
         match (p, c) {
             (Place::Slot(s), _) => self.party[m].slots[s] = i,
+            (Place::Pocket(k), _) => {
+                let pocket = &mut self.party[m].pocket;
+                match i {
+                    Some(i) if k < pocket.len() => pocket[k] = i,
+                    Some(i) => pocket.push(i),
+                    None if k < pocket.len() => {
+                        pocket.remove(k);
+                    }
+                    None => {}
+                }
+            }
             (Place::Content(k) | Place::In(_, k), Some(c)) => {
                 set_box(&mut self.level.objects[c], k, i)
             }
@@ -2247,6 +2274,7 @@ impl World {
                     *s = None;
                 }
             }
+            mb.pocket.retain(|&p| p != i);
         }
         let holders: Vec<usize> = (0..self.level.objects.len())
             .filter(|&c| self.level.objects[c].contents.contains(&Some(i)))
@@ -2280,7 +2308,7 @@ impl World {
             if mb.level != here {
                 continue;
             }
-            for &i in mb.slots.iter().flatten() {
+            for &i in mb.slots.iter().flatten().chain(&mb.pocket) {
                 place_at(&mut self.level, i, mb.body.x, mb.body.y, 0);
             }
         }
@@ -2297,8 +2325,9 @@ impl World {
     pub(crate) fn sync_member_items(&mut self, m: usize) {
         let mb = &self.party[m];
         let (l, x, y, slots) = (mb.level, mb.body.x, mb.body.y, mb.slots);
+        let pocket = mb.pocket.clone();
         let lvl = self.level_mut(l);
-        for i in slots.into_iter().flatten() {
+        for i in slots.into_iter().flatten().chain(pocket) {
             place_at(lvl, i, x, y, 0);
         }
     }
@@ -2313,6 +2342,43 @@ impl World {
                 self.party[m].slots[s] = self.transfer(i, from, to);
             }
         }
+        let pocket = std::mem::take(&mut self.party[m].pocket);
+        self.party[m].pocket = pocket
+            .into_iter()
+            .filter_map(|i| self.transfer(i, from, to))
+            .collect();
+    }
+
+    /// Everything in member `m`'s pocket out of it (CHEST STORAGE, whose purse and keyring
+    /// it is, turned off): into free pack slots, and what doesn't fit dropped at its feet; a member on
+    /// another level keeps what doesn't fit until it is here and this is called again.
+    /// Whether anything moved.
+    pub fn empty_pocket(&mut self, m: usize) -> bool {
+        let Some(mb) = self.party.get(m) else {
+            return false;
+        };
+        if mb.pocket.is_empty() {
+            return false;
+        }
+        let here = mb.level == self.level.index && self.can_act(m);
+        let mut moved = false;
+        let mut keep = Vec::new();
+        for i in std::mem::take(&mut self.party[m].pocket) {
+            let free = (1..RING).find(|&s| self.party[m].slots[s].is_none());
+            if let Some(s) = free {
+                self.party[m].slots[s] = Some(i);
+                moved = true;
+            } else if here {
+                let b = &self.party[m].body;
+                let (x, y) = nudge(&self.level, &self.level.objects[i], b.x, b.y, b.facing);
+                self.lay_down(i, x, y);
+                moved = true;
+            } else {
+                keep.push(i);
+            }
+        }
+        self.party[m].pocket = keep;
+        moved
     }
 
     /// Move object `i` from level `from` to level `to`, its contents with it: its old record
@@ -2354,6 +2420,18 @@ impl World {
                 continue;
             };
             let k = s as i32;
+            let (x, y) = (
+                cx + x0 + (k % cols) * st,
+                cy + y0 + ((k / cols) % rows) * st,
+            );
+            self.lay_down(i, x, y);
+        }
+        // the purse and keyring after the slots, in the same rows
+        for (n, i) in std::mem::take(&mut self.party[m].pocket)
+            .into_iter()
+            .enumerate()
+        {
+            let k = (SLOTS + n) as i32;
             let (x, y) = (
                 cx + x0 + (k % cols) * st,
                 cy + y0 + ((k / cols) % rows) * st,

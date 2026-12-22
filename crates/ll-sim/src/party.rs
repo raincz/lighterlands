@@ -88,6 +88,12 @@ pub struct Member {
     /// Inventory (ctrl `+0x08..+0x28`): indices into its level's objects. Slot 0 the hand,
     /// 1–15 the pack (0–15 a ring), 16 the armour slot (`crate::items`).
     pub slots: [Option<usize>; SLOTS],
+    /// Its purse and keyring (CHEST STORAGE's purse and keyring; design.md, Playtest round
+    /// two): the coins and keys it put away, outside the 17 slots, indices into its level's
+    /// objects as the slots'; carried, weighed and taken along as they are
+    /// (`items::Place::Pocket`).
+    #[serde(default)]
+    pub pocket: Vec<usize>,
     /// The order it is walking to carry out (take, put, operate, use, examine).
     pub order: Option<Order>,
     /// The action under way: its event comes when the count runs out.
@@ -265,6 +271,7 @@ impl Member {
             asleep: false,
             overloaded: false,
             slots: [None; SLOTS],
+            pocket: Vec::new(),
             order: None,
             acting: None,
             next: None,

@@ -52,6 +52,9 @@ use std::path::{Path, PathBuf};
 /// A sheet's size in retail pixels.
 pub const W: i32 = 234;
 pub const H: i32 = 140;
+/// The compact layout's height: a row of icon tabs over its storage (design.md, Playtest
+/// round two: STORAGE, SPELLS, PURSE, KEYRING as pictures).
+pub const H_COMPACT: i32 = 150;
 
 /// Half the gap kept between the window's quarters, in window pixels.
 /// The member number watermarked across a sheet (`Draw::watermark`): its height in per cent
@@ -144,11 +147,15 @@ const C_GRID: (i32, i32) = (6, 0);
 const C_PITCH: (i32, i32) = (19, 17);
 const C_PACK_Y: i32 = 24;
 const C_RING: [(i32, i32); 2] = [(101, 32), (101, 49)];
-const C_TABS: (i32, i32) = (6, 79);
-const C_STORE_Y: i32 = 87;
+const C_TABS: (i32, i32) = (6, 78);
+/// The compact layout's tab boxes: size and gap (retail pixels).
+const TAB_W: i32 = 26;
+const TAB_H: i32 = 19;
+const TAB_GAP: i32 = 3;
+const C_STORE_Y: i32 = 98;
 /// The storage rows shown.
 const C_ROWS: usize = 3;
-const C_SCROLL: (i32, i32) = (119, 86);
+const C_SCROLL: (i32, i32) = (119, 97);
 const C_SHIELD: (i32, i32) = (132, 25);
 const C_HAND: (i32, i32) = (155, 25);
 const C_FORCE: (i32, i32) = (180, 25);
@@ -182,13 +189,139 @@ pub enum Target {
     Mouth,
     /// The name strip, standing for the member's panel: leader, or the panel's drop.
     Member,
-    /// The compact layout's tab: the chests' storage (false) or the books' spells (true).
-    Tab(bool),
+    /// The compact layout's tab.
+    Tab(Tab),
+    /// A row of the purse or keyring (the compact layout's PURSE and KEYRING tabs): the
+    /// pocket index of the kind's newest item; None the list's empty part (a drop there puts
+    /// the item away).
+    Pocket(Option<usize>),
     /// A box of the compact layout's storage section: the container (a chest or book the
     /// member carries) and the box (`Place::In`).
     Store(usize, usize),
     /// The storage's scrollbar: a row up (−1) or down (1).
     Scroll(i32),
+}
+
+/// What the compact layout's lower left shows (its tabs, pictures with their names as hints):
+/// the chests' boxes, the books' pages (Shadoworlds: the medi kits), or the member's purse
+/// or keyring (`Member::pocket`, the CHEST STORAGE Enhancement's purse and keyring).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Tab {
+    #[default]
+    Storage,
+    Spells,
+    Purse,
+    Keyring,
+}
+
+impl Tab {
+    /// The tabs in their order, the purse and keyring last.
+    pub const ALL: [Tab; 4] = [Tab::Storage, Tab::Spells, Tab::Purse, Tab::Keyring];
+
+    /// Its name: the hint over its picture.
+    pub fn name(self) -> &'static str {
+        match self {
+            Tab::Storage => "STORAGE",
+            Tab::Spells => "SPELLS",
+            Tab::Purse => "PURSE",
+            Tab::Keyring => "KEYRING",
+        }
+    }
+
+    /// Its name in Shadoworlds: its books are medi kits, its pocket's one tab CARDS.
+    pub fn sw_name(self) -> &'static str {
+        match self {
+            Tab::Spells => "MEDI KITS",
+            Tab::Purse | Tab::Keyring => "CARDS",
+            t => t.name(),
+        }
+    }
+
+    /// The purse or the keyring (a view of the member's pocket).
+    pub fn pocket(self) -> bool {
+        matches!(self, Tab::Purse | Tab::Keyring)
+    }
+
+    /// The item kinds a pocket tab lists (`sw`: Shadoworlds, whose coins and keys are both
+    /// cards: its one pocket tab, CARDS, lists both; it has no keyring tab). None for the
+    /// other tabs.
+    pub fn kinds(self, sw: bool) -> Option<&'static [ItemKind]> {
+        match (self, sw) {
+            (Tab::Purse, false) => Some(&[ItemKind::Coin]),
+            (Tab::Keyring, false) => Some(&[ItemKind::Key]),
+            (Tab::Purse, true) => Some(&[ItemKind::Coin, ItemKind::Key]),
+            _ => None,
+        }
+    }
+
+    /// Is it offered (`sw`: Shadoworlds has no keyring tab; `pockets`: CHEST STORAGE's purse
+    /// and keyring)?
+    pub fn offered(self, sw: bool, pockets: bool) -> bool {
+        match self {
+            Tab::Purse => pockets,
+            Tab::Keyring => pockets && !sw,
+            _ => true,
+        }
+    }
+
+    /// Its picture: item icons laid over each other (type, icon, offset); `sw`: Shadoworlds'
+    /// (crates, medi kits, a card and a keycard).
+    pub fn picture(self, sw: bool) -> &'static [(&'static str, usize, (i32, i32))] {
+        if sw {
+            return match self {
+                Tab::Storage => &[("tchest", 0, (0, -2)), ("tchest", 0, (8, 3))],
+                Tab::Spells => &[("tbook", 0, (0, -1)), ("tbook", 0, (8, 2))],
+                _ => &[("tcoin", 0, (0, -1)), ("tkey", 3, (8, 2))],
+            };
+        }
+        match self {
+            Tab::Storage => &[("tchest", 0, (0, 0)), ("tchest", 0, (8, 2))],
+            // the second book a little higher: in line, the two read as one long book
+            Tab::Spells => &[("tbook", 0, (0, 1)), ("tbook", 0, (8, -2))],
+            Tab::Purse => &[
+                ("tcoin", 0, (1, 3)),
+                ("tcoin", 1, (7, 3)),
+                ("tcoin", 2, (4, -1)),
+            ],
+            // a gold and a silver key side by side, across their diagonal (along it they read
+            // as one key slotted into the other)
+            Tab::Keyring => &[("tkey", 0, (0, 2)), ("tkey", 5, (6, -1))],
+        }
+    }
+}
+
+/// Member `m`'s purse (`kinds` coins) or keyring (keys; Shadoworlds' CARDS: both): one entry
+/// per kind of item, in the order first put away, with how many and the pocket index of the
+/// newest (the one a click takes out). Coins go by their picture (gold, silver, copper),
+/// keys by picture and code.
+pub(crate) fn pocket_rows(world: &World, m: usize, kinds: &[ItemKind]) -> Vec<(usize, usize)> {
+    let Some(mb) = world
+        .party
+        .get(m)
+        .filter(|mb| mb.level == world.level.index)
+    else {
+        return Vec::new();
+    };
+    let mut rows: Vec<((String, u16, i32), usize, usize)> = Vec::new();
+    for (k, &i) in mb.pocket.iter().enumerate() {
+        let Some(o) = world
+            .level
+            .objects
+            .get(i)
+            .filter(|o| o.item_kind().is_some_and(|k| kinds.contains(&k)))
+        else {
+            continue;
+        };
+        let key = (o.type_name.clone(), o.frame, o.code);
+        match rows.iter_mut().find(|r| r.0 == key) {
+            Some(r) => {
+                r.1 += 1;
+                r.2 = k;
+            }
+            None => rows.push((key, 1, k)),
+        }
+    }
+    rows.into_iter().map(|(_, n, k)| (k, n)).collect()
 }
 
 // ----------------------------------------------------------------------------------------
@@ -294,9 +427,10 @@ impl Ink {
 /// A sheet's size in retail pixels for `font`: `W` × `H` with retail's small font (6 pixels
 /// a character); a wider font (the 8×8 one, Shadoworlds) stretches the whole layout by its
 /// advance, so its text keeps to its places.
-pub fn size(font: Option<&Font>) -> (i32, i32) {
+pub fn size(font: Option<&Font>, compact: bool) -> (i32, i32) {
     let u = unit(font);
-    (W * u / 6, H * u / 6)
+    let h = if compact { H_COMPACT } else { H };
+    (W * u / 6, h * u / 6)
 }
 
 /// The layout's unit: the font's advance, at least the small font's 6.
@@ -403,8 +537,10 @@ pub struct Sheets {
     /// The compact layout (the DEBUG setting SHEET LAYOUT while it is tried out; design.md,
     /// Inventory: takes, storage and spells).
     pub compact: bool,
-    /// The members whose compact sheet shows the SPELLS tab (else STORAGE).
-    spells: Vec<usize>,
+    /// The CHEST STORAGE Enhancement's purse and keyring: the compact sheet offers its PURSE and KEYRING tabs.
+    pub pockets: bool,
+    /// Each member's compact sheet's tab (STORAGE when not listed).
+    tabs: Vec<(usize, Tab)>,
     /// Each member's first storage row shown (the compact layout).
     scroll: Vec<(usize, usize)>,
     /// Wheel movement not yet a whole row.
@@ -426,7 +562,8 @@ impl Sheets {
             format,
             show_xp: false,
             compact: false,
-            spells: Vec::new(),
+            pockets: true,
+            tabs: Vec::new(),
             scroll: Vec::new(),
             wheel: 0.0,
             clock: 0.0,
@@ -480,11 +617,27 @@ impl Sheets {
         true
     }
 
-    /// Show member `m`'s SPELLS tab (`spells`) or its STORAGE tab.
-    pub fn set_tab(&mut self, m: usize, spells: bool) {
-        self.spells.retain(|&k| k != m);
-        if spells {
-            self.spells.push(m);
+    /// Show member `m`'s tab `tab` (a pocket tab only with CHEST STORAGE); its list
+    /// starts at the top.
+    pub fn set_tab(&mut self, m: usize, tab: Tab) {
+        if !tab.offered(self.sw.is_some(), self.pockets) {
+            return;
+        }
+        if self.tab(m) != tab {
+            self.set_scroll(m, 0);
+        }
+        self.tabs.retain(|&(k, _)| k != m);
+        self.tabs.push((m, tab));
+    }
+
+    /// Member `m`'s compact sheet's tab (a pocket tab falls back to STORAGE without CHEST
+    /// STORAGE).
+    pub fn tab(&self, m: usize) -> Tab {
+        let t = (self.tabs.iter().find(|&&(k, _)| k == m)).map_or(Tab::Storage, |&(_, t)| t);
+        if t.offered(self.sw.is_some(), self.pockets) {
+            t
+        } else {
+            Tab::Storage
         }
     }
 
@@ -497,7 +650,7 @@ impl Sheets {
     pub fn size(&self) -> (i32, i32) {
         match &self.sw {
             Some(_) => crate::sw_sheet::SIZE,
-            None => size(self.font.as_ref()),
+            None => size(self.font.as_ref(), self.compact),
         }
     }
 
@@ -671,10 +824,12 @@ impl Sheets {
         // Shadoworlds: its own sheet (`sw_sheet`), its storage scrolled as the compact
         // layout's
         if self.sw.is_some() {
-            let medi = self.spells.contains(&m);
-            let n = storage_rows(world, m, medi)
-                .len()
-                .saturating_sub(crate::sw_sheet::STORE_ROWS);
+            let tab = self.tab(m);
+            let rows = match tab.kinds(true) {
+                Some(kinds) => pocket_rows(world, m, kinds).len(),
+                None => storage_rows(world, m, tab == Tab::Spells).len(),
+            };
+            let n = rows.saturating_sub(crate::sw_sheet::STORE_ROWS);
             let first = self.scrolled(m).min(n);
             self.set_scroll(m, first);
             let sw = self.sw.as_mut().unwrap();
@@ -684,7 +839,7 @@ impl Sheets {
                 input,
                 hovered,
                 first,
-                medi,
+                (tab, self.pockets),
                 dimmed,
                 &mut self.sprites,
             );
@@ -711,11 +866,14 @@ impl Sheets {
             return (c, zones);
         }
         // the compact layout's tab and scroll, kept to the rows there are
-        let spells = self.spells.contains(&m);
+        let tab = self.tab(m);
         let first = match self.compact {
             true => {
-                let rows = storage_rows(world, m, spells);
-                let n = rows.len().saturating_sub(C_ROWS);
+                let rows = match tab.kinds(false) {
+                    Some(kinds) => pocket_rows(world, m, kinds).len(),
+                    None => storage_rows(world, m, tab == Tab::Spells).len(),
+                };
+                let n = rows.saturating_sub(C_ROWS);
                 // the rows stay where the player scrolled them: a container hovered lights
                 // its rows only where they are in sight (scrolling them in moved the rows
                 // under an item being carried to a box)
@@ -731,7 +889,7 @@ impl Sheets {
         let a = art.as_ref();
         let mut d = Draw {
             c: {
-                let (w, h) = self::size(f);
+                let (w, h) = self::size(f, self.compact);
                 Canvas::new(w as u32, h as u32)
             },
             u: unit(f),
@@ -747,7 +905,7 @@ impl Sheets {
             health: None,
         };
         if self.compact {
-            d.sheet_compact(world, m, input, hovered, dimmed, spells);
+            d.sheet_compact(world, m, input, hovered, dimmed, (tab, self.pockets));
         } else {
             d.sheet(world, m, input, hovered, dimmed);
         }
@@ -1033,8 +1191,9 @@ impl Draw<'_> {
         input: &Input,
         hovered: Option<Target>,
         dimmed: bool,
-        spells: bool,
+        (tab, pockets): (Tab, bool),
     ) {
+        let spells = tab == Tab::Spells;
         let clear = player_panel::ground(self.ink.clear, input.glow.get(m).copied().unwrap_or(0.0));
         let (cw, ch) = (self.c.w, self.c.h);
         self.c.fill(0, 0, cw, ch, clear);
@@ -1125,7 +1284,11 @@ impl Draw<'_> {
         // the storage's rows (the chests or the books carried, in ring order, and the slot
         // each is in, directly or in a chest), and the link the pointer makes, one way: a
         // container hovered lights its rows, a box hovered its container's slot
-        let rows = storage_rows(world, m, spells);
+        let rows = if tab.pocket() {
+            Vec::new()
+        } else {
+            storage_rows(world, m, spells)
+        };
         let linked_rows = match hovered {
             Some(Target::Slot(s)) => Some(s),
             _ => None,
@@ -1207,15 +1370,153 @@ impl Draw<'_> {
             );
         }
         self.zones.push(((fx, fy, fw, fh), Target::Force));
-        // the STORAGE | SPELLS section
-        self.storage(world, m, held, &lit, here, spells, &rows, linked_rows);
-        // a storage box: the item in it
+        // the tabs and their section: STORAGE, SPELLS, PURSE, KEYRING
+        self.tabs(tab, pockets, &lit, input.held.is_some());
+        match tab.kinds(false) {
+            Some(kinds) => self.pocket(world, m, held, &lit, here, kinds),
+            None => self.storage(world, m, held, &lit, here, spells, &rows, linked_rows),
+        }
+        // a storage box or a pocket's row: the item in it; a tab: its name
         let stored = match hovered {
             Some(Target::Store(c, k)) => world.content(c, k),
+            Some(Target::Pocket(Some(k))) => world.item_at(m, Place::Pocket(k)),
             _ => None,
         };
-        self.item_line(world, m, held, hovered, here, C_ITEM, stored);
+        if let Some(Target::Tab(t)) = hovered {
+            let (x, y) = self.p(C_ITEM);
+            let ink = self.ink.item;
+            self.text(x, y, t.name(), ink);
+        } else {
+            self.item_line(world, m, held, hovered, here, C_ITEM, stored);
+        }
         self.stats(world, m, C_STATS, true);
+    }
+
+    /// The storage's scrollbar, when its `n_rows` rows don't all show (`first` the first
+    /// shown): an arrow at each end (a row up, a row down; dim where the rows end), between
+    /// them a track with a thumb for the rows shown.
+    fn scrollbar(&mut self, n_rows: usize, first: usize) {
+        // the scrollbar: an arrow at each end (a row up, a row down; dim where the rows
+        // end), between them a track with a thumb for the rows shown
+        if n_rows > C_ROWS {
+            let (bx, by) = self.p(C_SCROLL);
+            let (bw, bh) = (self.k(5), self.k(C_PITCH.1 * C_ROWS as i32 - 1));
+            let ah = (bw + 1) / 2;
+            let n = n_rows as i32;
+            let last = (n - C_ROWS as i32).max(1);
+            let (rope, label) = (self.ink.rope, self.ink.label);
+            let up = if first > 0 { label } else { rope };
+            let down = if (first as i32) < last { label } else { rope };
+            for r in 0..ah {
+                let w = 2 * r + 1 + (1 - bw % 2);
+                let x = bx + (bw - w) / 2;
+                self.c.fill(x, by + r, w, 1, up);
+                self.c.fill(x, by + bh - 1 - r, w, 1, down);
+            }
+            let (ty0, th0) = (by + ah + 2, bh - 2 * (ah + 2));
+            self.outline(bx, ty0, bw, th0, rope);
+            let th = (th0 * C_ROWS as i32 / n).max(3);
+            let ty = (th0 - th) * first as i32 / last;
+            self.c.fill(bx + 1, ty0 + 1 + ty, bw - 2, th - 2, label);
+            // the arrows and the track's upper half scroll up a row, its lower half down
+            let half = bh / 2;
+            self.zones
+                .push(((bx - 1, by - 1, bw + 2, half + 1), Target::Scroll(-1)));
+            self.zones.push((
+                (bx - 1, by + half, bw + 2, bh - half + 1),
+                Target::Scroll(1),
+            ));
+        }
+    }
+
+    /// The compact layout's tabs (design.md, Playtest round two): pictures made of item icons
+    /// (two chests, two books, three coins, two keys), each in a box framed in the rope's
+    /// colour, the shown one's in the label colour; the purse and keyring only with CHEST
+    /// STORAGE (`pockets`). With an item on the cursor (`carrying`) the purse and keyring
+    /// are drop targets, lit under the pointer.
+    fn tabs(&mut self, shown: Tab, pockets: bool, lit: &dyn Fn(Target) -> bool, carrying: bool) {
+        let (tx, ty) = self.p(C_TABS);
+        let (bw, bh) = (self.k(TAB_W), self.k(TAB_H));
+        let mut x = tx;
+        for t in Tab::ALL.into_iter().filter(|t| t.offered(false, pockets)) {
+            let ink = if t == shown || (carrying && t.pocket() && lit(Target::Tab(t))) {
+                self.ink.label
+            } else {
+                self.ink.rope
+            };
+            self.outline(x, ty, bw, bh, ink);
+            for &(name, k, (dx, dy)) in t.picture(false) {
+                // the icons at their own size, laid over each other
+                let (ix, iy) = (x + 1 + self.k(dx), ty + 1 + self.k(dy));
+                if let Some(img) = self.sprites.icon(name, k) {
+                    self.c.image(img, ix, iy);
+                }
+            }
+            self.zones.push(((x, ty, bw, bh), Target::Tab(t)));
+            x += bw + self.k(TAB_GAP);
+        }
+    }
+
+    /// The compact layout's PURSE or KEYRING (`kind`: coins or keys in member `m`'s pocket):
+    /// a row per kind of item, its newest's icon in a box and "3X GOLD COIN" beside it,
+    /// three rows shown, the storage's scrollbar beside them when there are more. A click on a
+    /// row takes the newest out onto the cursor (`Target::Pocket`); an item put away anywhere
+    /// on the list goes in at the end.
+    fn pocket(
+        &mut self,
+        world: &World,
+        m: usize,
+        held: Option<Place>,
+        lit: &dyn Fn(Target) -> bool,
+        here: bool,
+        kinds: &[ItemKind],
+    ) {
+        if !here {
+            return;
+        }
+        let rows = pocket_rows(world, m, kinds);
+        let first = self.scroll.min(rows.len().saturating_sub(C_ROWS));
+        let held_item = held.and_then(|p| world.item_at(m, p));
+        let (gx, gy) = self.p((C_GRID.0, C_STORE_Y));
+        let (lw, lh) = (
+            self.k(C_SCROLL.0 - C_GRID.0 - 2),
+            self.k(C_PITCH.1 * C_ROWS as i32),
+        );
+        if lit(Target::Pocket(None)) {
+            let ink = self.ink.label;
+            self.outline(gx - 1, gy - 1, lw + 2, lh + 1, ink);
+        }
+        if rows.is_empty() {
+            let ink = self.ink.rope;
+            let note = if kinds == [ItemKind::Coin] {
+                "NO COINS PUT AWAY"
+            } else {
+                "NO KEYS PUT AWAY"
+            };
+            self.text(gx, gy + self.k(6), note, ink);
+        }
+        for (v, &(k, n)) in rows.iter().enumerate().skip(first).take(C_ROWS) {
+            let r = (v - first) as i32;
+            let (x, y) = self.p((C_GRID.0, C_STORE_Y + C_PITCH.1 * r));
+            if !self.piece("slot_frame", x, y) {
+                let rope = self.ink.rope;
+                corners(&mut self.c, x - 1, y - 1, 18, 18, rope);
+            }
+            let Some(i) = world.item_at(m, Place::Pocket(k)) else {
+                continue;
+            };
+            self.item(world, m, i, (x, y), held_item == Some(i));
+            let name = world.name_of(i).unwrap_or_default().to_uppercase();
+            let ink = self.ink.item;
+            let ty = y + (self.k(16) - self.k(ROW)) / 2;
+            self.text(x + self.k(20), ty, &format!("{n}X {name}"), ink);
+            self.zones
+                .push(((x, y, lw, self.k(16)), Target::Pocket(Some(k))));
+        }
+        // the list's whole area takes a drop: pushed after the rows, as the first zone
+        // under the pointer wins (`zone_at`), so a row is still a row
+        self.zones.push(((gx, gy, lw, lh), Target::Pocket(None)));
+        self.scrollbar(rows.len(), first);
     }
 
     /// The compact layout's lower left: the tabs, then a row of six boxes for each chest
@@ -1235,21 +1536,6 @@ impl Draw<'_> {
         rows: &[(usize, usize)],
         linked: Option<usize>,
     ) {
-        let (tx, ty) = self.p(C_TABS);
-        let tabs = [("STORAGE", false), ("SPELLS", true)];
-        let mut x = tx;
-        for (label, sp) in tabs {
-            let ink = if sp == spells {
-                self.ink.label
-            } else {
-                self.ink.rope
-            };
-            self.text(x, ty, label, ink);
-            let w = self.font.map_or(0, |f| f.width(label));
-            self.zones
-                .push(((x - 1, ty - 1, w + 2, self.k(ROW) + 1), Target::Tab(sp)));
-            x += w + self.font.map_or(0, |f| f.width("  "));
-        }
         if !here {
             return;
         }
@@ -1297,37 +1583,7 @@ impl Draw<'_> {
                 self.zones.push(((x, y, 16, 16), Target::Store(c, k)));
             }
         }
-        // the scrollbar: an arrow at each end (a row up, a row down; dim where the rows
-        // end), between them a track with a thumb for the rows shown
-        if rows.len() > C_ROWS {
-            let (bx, by) = self.p(C_SCROLL);
-            let (bw, bh) = (self.k(5), self.k(C_PITCH.1 * C_ROWS as i32 - 1));
-            let ah = (bw + 1) / 2;
-            let n = rows.len() as i32;
-            let last = (n - C_ROWS as i32).max(1);
-            let (rope, label) = (self.ink.rope, self.ink.label);
-            let up = if first > 0 { label } else { rope };
-            let down = if (first as i32) < last { label } else { rope };
-            for r in 0..ah {
-                let w = 2 * r + 1 + (1 - bw % 2);
-                let x = bx + (bw - w) / 2;
-                self.c.fill(x, by + r, w, 1, up);
-                self.c.fill(x, by + bh - 1 - r, w, 1, down);
-            }
-            let (ty0, th0) = (by + ah + 2, bh - 2 * (ah + 2));
-            self.outline(bx, ty0, bw, th0, rope);
-            let th = (th0 * C_ROWS as i32 / n).max(3);
-            let ty = (th0 - th) * first as i32 / last;
-            self.c.fill(bx + 1, ty0 + 1 + ty, bw - 2, th - 2, label);
-            // the arrows and the track's upper half scroll up a row, its lower half down
-            let half = bh / 2;
-            self.zones
-                .push(((bx - 1, by - 1, bw + 2, half + 1), Target::Scroll(-1)));
-            self.zones.push((
-                (bx - 1, by + half, bw + 2, bh - half + 1),
-                Target::Scroll(1),
-            ));
-        }
+        self.scrollbar(rows.len(), first);
     }
 
     /// The rope frames: around the sheet, between its columns and their panes (tiles cut
@@ -1630,7 +1886,7 @@ impl Draw<'_> {
         let shown = match hovered {
             Some(Target::Slot(s)) => world.slot(m, s),
             Some(Target::Content(k)) => world.item_at(m, Place::Content(k)),
-            Some(Target::Store(..)) => stored,
+            Some(Target::Store(..) | Target::Pocket(_)) => stored,
             _ => world.item_at(m, held.unwrap_or(Place::Slot(HAND))),
         };
         let Some(i) = shown else { return };
@@ -2073,6 +2329,107 @@ mod tests {
         assert_eq!(place((8, 8, 0, 0), (1280, 720), 2, dims), (8, 8, 2));
     }
 
+    /// The purse's rows take clicks before the list behind them (the user, 2026-12-22: a
+    /// click on a row hit the list's drop zone, so nothing came out): a row's middle is
+    /// that row; the list's empty part below the rows is the list.
+    #[test]
+    fn purse_rows_take_clicks() {
+        use ll_sim::items::Place as P;
+        let (Some(dir), Some(mut w)) = (
+            common::bake("shadowlands"),
+            common::wizard_in("....\n....", 0.5, 0.5),
+        ) else {
+            return;
+        };
+        w.party[0].slots = Default::default();
+        for s in 1..3 {
+            common::give(&mut w, 0, "tcoin", s, serde_json::json!({}));
+            assert!(w.move_item((0, P::Slot(s)), (0, P::Pocket(99))));
+        }
+        let mut sheets = Sheets::new(&dir, ll_render::COLOR_FORMAT);
+        sheets.compact = true;
+        sheets.set_tab(0, Tab::Purse);
+        let input = Input {
+            held: None,
+            cursor: None,
+            reach_of: 0,
+            force: None,
+            ring: None,
+            glow: Vec::new(),
+            damage: Vec::new(),
+        };
+        let (_, zones) = sheets.compose(&w, 0, &input, None, false);
+        let row = zones
+            .iter()
+            .find(|(_, t)| matches!(t, Target::Pocket(Some(_))))
+            .map(|&(r, t)| (r, t))
+            .expect("a purse row");
+        let ((x, y, rw, rh), t) = row;
+        assert_eq!(zone_at(&zones, x + rw / 2, y + rh / 2), Some(t), "the row");
+        let below = y + rh + rh;
+        assert_eq!(
+            zone_at(&zones, x + 2, below),
+            Some(Target::Pocket(None)),
+            "the list"
+        );
+    }
+
+    /// Shadoworlds' CARDS (its one pocket tab, `Tab::kinds`): its cards and keycards in one
+    /// list, a row per kind; a row's middle is that row, below the rows the list; no
+    /// keyring tab.
+    #[test]
+    fn shadoworlds_cards_in_one_list() {
+        use ll_sim::items::Place as P;
+        let (Some(dir), Some(data)) = (
+            common::bake("shadoworlds"),
+            common::data(ll_sim::Game::Shadoworlds),
+        ) else {
+            return;
+        };
+        let mut w = World::new(data, 0);
+        let (x, y) = w.free_spot_near(common::at(8.5), common::at(8.5)).unwrap();
+        let wiz = w.new_wizard(0, x, y);
+        w.party = vec![wiz];
+        w.party[0].slots = Default::default();
+        for (s, ty) in [(2, "tcoin"), (3, "tcoin"), (4, "tkey")] {
+            common::give(&mut w, 0, ty, s, serde_json::json!({"key_code": 3}));
+            assert!(w.move_item((0, P::Slot(s)), (0, P::Pocket(99))), "{ty}");
+        }
+        let mut sheets = Sheets::new(&dir, ll_render::COLOR_FORMAT);
+        assert!(sheets.sw.is_some(), "Shadoworlds' sheet");
+        sheets.compact = true;
+        sheets.set_tab(0, Tab::Keyring);
+        assert_eq!(sheets.tab(0), Tab::Storage, "no keyring tab");
+        sheets.set_tab(0, Tab::Purse);
+        assert_eq!(
+            pocket_rows(&w, 0, Tab::Purse.kinds(true).unwrap()).len(),
+            2,
+            "two cards of one kind, one keycard"
+        );
+        let input = Input {
+            held: None,
+            cursor: None,
+            reach_of: 0,
+            force: None,
+            ring: None,
+            glow: Vec::new(),
+            damage: Vec::new(),
+        };
+        let (_, zones) = sheets.compose(&w, 0, &input, None, false);
+        let rows: Vec<_> = (zones.iter())
+            .filter(|(_, t)| matches!(t, Target::Pocket(Some(_))))
+            .collect();
+        assert_eq!(rows.len(), 2);
+        let &((x, y, rw, rh), t) = rows[0];
+        assert_eq!(zone_at(&zones, x + rw / 2, y + rh / 2), Some(t), "the row");
+        let below = y + 2 * rh + rh / 2;
+        assert_eq!(
+            zone_at(&zones, x + 2, below),
+            Some(Target::Pocket(None)),
+            "the list"
+        );
+    }
+
     /// A corner flips to its member's sheet and back, each member on its own.
     #[test]
     fn flip_per_member() {
@@ -2102,14 +2459,16 @@ mod tests {
         let Some(art) = player_panel::Art::load(&dir) else {
             return;
         };
-        for size in [
+        // both layouts: the classic sheet and the compact one with its tab row
+        let sizes = [
             (1280, 720),
             (1280, 800),
             (1920, 1080),
             (2560, 1440),
             (3840, 2160),
-        ] {
-            let fit = fit(size, (W, H), true);
+        ];
+        for (size, sh) in sizes.into_iter().flat_map(|s| [(s, H), (s, H_COMPACT)]) {
+            let fit = fit(size, (W, sh), true);
             let scale = Scales::of(&Settings::default(), size, art.span(), fit).panel;
             let (ww, wh) = (size.0 as i32, size.1 as i32);
             let panels: Vec<R> = (0..4)
@@ -2118,9 +2477,9 @@ mod tests {
             let sheets: Vec<R> = panels
                 .iter()
                 .map(|&p| {
-                    let (x, y, s) = place(p, size, scale, (W, H));
+                    let (x, y, s) = place(p, size, scale, (W, sh));
                     assert_eq!(s, scale, "{size:?}: one scale");
-                    (x, y, W * s as i32, H * s as i32)
+                    (x, y, W * s as i32, sh * s as i32)
                 })
                 .collect();
             let quarters: [R; 4] = [

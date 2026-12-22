@@ -215,6 +215,8 @@
 //!   --torch: a new full torch, lit, into the leader's hand
 //!   --douse: a LIGHT spell on the leader, paused by DOUSE LIGHT (D-C40: the panel's flame
 //!             with the pause sign)
+//!   --pocket: coins (gold, silver, copper) and keys put away in the leader's purse and
+//!             keyring (CHEST STORAGE's; with --sheet-tab purse or keyring to show them)
 //!   --yaw DEG: the shot's view turned DEG degrees (as Q/E turn it)
 //!   --outro SECONDS: the in-game outro (on the level its final room is, level 13 for
 //!             Shadowlands) started at once, shown SECONDS in (a shot), or played (launched)
@@ -313,14 +315,15 @@ struct Args {
     chest: bool,
     /// Extra chests filled with assorted items into the wizard's pack (`--chests N`).
     chests: usize,
-    /// The sheets open on the SPELLS tab (`--sheet-tab spells`; the compact layout).
-    spells_tab: bool,
+    /// The tab the sheets open on (`--sheet-tab`; the compact layout).
+    sheet_tab: sheets::Tab,
     /// The formation panel pulled out (`--formation open`) or put back (`closed`, the
     /// default).
     formation_open: bool,
     /// A new lit torch into the leader's hand.
     torch: bool,
     douse: bool,
+    pocket: bool,
     /// The tactical action open at start (`--tactics`; in a shot with sample orders).
     tactics: bool,
     /// The shot's view turned this far (radians).
@@ -496,14 +499,14 @@ fn parse_args() -> Result<Args> {
             }
             "--sheet-tab" => {
                 let t = v()?;
-                anyhow::ensure!(
-                    t == "spells" || t == "storage",
-                    "--sheet-tab storage|spells"
-                );
-                a.spells_tab = t == "spells";
+                a.sheet_tab = sheets::Tab::ALL
+                    .into_iter()
+                    .find(|k| k.name().eq_ignore_ascii_case(&t))
+                    .context("--sheet-tab storage|spells|purse|keyring")?;
             }
             "--torch" => a.torch = true,
             "--douse" => a.douse = true,
+            "--pocket" => a.pocket = true,
             "--yaw" => a.yaw = Some(v()?.parse::<f32>()?.to_radians()),
             "--mount" => {
                 let s = v()?;
@@ -762,6 +765,34 @@ fn run() -> Result<()> {
     }
     if args.torch || args.mount.is_some() {
         torch_at_start(&mut world)?;
+    }
+    if args.pocket && !world.party.is_empty() {
+        let l = world.leader;
+        let things: [(&str, u16, i32); 7] = [
+            ("tcoin", 0, -1),
+            ("tcoin", 0, -1),
+            ("tcoin", 0, -1),
+            ("tcoin", 1, -1),
+            ("tcoin", 2, -1),
+            ("tkey", 0, 0),
+            ("tkey", 3, 2),
+        ];
+        for (ty, frame, code) in things {
+            let free = (1..16).find(|&s| world.slot(l, s).is_none());
+            let Some(s) = free else { break };
+            let params = if code >= 0 {
+                serde_json::json!({ "key_code": code })
+            } else {
+                serde_json::json!({})
+            };
+            if let Some(i) = world.give_new_item(l, ty, s, params) {
+                world.level.objects[i].frame = frame;
+                world.move_item(
+                    (l, ll_sim::items::Place::Slot(s)),
+                    (l, ll_sim::items::Place::Pocket(usize::MAX)),
+                );
+            }
+        }
     }
     if args.douse && !world.party.is_empty() {
         let l = world.leader;
@@ -1083,7 +1114,7 @@ fn run() -> Result<()> {
                     .and(open.first())
                     .map(|&m| party_screen::Open::new(m));
                 for &m in open.iter().filter(|_| screen.is_none() || sw_sheets) {
-                    sheets.set_tab(m, args.spells_tab);
+                    sheets.set_tab(m, args.sheet_tab);
                     sheets.set(m, true, true);
                 }
                 let input = sheets::Input {
@@ -2949,6 +2980,17 @@ impl App {
         self.world.balance = self.settings.balance();
         self.world.fixed_ring = self.settings.fixed_inventory();
         self.world.douse_light = self.settings.douse_light();
+        // the purse and keyring live on the compact sheet (CHEST STORAGE): off, every pocket
+        // empties into its member's free slots, the rest at its feet
+        let pockets = self.settings.compact_sheets();
+        if let Some(st) = self.state.as_mut() {
+            st.sheets.pockets = pockets;
+        }
+        if !pockets {
+            for m in 0..self.world.party.len() {
+                self.world.empty_pocket(m);
+            }
+        }
         let v = (
             self.settings.get(Id::MusicVolume),
             self.settings.get(Id::EffectsVolume),
@@ -4325,11 +4367,30 @@ impl App {
                     st.sheets.scroll_by(m, n);
                 }
             }
-            Target::Tab(spells) => {
+            // an item carried onto the purse or keyring tab is put away there (a coin or key:
+            // the sim refuses anything else), else the tab is shown
+            Target::Tab(tab) if tab.pocket() && self.held.is_some() => {
+                cursor::place_click(w, &mut self.held, m, Place::Pocket(usize::MAX));
+            }
+            Target::Tab(tab) => {
                 if let Some(st) = self.state.as_mut() {
-                    st.sheets.set_tab(m, spells);
+                    st.sheets.set_tab(m, tab);
                 }
             }
+            // the purse or keyring: an item carried there is put away (at the end); a click
+            // on a row takes its newest out onto the cursor
+            Target::Pocket(_) if self.held.is_some() => {
+                // its own pocket's item goes back where it was
+                if matches!(self.held, Some((hm, Place::Pocket(_))) if hm == m) {
+                    self.held = None;
+                } else {
+                    cursor::place_click(w, &mut self.held, m, Place::Pocket(usize::MAX));
+                }
+            }
+            Target::Pocket(Some(k)) => {
+                cursor::place_click(w, &mut self.held, m, Place::Pocket(k));
+            }
+            Target::Pocket(None) => {}
         }
     }
 

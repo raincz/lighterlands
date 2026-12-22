@@ -400,7 +400,7 @@ pub const SETTINGS: [Setting; 25] = [
         group: Group::Enhancements,
         choices: &[("on", "ON"), ("off", "OFF (RETAIL)")],
         default: 0,
-        help: "CHESTS AND BOOKS OPEN ON A COMPACT SHEET",
+        help: "COMPACT SHEET: CHESTS, BOOKS, PURSE, KEYRING",
         inert: false,
     },
     // read by main.rs (`App::sound_settings`, into `World::fixed_ring`); design.md, Fixed

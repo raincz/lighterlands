@@ -39,10 +39,12 @@ pub fn bring_to_hand(w: &mut World, m: usize, held: &mut Held) -> bool {
                     || free_slot(w, m)
                         .is_some_and(|k| w.move_slot(m, HAND, k) && w.move_slot(m, s, HAND))
             }
-            // the box's item to a free pack slot, then swapped with the hand item
-            Place::Content(_) | Place::In(..) => free_slot(w, m).is_some_and(|k| {
-                w.move_item((m, p), (m, Place::Slot(k))) && w.move_slot(m, k, HAND)
-            }),
+            // the box's or pocket's item to a free pack slot, then swapped with the hand item
+            Place::Content(_) | Place::In(..) | Place::Pocket(_) => {
+                free_slot(w, m).is_some_and(|k| {
+                    w.move_item((m, p), (m, Place::Slot(k))) && w.move_slot(m, k, HAND)
+                })
+            }
         };
         if !moved {
             return false;

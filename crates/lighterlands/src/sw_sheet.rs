@@ -26,7 +26,7 @@ use serde::Deserialize;
 use std::path::Path;
 
 /// The sheet's size in retail pixels.
-pub const SIZE: (i32, i32) = (196, 122);
+pub const SIZE: (i32, i32) = (196, 132);
 /// The frame's colours, outermost first (the inventory screen's bevel: white, light blue,
 /// dark blue), and the dividers'.
 const BEVEL: [[u8; 3]; 3] = [[255, 255, 255], [182, 218, 255], [72, 109, 145]];
@@ -72,9 +72,12 @@ const BAR_VALUE_INK: [u8; 3] = [255, 255, 255];
 /// STORAGE | MEDI KITS: the tabs (the second's x), as Shadowlands' STORAGE | SPELLS; the
 /// first row, the rows shown, the boxes a row; the scrollbar beside them (x, width) with its
 /// arrows' height.
-const STORE_LABEL: Pt = [5, 62];
-const MEDI_TAB_X: i32 = 41;
-const STORE_Y: i32 = 70;
+const STORE_LABEL: Pt = [5, 61];
+/// The tabs' boxes (pictures of item icons, `sheets::Tab::picture`): size and gap.
+const TAB_W: i32 = 26;
+const TAB_H: i32 = 18;
+const TAB_GAP: i32 = 3;
+const STORE_Y: i32 = 80;
 pub const STORE_ROWS: usize = 3;
 const STORE_BOXES: usize = 6;
 const SCROLL_X: i32 = 102;
@@ -149,8 +152,9 @@ impl SwSheet {
     }
 
     /// Member `m`'s sheet in retail pixels, its zones and where its damage numbers go
-    /// (`hovered`: what the pointer is on; `first`: the first storage row shown; `medi`: the
-    /// MEDI KITS tab, else STORAGE; `dimmed`: out of reach, nothing lights).
+    /// (`hovered`: what the pointer is on; `first`: the first storage row shown; `tab`: the
+    /// tab shown (STORAGE, MEDI KITS, or the pocket's CARDS: `sheets::Tab`), `pockets`
+    /// whether CARDS is offered; `dimmed`: out of reach, nothing lights).
     ///
     /// While an item is carried, the place under the pointer lights (its frame in the lit
     /// label colour), and a container and its storage row link (in `LINK`, one way as
@@ -164,10 +168,16 @@ impl SwSheet {
         input: &Input,
         hovered: Option<Target>,
         first: usize,
-        medi: bool,
+        (tab, pockets): (crate::sheets::Tab, bool),
         dimmed: bool,
         sprites: &mut Sprites,
     ) -> (Canvas, Vec<(Rect4, Target)>, Marks) {
+        use crate::sheets::Tab;
+        let medi = tab == Tab::Spells;
+        // CARDS: Shadoworlds' coins and keycards, both cards, in one list (`sheets::Tab::kinds`)
+        let cards = tab
+            .kinds(true)
+            .map(|kinds| crate::sheets::pocket_rows(world, m, kinds));
         let (w, h) = SIZE;
         let mut c = Canvas::new(w as u32, h as u32);
         let clear = self.clear();
@@ -207,7 +217,11 @@ impl SwSheet {
         let lit = |t: Target| input.held.is_some() && !dimmed && hovered == Some(t);
         // the storage's rows (the crates, or the medi kits, those in crates included, at the
         // crate's place in the ring: `sheets::storage_rows`) and the pointer's link
-        let rows = storage_rows(world, m, medi);
+        let rows = if cards.is_some() {
+            Vec::new()
+        } else {
+            storage_rows(world, m, medi)
+        };
         let linked_row = |ct: usize, slot: usize| {
             matches!(hovered, Some(Target::Slot(s)) if s == slot)
                 || matches!(hovered, Some(Target::Store(c, _)) if c == ct)
@@ -311,11 +325,18 @@ impl SwSheet {
         let shown = match hovered {
             Some(Target::Slot(s)) => world.slot(m, s),
             Some(Target::Store(ct, k)) => world.content(ct, k),
+            Some(Target::Pocket(Some(k))) => world.item_at(m, ll_sim::items::Place::Pocket(k)),
             _ => None,
         }
         .or_else(|| world.slot(m, 0))
         .filter(|_| here);
-        if let Some(i) = shown {
+        if let Some(Target::Tab(t)) = hovered {
+            // a tab pointed at: its name, as a hint
+            let ink = self.art.colour("item_name", 0);
+            let name = t.sw_name();
+            let x = (mid - self.art.text_width(name) / 2).max(PACK_W + 3);
+            self.art.text(&mut c, name, x, ITEM_Y, ink);
+        } else if let Some(i) = shown {
             let (n, detail) = crate::sheets::describe_parts(world, m, i);
             let ink = self.art.colour("item_name", 0);
             for (k, t) in [n, detail].iter().enumerate() {
@@ -327,12 +348,63 @@ impl SwSheet {
         }
         // STORAGE | MEDI KITS: a row of six boxes for each crate (or medi kit) carried, in
         // ring order, three shown from `first`, a scrollbar beside them when there are more
-        let [tx, ty] = STORE_LABEL;
-        for (on, x, t) in [(!medi, tx, "STORAGE"), (medi, MEDI_TAB_X, "MEDI KITS")] {
-            let tw = self.art.text_width(t);
-            self.art
-                .text(&mut c, t, x, ty, if on { lit_ink } else { label });
-            zones.push(((x - 1, ty - 1, tw + 2, 9), Target::Tab(t != "STORAGE")));
+        // the tabs: pictures of item icons in boxes (as Shadowlands' compact sheet), the shown
+        // one's box lit; their names on the item line when pointed at
+        let [mut tx, ty] = STORE_LABEL;
+        for t in Tab::ALL.into_iter().filter(|t| t.offered(true, pockets)) {
+            // an item carried onto CARDS lights it: dropped there, it is put away
+            let on = t == tab || (t == Tab::Purse && lit(Target::Tab(t)));
+            let ink = if on { lit_ink } else { DIVIDER };
+            c.fill(tx, ty, TAB_W, 1, ink);
+            c.fill(tx, ty + TAB_H - 1, TAB_W, 1, ink);
+            c.fill(tx, ty, 1, TAB_H, ink);
+            c.fill(tx + TAB_W - 1, ty, 1, TAB_H, ink);
+            for &(name, k, (dx, dy)) in t.picture(true) {
+                if let Some(img) = sprites.icon(name, k) {
+                    c.image(img, tx + 1 + dx, ty + 1 + dy);
+                }
+            }
+            zones.push(((tx, ty, TAB_W, TAB_H), Target::Tab(t)));
+            tx += TAB_W + TAB_GAP;
+        }
+        // CARDS: a row per kind, its newest's icon in a box and "2X GOLD CARD" beside it; a
+        // click takes the newest out; an item carried anywhere on the list is put away
+        if let Some(cards) = cards.as_ref().filter(|_| here) {
+            let held_item = held.and_then(|p| world.item_at(m, p));
+            let ink = self.art.colour("item_name", 0);
+            let width = SCROLL_X - PACK[0] - 2;
+            if cards.is_empty() {
+                self.art
+                    .text(&mut c, "NO CARDS PUT AWAY", PACK[0], STORE_Y + 4, label);
+            }
+            for (row, &(k, n)) in cards.iter().skip(first).take(STORE_ROWS).enumerate() {
+                let at = (PACK[0], STORE_Y + PITCH * row as i32);
+                self.frame(&mut c, &frame_img, art, at, None);
+                if let Some(i) = world.item_at(m, ll_sim::items::Place::Pocket(k))
+                    && let Some(o) = world.level.objects.get(i)
+                {
+                    if let Some(ic) = world.item_icon(i, None)
+                        && let Some(img) = sprites.icon(&o.type_name, ic)
+                        && held_item != Some(i)
+                    {
+                        c.image(img, at.0, at.1);
+                    }
+                    let name = world.name_of(i).unwrap_or_default().to_uppercase();
+                    self.art.text(
+                        &mut c,
+                        &format!("{n}X {name}"),
+                        at.0 + PITCH + 3,
+                        at.1 + 4,
+                        ink,
+                    );
+                }
+                zones.push(((at.0, at.1, width, PITCH), Target::Pocket(Some(k))));
+            }
+            // the list's area, after the rows (the first zone under the pointer wins)
+            zones.push((
+                (PACK[0], STORE_Y, width, PITCH * STORE_ROWS as i32),
+                Target::Pocket(None),
+            ));
         }
         for (row, &(ct, slot)) in rows.iter().skip(first).take(STORE_ROWS).enumerate() {
             let y = STORE_Y + PITCH * row as i32;
@@ -357,7 +429,8 @@ impl SwSheet {
                 zones.push(((at.0, at.1, PITCH, PITCH), Target::Store(ct, k)));
             }
         }
-        if rows.len() > STORE_ROWS {
+        let count = cards.as_ref().map_or(rows.len(), Vec::len);
+        if count > STORE_ROWS {
             let (top, len) = (STORE_Y, PITCH * STORE_ROWS as i32);
             let track = len - 2 * ARROW_H;
             c.fill(SCROLL_X, top, SCROLL_W, len, DIVIDER);
@@ -371,7 +444,7 @@ impl SwSheet {
                 ARROW_H - 1,
                 light,
             );
-            let n = rows.len() as i32;
+            let n = count as i32;
             let thumb = (track * STORE_ROWS as i32 / n).max(3);
             let at =
                 top + ARROW_H + (track - thumb) * first as i32 / (n - STORE_ROWS as i32).max(1);

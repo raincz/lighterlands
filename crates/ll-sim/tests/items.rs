@@ -3,6 +3,7 @@
 //! wizard's orders as a redesigned UI will drive them.
 
 use ll_sim::World;
+use ll_sim::behaviour::ItemKind;
 use ll_sim::items::Place::{Content, Slot};
 use ll_sim::items::{ARMOUR_SLOT, HAND};
 use ll_sim::party::Member;
@@ -455,6 +456,70 @@ fn the_light_button_douses_a_members_own_light() {
     assert!(!l.paused && l.intensity == 0x60, "{l:?}");
     assert!(w.gives_light(0) && w.level.light(10, 3) == 2, "lit again");
     assert!(!w.level.objects[torch].lit, "the torch stays out");
+}
+
+/// The purse and keyring (`Member::pocket`, `Place::Pocket`; design.md, Playtest round two):
+/// coins and keys go in, nothing else; they stay carried and weighed, go along to another
+/// level, come out to a slot, are used straight from there (a key on a lock), and the
+/// Enhancement turned off empties the pocket into free slots, the rest at the feet.
+#[test]
+fn coins_and_keys_go_into_the_pocket() {
+    use ll_sim::items::Place::Pocket;
+    let Some(mut w) = common::bare_wizard_on(4, 32.5, 47.5) else {
+        return;
+    };
+    w.party[0].slots = Default::default();
+    let coin = give(&mut w, 0, "tcoin", 1, json!({}));
+    let key = give(&mut w, 0, "tkey", 2, json!({"key_code": 0}));
+    let food = give(&mut w, 0, "tfood", 3, json!({"charges": 50}));
+    let weight = w.carried_weight(0);
+    assert!(w.move_item((0, Slot(1)), (0, Pocket(99))));
+    assert!(w.move_item((0, Slot(2)), (0, Pocket(99))));
+    assert!(
+        !w.move_item((0, Slot(3)), (0, Pocket(99))),
+        "food isn't put away"
+    );
+    assert_eq!(w.party[0].pocket, [coin, key]);
+    assert_eq!((w.slot(0, 1), w.slot(0, 2)), (None, None));
+    assert_eq!(w.carried_weight(0), weight, "weighed as before");
+    assert_eq!(w.place_of(0, key), Some(Pocket(1)));
+    // out again, to a slot
+    assert!(w.move_item((0, Pocket(0)), (0, Slot(5))));
+    assert_eq!(
+        (w.slot(0, 5), w.party[0].pocket.clone()),
+        (Some(coin), vec![key])
+    );
+    assert!(w.move_item((0, Slot(5)), (0, Pocket(99))));
+    // a key straight from the keyring opens level 5's lock
+    let lock = by_id(&w, 11760);
+    assert!(w.order_use_with(0, lock, Some(key)));
+    run_order(&mut w, 0, 200);
+    w.step();
+    w.step();
+    assert!(w.level.objects[lock].on, "opened");
+    assert_eq!(w.party[0].pocket, [coin], "the key spent from the keyring");
+    // along to another level
+    let (x, y) = (w.party[0].body.x, w.party[0].body.y);
+    w.move_member_to(0, 5, x, y);
+    let moved = w.party[0].pocket[0];
+    let lvl = w.level_ref(5).unwrap();
+    assert_eq!(lvl.objects[moved].item_kind(), Some(ItemKind::Coin));
+    w.move_member_to(0, 4, x, y);
+    let coin = w.party[0].pocket[0];
+    assert!(w.level.objects[coin].carried);
+    // the Enhancement off: into a free slot; with the pack full, at the feet
+    let key2 = give(&mut w, 0, "tkey", 6, json!({"key_code": 1}));
+    assert!(w.move_item((0, Slot(6)), (0, Pocket(99))));
+    for s in 1..16 {
+        if w.slot(0, s).is_none() && s != 4 {
+            give(&mut w, 0, "tfood", s, json!({"charges": 50}));
+        }
+    }
+    let _ = food;
+    assert!(w.empty_pocket(0));
+    assert!(w.party[0].pocket.is_empty());
+    assert_eq!(w.slot(0, 4), Some(coin), "the one free slot");
+    assert!(!w.level.objects[key2].carried, "the rest at its feet");
 }
 
 /// party.md, Light: a lit torch anywhere in a member's inventory lights its cell; a member

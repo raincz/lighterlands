@@ -124,6 +124,7 @@ impl World {
                     .iter()
                     .flatten()
                     .any(|&s| s == i || self.content_slots(s).contains(&Some(i)))
+                || mb.pocket.contains(&i)
         });
         let spell = o
             .params
