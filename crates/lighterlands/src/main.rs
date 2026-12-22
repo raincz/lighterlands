@@ -1159,7 +1159,8 @@ fn run() -> Result<()> {
                     // twice: the pointer's line is judged against the plaque laid out
                     for _ in 0..2 {
                         let at = args.hint;
-                        layer.update(&gpu, Some(&plan), Some("SPACE"), sc.plaque, size, at);
+                        let keys = (Some("SPACE"), Some("G"));
+                        layer.update(&gpu, Some(&plan), keys, sc.plaque, size, at);
                     }
                     layer.draw(&gpu, view, w, h);
                 }
@@ -1808,6 +1809,50 @@ enum WorldClick {
     ShootOrWalk((i32, i32)),
     /// Hang the torch (on the cursor or in the hand) on the wall there (`World::order_mount`).
     Mount((i32, i32)),
+}
+
+/// EXECUTE BY ALL's orders (`App::tactical_all`): `order` for every living member on the
+/// current level. An attack is the same creature for all; a walk (or the attack cursor's
+/// shot or walk) to a transport (a shown teleporter, pit, stairs or exit) the same point,
+/// so each is taken in turn; to the floor, each member's own spot in that cell (the landing
+/// spots, `party::SPOT`).
+fn all_orders(world: &World, order: WorldClick) -> Vec<(usize, WorldClick)> {
+    use ll_sim::behaviour::Touch;
+    let transport = |p: (i32, i32)| {
+        world.level.objects.iter().any(|o| {
+            !o.hidden
+                && !o.gone
+                && (o.beh.transport || matches!(o.beh.touch, Some(Touch::Send | Touch::Drop)))
+                && ll_sim::collision::overlap(
+                    p,
+                    (1, 1),
+                    (o.x, o.y),
+                    ll_sim::collision::half_extents(o),
+                )
+        })
+    };
+    let here = world.level.index;
+    (0..world.party.len())
+        .filter(|&m| world.party[m].alive() && world.party[m].level == here)
+        .map(|m| {
+            let spread = |p: (i32, i32)| {
+                if transport(p) {
+                    return p;
+                }
+                let (sx, sy) = ll_sim::party::SPOT[m % 4];
+                (
+                    (p.0 & !(ll_sim::CELL - 1)) | sx,
+                    (p.1 & !(ll_sim::CELL - 1)) | sy,
+                )
+            };
+            let own = match order {
+                WorldClick::Walk(p) => WorldClick::Walk(spread(p)),
+                WorldClick::ShootOrWalk(p) => WorldClick::ShootOrWalk(spread(p)),
+                o => o,
+            };
+            (m, own)
+        })
+        .collect()
 }
 
 /// What a click would launch, for the aiming line (design.md, Aiming): `who` launches
@@ -3532,6 +3577,7 @@ impl App {
                 .and_then(|p| st.tactics.hit(p, c, size));
             match hit {
                 Some(tactics::Hit::Launch) => self.tactical(),
+                Some(tactics::Hit::All) => self.tactical_all(),
                 Some(tactics::Hit::Cancel) => self.tactics = None,
                 _ => {}
             }
@@ -3727,6 +3773,25 @@ impl App {
                 self.make_leader(e.member);
             }
             self.act_as(e.member, e.order);
+        }
+    }
+
+    /// EXECUTE BY ALL (design.md, Playtest round two): the plan's one order (`Plan::can_all`)
+    /// given to every living member on this level at once, and the plan closed. An attack
+    /// is the same creature for all (each to a side of its own, as ever); a walk to a
+    /// transport (teleporter, pit, exit) the same point, so each is taken in turn; a walk to
+    /// the floor, to each member's own spot in that cell (the landing spots, `party::SPOT`).
+    /// Nothing without such a plan.
+    fn tactical_all(&mut self) {
+        let Some(plan) = self.tactics.as_ref().filter(|p| p.can_all()) else {
+            return;
+        };
+        let order = plan.entries[0].order;
+        self.tactics = None;
+        // the party's following would take the walkers back to their corners
+        self.world.stop_follow();
+        for (m, own) in all_orders(&self.world, order) {
+            self.act_as(m, own);
         }
     }
 
@@ -4883,6 +4948,7 @@ impl App {
             {
                 self.tactical()
             }
+            Action::TacticalAll if playing && !repeat && !self.game_over() => self.tactical_all(),
             Action::PrevItem if playing => self.world.rotate_ring(self.world.leader, -1),
             Action::NextItem if playing => self.world.rotate_ring(self.world.leader, 1),
             _ => {}
@@ -5521,12 +5587,13 @@ impl ApplicationHandler for App {
                 s.hud
                     .update(&s.win.gpu, &self.world, &v, (w, h), self.cam.zoom);
                 s.hud.draw(&s.win.gpu, &view, w, h, self.cam.zoom);
-                let key =
-                    (self.settings.keys.keys(Action::Tactical)[0]).and_then(bindings::key_label);
+                let label =
+                    |a: Action| (self.settings.keys.keys(a)[0]).and_then(bindings::key_label);
+                let keys = (label(Action::Tactical), label(Action::TacticalAll));
                 let plan = self.tactics.as_ref().filter(|_| !self.menu.is_open());
                 let gpu = &s.win.gpu;
                 s.tactics
-                    .update(gpu, plan, key, sc.plaque, (w, h), self.cursor);
+                    .update(gpu, plan, keys, sc.plaque, (w, h), self.cursor);
                 s.tactics.draw(&s.win.gpu, &view, w, h);
                 s.menu.draw(&s.win.gpu, &view, w, h);
                 s.win.present(frame);
@@ -5899,6 +5966,60 @@ fn trim_pct(p: f32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// EXECUTE BY ALL (`all_orders`): a walk to the floor sends each member to its own spot in
+    /// the cell clicked; a walk onto a teleporter sends all onto it; an attack is the same
+    /// creature for all; a dead member gets nothing.
+    #[test]
+    fn same_for_all_spreads_walks_and_shares_targets() {
+        let Some(mut w) = common::synthetic("..........\n..........\n..........\n..........")
+        else {
+            return;
+        };
+        let r = w.rules.rules().clone();
+        w.party = (r.party.template.iter().enumerate())
+            .map(|(n, t)| w.new_member(t, 0, common::at(1.5 + n as f32), common::at(1.5)))
+            .collect();
+        let at = |x: f32| common::at(x);
+        let walks = all_orders(&w, WorldClick::Walk((at(6.3), at(2.7))));
+        let spots: Vec<(i32, i32)> = walks
+            .iter()
+            .map(|(_, o)| match o {
+                WorldClick::Walk(p) => *p,
+                _ => panic!("{o:?}"),
+            })
+            .collect();
+        assert_eq!(spots.len(), 4);
+        for &(x, y) in &spots {
+            assert_eq!((x >> 8, y >> 8), (6, 2), "in the cell clicked");
+        }
+        let mut distinct = spots.clone();
+        distinct.sort();
+        distinct.dedup();
+        assert_eq!(distinct.len(), 4, "each to its own spot: {spots:?}");
+        // onto a teleporter: the same point for all
+        let tele = w.place("ttele", at(8.5), at(1.5), serde_json::json!({}));
+        w.level.objects[tele].hidden = false;
+        let p = (at(8.5), at(1.5));
+        let walks = all_orders(&w, WorldClick::Walk(p));
+        assert!(
+            walks
+                .iter()
+                .all(|(_, o)| matches!(o, WorldClick::Walk(q) if *q == p))
+        );
+        // an attack: the same creature; the dead left out
+        w.party[2].life = ll_sim::sheet::Life::Dead;
+        let attacks = all_orders(&w, WorldClick::Intent(Intent::Attack(tele)));
+        assert_eq!(
+            attacks.iter().map(|(m, _)| *m).collect::<Vec<_>>(),
+            [0, 1, 3]
+        );
+        assert!(
+            attacks
+                .iter()
+                .all(|(_, o)| matches!(o, WorldClick::Intent(Intent::Attack(i)) if *i == tele))
+        );
+    }
 
     /// An effect's placement: full and centred at the view's centre, panned with its screen
     /// x but never hard to one side, softer to the edges and beyond, never below the floor.
