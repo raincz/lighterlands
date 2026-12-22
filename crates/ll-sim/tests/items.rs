@@ -1516,47 +1516,108 @@ fn a_fixed_inventory_leaves_shadoworlds_off_hand() {
     assert_eq!(w.party[0].slots[1], Some(off), "the off-hand stays");
 }
 
-/// FIXED INVENTORY ORDER: an item taken from the pack onto the cursor and used from there
-/// (a key on a lock) swaps into the hand with the hand item, the hand then pointing just
-/// before its slot, where the old hand item now is (`World::ring_hand_from`). Spent, the old
-/// hand item comes back into the hand, every other item in its slot; kept, an arrow right
-/// puts both back where they were.
+/// The use straight from the cursor (design.md, Playtest round two; `items::With`): an item
+/// carried in the pack is put down, thrown, used on a lock or cast from where it is, and
+/// spending it empties only its own slot: the hand and every other slot stay as they were.
 #[test]
-fn a_used_item_hands_back_to_the_weapon() {
-    for spent in [true, false] {
-        let Some(mut w) = common::wizard_in(ROOM, 4.5, 4.5) else {
-            return;
-        };
-        w.fixed_ring = true;
-        w.party[0].slots = Default::default();
-        let sword = give(&mut w, 0, "tsword", HAND, json!({"charges": 50}));
-        let a = give(&mut w, 0, "tfood", 1, json!({"charges": 50}));
-        let key = give(&mut w, 0, "tfood", 3, json!({"charges": 50}));
-        let b = give(&mut w, 0, "tfood", 5, json!({"charges": 50}));
-        let start = w.party[0].slots[..16].to_vec();
-        assert!(w.ring_hand_from(0, 3));
-        assert_eq!(w.party[0].slots[HAND], Some(key));
-        assert_eq!(
-            w.party[0].slots[3],
-            Some(sword),
-            "the sword waits in the key's slot"
-        );
-        if spent {
-            // used up (eaten: the same consumption as a key in its lock, `consume_item`): the
-            // sword comes back
-            assert!(w.consume(0, HAND));
-            let s = &w.party[0].slots;
-            assert_eq!(
-                (s[HAND], s[1], s[3], s[5]),
-                (Some(sword), Some(a), None, Some(b))
-            );
-        } else {
-            w.rotate_ring(0, 1);
-            assert_eq!(
-                w.party[0].slots[..16].to_vec(),
-                start,
-                "one arrow: as before"
-            );
-        }
+fn items_are_used_where_they_are() {
+    let Some(mut w) = common::wizard_in(ROOM, 4.5, 4.5) else {
+        return;
+    };
+    w.fixed_ring = true;
+    w.party[0].slots = Default::default();
+    let sword = give(&mut w, 0, "tsword", HAND, json!({"charges": 50}));
+    let a = give(&mut w, 0, "tfood", 2, json!({"charges": 50}));
+    let b = give(&mut w, 0, "tfood", 5, json!({"charges": 50}));
+    let other = give(&mut w, 0, "tfood", 7, json!({"charges": 50}));
+    // put down from slot 2
+    assert!(w.order_put_with(0, at(5.5), at(4.5), Some(a)));
+    run_order(&mut w, 0, 200);
+    let s = &w.party[0].slots;
+    assert_eq!(
+        (s[HAND], s[2], s[5], s[7]),
+        (Some(sword), None, Some(b), Some(other))
+    );
+    assert!(!w.level.objects[a].carried, "put down");
+    // thrown from slot 5
+    assert!(w.order_throw_with(0, at(8.5), at(4.5), Some(b)));
+    for _ in 0..60 {
+        w.step();
     }
+    let s = &w.party[0].slots;
+    assert_eq!((s[HAND], s[5], s[7]), (Some(sword), None, Some(other)));
+    assert!(!w.level.objects[b].carried, "thrown");
+    // cast from a scroll in slot 9: LIGHT on itself
+    let light = w.rules.rules().magic.spell_id("LIGHT").unwrap();
+    let scroll = give(
+        &mut w,
+        0,
+        "tscroll",
+        9,
+        json!({"spell": light, "charges": 50}),
+    );
+    let (x, y) = (w.party[0].body.x, w.party[0].body.y);
+    let target = Some(ll_sim::magic::CastTarget::Member(0));
+    assert_eq!(
+        w.order_cast_with(0, x, y, target, Some(scroll)),
+        ll_sim::magic::CastClick::Ordered
+    );
+    for _ in 0..80 {
+        w.step();
+    }
+    assert!(w.party[0].light.is_some(), "the LIGHT spell runs");
+    assert!(w.level.objects[scroll].spent(), "the scroll is spent");
+    assert_eq!(
+        w.party[0].slots[HAND],
+        Some(sword),
+        "the sword stays in hand"
+    );
+    assert_eq!(w.party[0].slots[9], Some(scroll));
+}
+
+/// A key straight from the pack opens level 5's lock; the hand keeps its weapon.
+#[test]
+fn a_key_is_used_from_the_pack() {
+    let Some(mut w) = common::bare_wizard_on(4, 32.5, 47.5) else {
+        return;
+    };
+    w.fixed_ring = true;
+    w.party[0].slots = Default::default();
+    let lock = by_id(&w, 11760);
+    let sword = give(&mut w, 0, "tsword", HAND, json!({"charges": 50}));
+    let key = give(&mut w, 0, "tkey", 4, json!({"key_code": 0}));
+    assert!(w.order_use_with(0, lock, Some(key)));
+    run_order(&mut w, 0, 200);
+    w.step();
+    w.step();
+    assert!(w.level.objects[lock].on, "opened");
+    assert!(w.level.objects[key].gone, "the key is taken");
+    let s = &w.party[0].slots;
+    assert_eq!((s[HAND], s[4]), (Some(sword), None));
+}
+
+/// An order given with an item the member no longer carries when it gets there (dropped on
+/// the way) is dropped: nothing is put down where it was sent.
+#[test]
+fn an_order_without_its_item_is_dropped() {
+    let Some(mut w) = common::wizard_in(ROOM, 4.5, 4.5) else {
+        return;
+    };
+    w.party[0].slots = Default::default();
+    let food = give(&mut w, 0, "tfood", 3, json!({"charges": 50}));
+    assert!(w.order_put_with(0, at(12.5), at(4.5), Some(food)));
+    for _ in 0..5 {
+        w.step();
+    }
+    assert!(w.drop_slot(0, 3));
+    let dropped = (w.level.objects[food].x, w.level.objects[food].y);
+    for _ in 0..200 {
+        w.step();
+    }
+    assert!(w.party[0].order.is_none(), "the order is dropped");
+    assert_eq!(
+        (w.level.objects[food].x, w.level.objects[food].y),
+        dropped,
+        "it stays where it was dropped"
+    );
 }

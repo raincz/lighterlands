@@ -224,13 +224,24 @@ impl World {
     /// map_slots bit 7) and has its own rules for a put against a wall (`$B50A`–`$B52C`):
     /// the front end checks those (`ll_input::FloorClick`), with `put_near`.
     pub fn order_put_or_throw(&mut self, m: usize, x: i32, y: i32) -> bool {
+        self.order_put_or_throw_with(m, x, y, None)
+    }
+
+    /// `order_put_or_throw` with the item `with` names (`items::With`).
+    pub fn order_put_or_throw_with(
+        &mut self,
+        m: usize,
+        x: i32,
+        y: i32,
+        with: crate::items::With,
+    ) -> bool {
         if self.party.get(m).is_none() {
             return false;
         }
         if self.put_near(m, x, y) {
-            self.order_put(m, x, y)
+            self.order_put_with(m, x, y, with)
         } else {
-            self.order_throw(m, x, y)
+            self.order_throw_with(m, x, y, with)
         }
     }
 

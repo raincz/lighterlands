@@ -159,10 +159,10 @@ fn walk_goals() {
     let food = w.place("tfood", at(8.5), at(2.5), json!({"charges": 50}));
     assert_eq!(w.walk_goal(0, Act::Take(food)), Some((at(8.5), at(2.5))));
     assert_eq!(
-        w.walk_goal(0, Act::Put(at(6.5), at(3.5))),
+        w.walk_goal(0, Act::Put(at(6.5), at(3.5), None)),
         Some((at(6.5), at(3.5)))
     );
-    assert_eq!(w.walk_goal(0, Act::Throw(at(6.5), at(3.5))), None);
+    assert_eq!(w.walk_goal(0, Act::Throw(at(6.5), at(3.5), None)), None);
 }
 
 /// A held direction into a wall: the member stands (no walk on the spot), and walks again

@@ -1511,8 +1511,10 @@ impl Draw<'_> {
         self.zones.push(((x, y, 16, 16), Target::Slot(s)));
     }
 
-    /// Item `i`'s icon in the 16×16 box at (x, y); `faded`: it is on the cursor.
+    /// Item `i`'s icon in the 16×16 box at (x, y); `faded`: it is on the cursor, or an order
+    /// of `m`'s is given with it (`World::committed_items`: it waits there to be used).
     fn item(&mut self, world: &World, m: usize, i: usize, (x, y): (i32, i32), faded: bool) {
+        let faded = faded || world.committed_items(m).contains(&i);
         let before = faded.then(|| {
             (0..16 * 16)
                 .map(|k| self.c.pixel(x + k % 16, y + k / 16))

@@ -105,10 +105,11 @@
 //!                                        its hand)
 //!       (with ITEMS AS CURSOR, an Enhancement, on by default; off, a world click with an
 //!       item on the cursor does nothing, as retail, where only the hand item acts)
-//!       click a lock, slot, fountain or altar   its owner puts it in the hand and uses it
-//!       click the floor        its owner puts it in the hand, walks there and puts it
-//!                              down (WALK TO DROP, an Enhancement, on by default; off,
-//!                              only within reach of where it stands, as retail)
+//!       click a lock, slot, fountain or altar   its owner uses it, from where it is (the
+//!                              hand and the other slots stay)
+//!       click the floor        its owner walks there and puts it down (WALK TO DROP, an
+//!                              Enhancement, on by default; off, only within reach of
+//!                              where it stands, as retail)
 //!     F eat or drink the leader's hand item   T light or put out its hand torch
 //!     [ / ] rotate its ring of slots
 //!   Shadoworlds (both modes; design.md, Shadoworlds: the classic party screens, The corners
@@ -3937,14 +3938,14 @@ impl App {
             WorldClick::ShootOrWalk(p) => {
                 return (!self.world.can_shoot(me)).then_some((me, p));
             }
-            WorldClick::Put(p) => Act::Put(p.0, p.1),
-            WorldClick::Mount(p) => Act::Mount(p.0, p.1),
+            WorldClick::Put(p) => Act::Put(p.0, p.1, None),
+            WorldClick::Mount(p) => Act::Mount(p.0, p.1, None),
             WorldClick::Intent(i) => match i {
                 Intent::Read(i) => Act::Read(i),
                 Intent::Attack(i) => Act::Attack(i),
                 Intent::Take(i) => Act::Take(i),
                 Intent::Operate(i) => Act::Operate(i),
-                Intent::Use(i) => Act::Use(i),
+                Intent::Use(i) => Act::Use(i, None),
                 Intent::Drink(i) => Act::Examine(i),
             },
             WorldClick::Cast(_) | WorldClick::PutOrThrow(_) => return None,
@@ -4026,7 +4027,7 @@ impl App {
         }
         let of = |a: Act| match a {
             Act::Take(_) | Act::Operate(_) => Some(Mode::Take),
-            Act::Use(_) | Act::Attack(_) | Act::Shoot(..) | Act::Cast(_) => Some(Mode::AttackUse),
+            Act::Use(..) | Act::Attack(_) | Act::Shoot(..) | Act::Cast(_) => Some(Mode::AttackUse),
             Act::Examine(_) | Act::Read(_) => Some(Mode::Examine),
             Act::Put(..) | Act::Throw(..) | Act::Mount(..) => None,
         };
@@ -4053,6 +4054,44 @@ impl App {
     /// Carry out a planned world click (`planned_click`) for member `me` (the click's
     /// `actor`, or a tactical action's member). Whether it gave an order.
     fn act_as(&mut self, me: usize, plan: WorldClick) -> bool {
+        // with ITEMS AS CURSOR the item on the cursor is used where it is (design.md,
+        // Playtest round two: the order names it, `items::With`), the cursor let go once the
+        // order is taken; retail's way puts it into the hand first (`bring_to_hand`)
+        if let Some(with) = self.cursor_with(me) {
+            let w = &mut self.world;
+            let taken = match plan {
+                WorldClick::Intent(Intent::Use(i)) => w.order_use_with(me, i, with),
+                WorldClick::Put((x, y)) => w.order_put_with(me, x, y, with),
+                WorldClick::Mount((x, y)) => w.order_mount_with(me, x, y, with),
+                WorldClick::PutOrThrow((x, y)) => w.order_put_or_throw_with(me, x, y, with),
+                WorldClick::Cast(aim) => {
+                    let (x, y) = aim.point;
+                    w.order_cast_with(me, x, y, aim.target, with) != CastClick::Refused
+                }
+                // the rest acts as without an item on the cursor
+                _ => return self.act_plain(me, plan),
+            };
+            if taken {
+                self.held = None;
+            }
+            return taken;
+        }
+        self.act_plain(me, plan)
+    }
+
+    /// The item on the cursor as the `items::With` of member `me`'s order, when it is used
+    /// where it is (ITEMS AS CURSOR, D-C21; design.md, Playtest round two): an item `me`
+    /// carries. None: no item on the cursor, another member's, or retail's way.
+    fn cursor_with(&self, me: usize) -> Option<ll_sim::items::With> {
+        let (hm, p) = self.held.filter(|_| self.settings.item_cursor())?;
+        (hm == me)
+            .then(|| self.world.item_at(me, p))
+            .flatten()
+            .map(Some)
+    }
+
+    /// `act_as` the retail way: an item on the cursor goes into the hand first.
+    fn act_plain(&mut self, me: usize, plan: WorldClick) -> bool {
         let bring = |s: &mut Self| cursor::bring_to_hand(&mut s.world, me, &mut s.held);
         match plan {
             WorldClick::Cast(aim) => self.cast_click(me, aim),

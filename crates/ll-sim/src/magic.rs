@@ -83,6 +83,10 @@ pub struct CastOrder {
     pub scroll: usize,
     pub point: (i32, i32),
     pub target: Option<CastTarget>,
+    /// What it is cast from (`items::With`): the hand item (retail), or a scroll or book
+    /// carried elsewhere (the use straight from the cursor).
+    #[serde(default)]
+    pub from: crate::items::With,
 }
 
 /// A cast under way (ctrl's casting bits: the stored target, scroll and velocity).
@@ -368,13 +372,26 @@ impl World {
         y: i32,
         target: Option<CastTarget>,
     ) -> CastClick {
-        let Some(hand) = self.slot(m, HAND) else {
+        self.order_cast_with(m, x, y, target, None)
+    }
+
+    /// `order_cast` with the scroll or book `from` names (`items::With`: the hand's, or one
+    /// carried elsewhere).
+    pub fn order_cast_with(
+        &mut self,
+        m: usize,
+        x: i32,
+        y: i32,
+        target: Option<CastTarget>,
+        from: crate::items::With,
+    ) -> CastClick {
+        let Some(hand) = self.act_item(m, from) else {
             return CastClick::Refused;
         };
         match self.cast_plan(m, hand, x, y, target) {
             Plan::Refused => CastClick::Refused,
             Plan::Altar(i) => {
-                if self.order_use(m, i) {
+                if self.order_use_with(m, i, from) {
                     CastClick::Altar
                 } else {
                     CastClick::Refused
@@ -389,6 +406,7 @@ impl World {
                     scroll,
                     point: (x, y),
                     target,
+                    from,
                 };
                 if self.order(m, Act::Cast(order)) {
                     CastClick::Ordered
@@ -507,7 +525,7 @@ impl World {
     /// script started (at its directional entry for script `$0D`). A waiting cast whose
     /// scroll was spent or left the hand meanwhile is dropped.
     pub(crate) fn start_cast(&mut self, m: usize, order: CastOrder) {
-        let hand = self.slot(m, HAND);
+        let hand = self.act_item(m, order.from);
         let in_hand = hand == Some(order.scroll)
             || hand.is_some_and(|h| self.level.objects[h].contents.contains(&Some(order.scroll)));
         if !in_hand || !self.castable(m, order.scroll) {
@@ -600,7 +618,7 @@ impl World {
         if self.party[m].level != self.level.index {
             return;
         }
-        let Some(hand) = self.slot(m, HAND) else {
+        let Some(hand) = self.act_item(m, c.order.from) else {
             return;
         };
         let book = self.level.objects[hand].item_kind() == Some(ItemKind::Book);

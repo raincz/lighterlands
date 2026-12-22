@@ -107,29 +107,35 @@ pub struct Throw {
 pub enum Act {
     /// Pick the item up into the hand (`$13B96`).
     Take(usize),
-    /// Put the hand item down at this point (`$13CA2`).
-    Put(i32, i32),
+    /// Put the item down at this point (`$13CA2`).
+    Put(i32, i32, With),
     /// Pull a lever or brick (a use request without an item).
     Operate(usize),
-    /// Use the hand item on a lock, slot, fountain or altar (a use request).
-    Use(usize),
+    /// Use the item on a lock, slot, fountain or altar (a use request).
+    Use(usize, With),
     /// Drink at a fountain, or eat or drink the item on the floor (`$1379C`).
     Examine(usize),
     /// Read a sign (command 7 on a sign): walk to it, then its message shows
     /// (`World::take_read`).
     Read(usize),
-    /// Throw the hand item toward this point (command 5, `$135BA`): at once, no walk.
-    Throw(i32, i32),
+    /// Throw the item toward this point (command 5, `$135BA`): at once, no walk.
+    Throw(i32, i32, With),
     /// Attack this creature (command 6, `crate::attack`): walk up and swing, or shoot.
     Attack(usize),
     /// Shoot the bow once at this floor point (command 6 without a target).
     Shoot(i32, i32),
     /// Cast a spell (command 8, `crate::magic`): at once, no walk.
     Cast(crate::magic::CastOrder),
-    /// Hang the hand torch on a wall at this point (command 2 on a wall face, `$13CA2`):
+    /// Hang the torch on a wall at this point (command 2 on a wall face, `$13CA2`):
     /// walk to `$60` in front of the face, then mount it (`WallFace`).
-    Mount(i32, i32),
+    Mount(i32, i32, With),
 }
+
+/// The item an act is done with: None, the hand item when it acts (retail's only way);
+/// Some, that object, wherever its member carries it then: a slot or a carried container's
+/// box (the use straight from the cursor, design.md, Playtest round two). Gone from the
+/// member by then (given, dropped), the act is dropped.
+pub type With = Option<usize>;
 
 /// The wall face a wall torch hangs on, read from its position as retail places them
 /// (engine.md, Torches): on an east-west wall's south face its point lies on the wall's line
@@ -580,7 +586,12 @@ impl World {
 
     /// Put the hand item down at (x, y) (command 2): the member walks there and puts it.
     pub fn order_put(&mut self, m: usize, x: i32, y: i32) -> bool {
-        self.slot(m, HAND).is_some() && self.order(m, Act::Put(snap(x), snap(y)))
+        self.order_put_with(m, x, y, None)
+    }
+
+    /// `order_put` with the item `with` names (`With`: the hand's, or one carried elsewhere).
+    pub fn order_put_with(&mut self, m: usize, x: i32, y: i32, with: With) -> bool {
+        self.act_item(m, with).is_some() && self.order(m, Act::Put(snap(x), snap(y), with))
     }
 
     /// Can `item` hang on a wall at (x, y) (`mount_point`)? Retail's put on a wall face
@@ -621,8 +632,14 @@ impl World {
     /// front of the face, then mounts it, lit or not; there it never burns. Refused unless
     /// `can_mount`.
     pub fn order_mount(&mut self, m: usize, x: i32, y: i32) -> bool {
-        self.slot(m, HAND).is_some_and(|i| self.can_mount(i, x, y))
-            && self.order(m, Act::Mount(x, y))
+        self.order_mount_with(m, x, y, None)
+    }
+
+    /// `order_mount` with the item `with` names (`With`).
+    pub fn order_mount_with(&mut self, m: usize, x: i32, y: i32, with: With) -> bool {
+        self.act_item(m, with)
+            .is_some_and(|i| self.can_mount(i, x, y))
+            && self.order(m, Act::Mount(x, y, with))
     }
 
     /// Pull lever or brick `i` (command 3).
@@ -634,9 +651,16 @@ impl World {
     /// slot or fountain only an item that is neither a weapon nor a spell item
     /// (interaction.md, Mode 6).
     pub fn order_use(&mut self, m: usize, i: usize) -> bool {
+        self.order_use_with(m, i, None)
+    }
+
+    /// `order_use` with the item `with` names (`With`).
+    pub fn order_use_with(&mut self, m: usize, i: usize, with: With) -> bool {
+        let item = self.act_item(m, with);
         self.party.get(m).is_some()
-            && self.use_accepts(i, self.slot(m, HAND))
-            && self.order(m, Act::Use(i))
+            && (with.is_none() || item.is_some())
+            && self.use_accepts(i, item)
+            && self.order(m, Act::Use(i, with))
     }
 
     /// Examine `i` (command 7): drink at a fountain, or eat or drink food or a flask lying
@@ -664,7 +688,63 @@ impl World {
 
     /// Throw the hand item toward (x, y) (command 5): at once, from where the member stands.
     pub fn order_throw(&mut self, m: usize, x: i32, y: i32) -> bool {
-        self.slot(m, HAND).is_some() && self.order(m, Act::Throw(x, y))
+        self.order_throw_with(m, x, y, None)
+    }
+
+    /// `order_throw` with the item `with` names (`With`).
+    pub fn order_throw_with(&mut self, m: usize, x: i32, y: i32, with: With) -> bool {
+        self.act_item(m, with).is_some() && self.order(m, Act::Throw(x, y, with))
+    }
+
+    /// The items member `m`'s orders are given with (`With`), its order walking there, the
+    /// one waiting, the action under way and its cast: the sheet draws them as taken out.
+    pub fn committed_items(&self, m: usize) -> Vec<usize> {
+        let Some(mb) = self.party.get(m) else {
+            return Vec::new();
+        };
+        let named = |a: Act| match a {
+            Act::Put(.., w) | Act::Use(_, w) | Act::Throw(.., w) | Act::Mount(.., w) => w,
+            Act::Cast(c) => c.from,
+            _ => None,
+        };
+        let acts = [
+            mb.order.map(|o| o.act),
+            mb.next.map(|o| o.act),
+            mb.acting.map(|(a, _)| a),
+        ];
+        acts.into_iter()
+            .flatten()
+            .filter_map(named)
+            .chain(mb.cast.and_then(|c| c.order.from))
+            .collect()
+    }
+
+    /// The item act `with` is done with, if member `m` still carries it (`With`): the hand
+    /// item, or the named one in any slot or carried container's box (`place_of`).
+    pub(crate) fn act_item(&self, m: usize, with: With) -> Option<usize> {
+        match with {
+            None => self.slot(m, HAND),
+            Some(i) => self.place_of(m, i).map(|_| i),
+        }
+    }
+
+    /// Take the item act `with` names out of member `m`'s things as it is spent (put down,
+    /// thrown, hung): the hand item as retail's (`hand_out`: its shift, or the fixed ring's
+    /// eviction); any other from its own slot or box, everything else staying where it is.
+    fn take_out(&mut self, m: usize, with: With) -> Option<usize> {
+        let i = self.act_item(m, with)?;
+        match self.place_of(m, i)? {
+            Place::Slot(HAND) => self.hand_out(m),
+            Place::Slot(s) => self.party[m].slots[s].take(),
+            Place::Content(_) | Place::In(..) => {
+                for o in &mut self.level.objects {
+                    for c in o.contents.iter_mut().filter(|c| **c == Some(i)) {
+                        *c = None;
+                    }
+                }
+                Some(i)
+            }
+        }
     }
 
     /// Give member `m` an order: now, or once its current action is done (D-C5; a newer
@@ -718,11 +798,11 @@ impl World {
     /// The approach point of an act.
     fn make_order(&self, act: Act) -> Option<Order> {
         let (at, wall) = match act {
-            Act::Take(i) | Act::Operate(i) | Act::Use(i) | Act::Examine(i) | Act::Read(i) => {
+            Act::Take(i) | Act::Operate(i) | Act::Use(i, _) | Act::Examine(i) | Act::Read(i) => {
                 self.approach(i)?
             }
-            Act::Put(x, y) | Act::Throw(x, y) | Act::Shoot(x, y) => ((x, y), false),
-            Act::Mount(x, y) => {
+            Act::Put(x, y, _) | Act::Throw(x, y, _) | Act::Shoot(x, y) => ((x, y), false),
+            Act::Mount(x, y, _) => {
                 let (dx, dy) = WallFace::of(x, y)?.outward();
                 ((x + dx * 0x60, y + dy * 0x60), true)
             }
@@ -770,9 +850,9 @@ impl World {
 
     fn start_order(&mut self, m: usize, o: Order) {
         match o.act {
-            Act::Throw(x, y) => {
+            Act::Throw(x, y, with) => {
                 self.party[m].attack = None;
-                self.throw_hand(m, x, y);
+                self.throw_item(m, with, x, y);
                 return;
             }
             Act::Attack(_) | Act::Shoot(..) => {
@@ -828,9 +908,18 @@ impl World {
         let Some(mut o) = self.party[m].order else {
             return false;
         };
+        // the item it was given with no longer carried (given away, dropped): dropped
+        if let Act::Put(.., Some(i)) | Act::Use(_, Some(i)) | Act::Mount(.., Some(i)) = o.act
+            && self.place_of(m, i).is_none()
+        {
+            self.party[m].order = None;
+            self.party[m].target = None;
+            return false;
+        }
         // the target object: cancelled when it is gone, hidden, or (to take) carried; a
         // loose object is followed (`$102E6`)
-        if let Act::Take(i) | Act::Operate(i) | Act::Use(i) | Act::Examine(i) | Act::Read(i) = o.act
+        if let Act::Take(i) | Act::Operate(i) | Act::Use(i, _) | Act::Examine(i) | Act::Read(i) =
+            o.act
         {
             let valid = self.level.objects.get(i).is_some_and(|t| {
                 !t.gone
@@ -898,7 +987,7 @@ impl World {
         // other wall): 7 north, 8 the other; on the floor 9 to take, 10 to put, else 7. Its
         // event 1 is the action, 7 ticks in at a wall and 10 on the floor.
         let side = match o.act {
-            Act::Take(i) | Act::Operate(i) | Act::Use(i) | Act::Examine(i) | Act::Read(i)
+            Act::Take(i) | Act::Operate(i) | Act::Use(i, _) | Act::Examine(i) | Act::Read(i)
                 if o.wall =>
             {
                 Some(self.level.objects.get(i).is_some_and(|t| t.frame & 4 != 0))
@@ -907,7 +996,7 @@ impl World {
         };
         // a mount: by the face's wall (D-C32's two new faces take the same two poses)
         let side = match o.act {
-            Act::Mount(x, y) => WallFace::of(x, y).map(|f| !f.along_x()),
+            Act::Mount(x, y, _) => WallFace::of(x, y).map(|f| !f.along_x()),
             _ => side,
         };
         let script = match (side, o.act) {
@@ -926,20 +1015,23 @@ impl World {
     fn perform(&mut self, m: usize, act: Act) {
         match act {
             Act::Take(i) => self.pickup(m, i),
-            Act::Put(x, y) => {
-                if let Some(i) = self.hand_out(m) {
+            Act::Put(x, y, with) => {
+                if let Some(i) = self.take_out(m, with) {
                     self.lay_down(i, x, y);
                 }
             }
             Act::Operate(i) => self.uses.push((i, None)),
-            Act::Use(i) => {
-                let item = self.slot(m, HAND);
-                self.uses.push((i, item));
+            Act::Use(i, with) => {
+                let item = self.act_item(m, with);
+                // a named item no longer carried: nothing is used
+                if with.is_none() || item.is_some() {
+                    self.uses.push((i, item));
+                }
             }
             Act::Examine(i) => self.examine(m, i),
             Act::Read(i) => self.read = Some(i),
-            Act::Throw(x, y) => self.throw_hand(m, x, y),
-            Act::Mount(x, y) => self.mount_hand(m, x, y),
+            Act::Throw(x, y, with) => self.throw_item(m, with, x, y),
+            Act::Mount(x, y, with) => self.mount_item(m, with, x, y),
             // attacks and casts run in their own ticks, never as an item action
             Act::Attack(_) | Act::Shoot(..) | Act::Cast(_) => {}
         }
@@ -1070,23 +1162,6 @@ impl World {
         };
     }
 
-    /// The item in pack slot `s` taken into the hand to be used from the cursor (a key on a
-    /// lock, a scroll cast, an item put down): it swaps with the hand item. With FIXED
-    /// INVENTORY ORDER the hand then points just before slot `s`, where the old hand item now
-    /// is: spent, the item hands back to it (the next cell), and every other item keeps its
-    /// slot; kept, an arrow right swaps the two back (the user, 2026-12-20). Off the ring (an
-    /// off-hand) or retail's, the plain swap (`move_slot`, the mouse's handling of the hand).
-    pub fn ring_hand_from(&mut self, m: usize, s: usize) -> bool {
-        let fixed = self.fixed_ring && (self.ring_first()..RING).contains(&s);
-        if !self.move_slot(m, s, HAND) {
-            return false;
-        }
-        if fixed {
-            self.ring_set(m, s);
-        }
-        true
-    }
-
     /// The pointer one cell on (`dir` +1) or back: the hand item swaps with the pack slot
     /// it passes; from the last cell on to the first (or back), the hand passes everything,
     /// so every slot takes its neighbour's item and the pack is as it was at the first cell.
@@ -1187,14 +1262,14 @@ impl World {
         self.carry_sync();
     }
 
-    /// Hang member `m`'s hand item on the wall at (x, y) (`Act::Mount`), if it still can
-    /// (`can_mount`, things as they are now); else nothing.
-    fn mount_hand(&mut self, m: usize, x: i32, y: i32) {
-        match self.slot(m, HAND) {
+    /// Hang the item member `m`'s act names (`With`) on the wall at (x, y) (`Act::Mount`),
+    /// if it still can (`can_mount`, things as they are now); else nothing.
+    fn mount_item(&mut self, m: usize, with: With, x: i32, y: i32) {
+        match self.act_item(m, with) {
             Some(i) if self.can_mount(i, x, y) => {}
             _ => return,
         }
-        let Some(i) = self.hand_out(m) else {
+        let Some(i) = self.take_out(m, with) else {
             return;
         };
         let o = &mut self.level.objects[i];
@@ -1816,8 +1891,8 @@ impl World {
 
     /// `cmd_throw` (`$135BA`): face the point, take the hand item out of the ring and send
     /// it at 0x40 a tick for `octlen(d) >> 6` ticks, capped by strength and weight.
-    fn throw_hand(&mut self, m: usize, x: i32, y: i32) {
-        let Some(i) = self.hand_out(m) else {
+    fn throw_item(&mut self, m: usize, with: With, x: i32, y: i32) {
+        let Some(i) = self.take_out(m, with) else {
             return;
         };
         let (bx, by) = (self.party[m].body.x, self.party[m].body.y);

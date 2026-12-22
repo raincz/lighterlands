@@ -33,16 +33,15 @@ pub fn bring_to_hand(w: &mut World, m: usize, held: &mut Held) -> bool {
         *held = None;
         let moved = match p {
             Place::Slot(HAND) => true,
-            // (with FIXED INVENTORY ORDER the hand item hands back once the item is spent:
-            // `World::ring_hand_from`)
+            // (ITEMS AS CURSOR uses the item where it is instead: `App::act_as`)
             Place::Slot(s) => {
-                w.ring_hand_from(m, s)
+                w.move_slot(m, s, HAND)
                     || free_slot(w, m)
                         .is_some_and(|k| w.move_slot(m, HAND, k) && w.move_slot(m, s, HAND))
             }
             // the box's item to a free pack slot, then swapped with the hand item
             Place::Content(_) | Place::In(..) => free_slot(w, m).is_some_and(|k| {
-                w.move_item((m, p), (m, Place::Slot(k))) && w.ring_hand_from(m, k)
+                w.move_item((m, p), (m, Place::Slot(k))) && w.move_slot(m, k, HAND)
             }),
         };
         if !moved {
