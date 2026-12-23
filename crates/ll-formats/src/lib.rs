@@ -107,7 +107,10 @@ pub type Result<T> = std::result::Result<T, Error>;
 ///      4 frames (their flicker).
 /// 57 = Shadoworlds' stasis pods (type 78) are no longer monsters: archetype `pod`, the `pod`
 ///      behaviour (their own tick), no monster record.
-pub const BAKE_FORMAT: u32 = 57;
+/// 58 = Shadoworlds' UI font cut a byte later (each glyph's own 8 rows); its black wall
+///      screens (type 38) are nutrient dispensers: archetype `dispenser`, `uses: refill`,
+///      their picture looping.
+pub const BAKE_FORMAT: u32 = 58;
 
 pub(crate) fn be32(d: &[u8], off: usize) -> Result<u32> {
     d.get(off..off + 4)

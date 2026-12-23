@@ -349,7 +349,7 @@ impl Font {
 
     /// The blank rows above and below the capitals and digits in a glyph cell (what messages
     /// are written in; punctuation reaches further): the small font 0 and 1, Shadoworlds'
-    /// 8×8 font 3 and 0.
+    /// 8×8 font 2 and 1.
     pub fn blank_rows(&self) -> (i32, i32) {
         let (cw, ch) = self.cell;
         let glyphs: Vec<u32> = ('A'..='Z')

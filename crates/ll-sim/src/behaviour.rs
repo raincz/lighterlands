@@ -188,6 +188,10 @@ pub enum UseOn {
     /// A recharge point (Shadoworlds `twcharge`): one charge per use refills an item the
     /// rules name (`Guns::recharges`) to its maximum; spent, it goes dark (`crate::guns`).
     Recharge,
+    /// A nutrient dispenser (Shadoworlds' black wall screen, type 38, `fountain+$E8`): an
+    /// empty flask (frame 0) used on it becomes frame 1 (NUTRIENT); nothing else, and it can't
+    /// be examined.
+    Refill,
 }
 
 /// A gun projectile's module tick (`tflame+$B4`, `tmiss1+$194`, `tlaser+$214`,

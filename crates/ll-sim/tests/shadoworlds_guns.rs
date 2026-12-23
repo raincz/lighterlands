@@ -523,3 +523,39 @@ fn shadowlands_unchanged() {
     assert!(d.types["tmissile"].behaviour.arrow);
     assert_eq!(d.types["tbow"].fires.as_deref(), Some("tmissile"));
 }
+
+/// The black wall screen (type 38, `fountain+$C2`; file 01's 10646): its picture loops frames
+/// 0, 1, 2, and an EMPTY flask (frame 0) used on it becomes a NUTRIENT one (frame 1); a full
+/// flask gets nothing, and the screen can't be examined (no water in Shadoworlds).
+#[test]
+fn the_nutrient_screen() {
+    let Some(d) = common::data(Game::Shadoworlds) else {
+        return;
+    };
+    let mut w = World::new(d, 0);
+    let s = common::by_id(&w, 10646);
+    assert_eq!(w.level.objects[s].type_name, "fountain");
+    assert!(!w.can_examine(s));
+    let mut frames = std::collections::BTreeSet::new();
+    for _ in 0..12 {
+        w.step();
+        frames.insert(w.level.objects[s].frame & 3);
+    }
+    assert_eq!(frames.into_iter().collect::<Vec<_>>(), [0, 1, 2], "it loops");
+    let spot = w.reach_point(s).unwrap();
+    let (x, y) = w.free_spot_near(spot.0, spot.1).unwrap();
+    let t = w.rules.rules().party.template[0].clone();
+    w.party = vec![w.new_member(&t, 0, x, y)];
+    let empty = give(&mut w, 0, "tflask", HAND, json!({"charges": 50, "max": 50}));
+    w.level.objects[empty].frame = 0;
+    let health = give(&mut w, 0, "tflask", 2, json!({"charges": 50, "max": 50}));
+    w.level.objects[health].frame = 2;
+    assert!(w.use_would_act(s, Some(empty)));
+    assert!(!w.use_would_act(s, Some(health)), "a full flask: nothing to do");
+    assert!(w.order_use(0, s));
+    common::run_order(&mut w, 0, 400);
+    for _ in 0..3 {
+        w.step();
+    }
+    assert_eq!(w.level.objects[empty].frame, 1, "NUTRIENT");
+}

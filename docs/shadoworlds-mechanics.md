@@ -366,7 +366,7 @@ DOS keeps the roster faces and the squad screen in `G.BLK` 0 ([shadoworlds.md](s
     - file 04, the hub's side-room chests 11270 / 11271 / 11272: NUTRIENT / STRENGTH / HEALTH.
 
     The other three (two NUTRIENT and the empty one) lie in file 01's unreachable starfield stash. **So the game holds 6 reachable NUTRIENT flasks, each a full refill for one member.**
-  - Fountains (black wall screens) do nothing when examined.
+  - Fountains (black wall screens) do nothing when examined. Used with an EMPTY flask (the attack/use cursor, or the take/operate hand's use) they refill it as NUTRIENT (shadoworlds.md, Types: 38) [static].
 - **Head lamp** (new):
   - **Toggle:** holding the panel button over 30 interrupt calls (SL's torch hold, ≈ 0.6 s) toggles ctrl `+0x2A` bit 7, only with a charged battery in the inventory. The button is the panel figure's head.
   - **Panel figure** (one shared figure acting for the leader; zones `$1504C`, mode table `$C32E`): head = examine (mode `$A`; held: head lamp), screen-left arm = attack/use (mode 6; held with a torch in the hand: light or put out the torch), screen-right arm = take/operate (mode 3), screen-right leg = walk (mode 2), screen-left leg = walk in formation (mode 4). Confirmed in the emulator (UI1). Details in [shadoworlds-ui.md](shadoworlds-ui.md).

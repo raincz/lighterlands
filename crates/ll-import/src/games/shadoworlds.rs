@@ -93,6 +93,11 @@ pub fn type_info(kind: u16, class: u16) -> TypeInfo {
             archetype: "pod",
             ..prop("upright")
         },
+        // the black wall screen: a nutrient dispenser (`behaviour`), not Shadowlands' fountain
+        38 => TypeInfo {
+            archetype: "dispenser",
+            ..prop("wall")
+        },
         // the light strips: their own archetype for their flicker (`behaviour`)
         62 => TypeInfo {
             archetype: "strip",
@@ -361,19 +366,22 @@ fn shots(kind: u16) -> Option<serde_json::Value> {
     Some(v)
 }
 
-/// The UI font: glyphs '!'..'z', 8×8, 1 bit per pixel: in the Amiga program at 0x27D4, or in
-/// `SW.EXE` at 0x10BA8 (the same glyphs; the layout of Shadowlands' font, with a squarer,
-/// sci-fi typeface). Returns the glyphs and the medium they came from.
+/// The UI font: glyphs '!'..'z', 8×8, 1 bit per pixel: in the Amiga program at 0x27D5, or in
+/// `SW.EXE` at 0x10BA9 (the same glyphs; the layout of Shadowlands' font, with a squarer,
+/// sci-fi typeface). Returns the glyphs and the medium they came from. (Cut a byte earlier,
+/// until format 58, each glyph had the previous one's last row on top and lost its own: the
+/// dot of '!' at the top of '"', the comma's tail over '-', '(' without its foot; letters and
+/// digits, 5 rows tall, didn't show it.)
 fn font(s: &Sources) -> (Option<Vec<u8>>, Option<String>) {
     const GLYPHS: usize = 0x7a - 0x21 + 1;
     let cut = |d: &[u8], off: usize| d.get(off..off + GLYPHS * 8).map(<[u8]>::to_vec);
     if let Some((m, main)) = s.amiga_main() {
-        return (cut(main, 0x27d4), Some(m.id.clone()));
+        return (cut(main, 0x27d5), Some(m.id.clone()));
     }
     if let Some(m) = &s.dos
         && let Some(exe) = m.files.get("SW.EXE")
     {
-        return (cut(exe, 0x10ba8), Some(m.id.clone()));
+        return (cut(exe, 0x10ba9), Some(m.id.clone()));
     }
     (None, None)
 }
@@ -421,6 +429,15 @@ fn behaviour(archetype: &str) -> serde_json::Value {
     }
     if archetype == "pod" {
         b["pod"] = serde_json::json!(true);
+    }
+    // the black wall screen (`fountain+$C2`): its picture loops frames 0, 1, 2 of its wall's
+    // set (phase 3 stops it), a step per tick of the record's period (+0x10 = 2: every 3rd
+    // game tick); an empty flask used on it becomes a NUTRIENT one; members stand $C0 in
+    // front of it (module +0x36 bit 1)
+    if archetype == "dispenser" {
+        b["cycle"] = serde_json::json!({"len": 3, "period": 3, "stop_phase": 3});
+        b["uses"] = serde_json::json!("refill");
+        b["approach"] = serde_json::json!(0xC0);
     }
     if archetype == "strip" {
         b["cycle"] = serde_json::json!({"len": 4});

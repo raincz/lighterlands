@@ -521,7 +521,7 @@ impl World {
                 let f = it.frame as usize;
                 kind == Some(ItemKind::Coin) && f < 3 && t.coins[f] > 0
             }
-            UseOn::Water => kind == Some(ItemKind::Flask) && it.frame == 0,
+            UseOn::Water | UseOn::Refill => kind == Some(ItemKind::Flask) && it.frame == 0,
             UseOn::Recharge => t.charges > 0 && self.rechargeable(it) && worn(it),
             UseOn::Altar => {
                 let restores = self.rules.rules().items.altar_restores;
@@ -2186,6 +2186,13 @@ impl World {
                     .unwrap_or(1) as u16;
                 if kind == Some(ItemKind::Flask) && o.frame == 0 {
                     o.frame = full;
+                }
+            }
+            UseOn::Refill => {
+                // `fountain+$FC`–`+$108`: a flask (type 30) at frame 0 becomes frame 1
+                let o = &mut self.level.objects[it];
+                if kind == Some(ItemKind::Flask) && o.frame == 0 {
+                    o.frame = 1;
                 }
             }
             UseOn::Altar => self.altar(i, it),
