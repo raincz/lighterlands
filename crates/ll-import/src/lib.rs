@@ -5,6 +5,5 @@
 pub mod audio;
 pub mod bake;
 pub mod games;
-pub mod gog;
 pub mod media;
 pub mod pipeline;

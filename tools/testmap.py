@@ -16,7 +16,7 @@ Everything written contains retail data derived from the user's own files: keep 
 import struct, sys, os
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DISK2 = os.path.join(ROOT, 'gamedata/shadowlands/amiga/disk2.adf')
+DISK2 = os.path.join(ROOT, 'reference/shadowlands/amiga/Shadowlands (1992)(Domark)[cr SKR](Disk 2 of 2).adf')
 
 INDEX_ENTRIES = 18          # sprites.pak: u16 offset, u16 length per entry; offsets relative to +0x48
 DATA_BASE = INDEX_ENTRIES * 4

@@ -21,6 +21,15 @@ fn load(p: &str) -> Option<Vec<u8>> {
 const SKR1: &str = "amiga/Shadowlands (1992)(Domark)[cr SKR](Disk 1 of 2).adf";
 const SKR2: &str = "amiga/Shadowlands (1992)(Domark)[cr SKR](Disk 2 of 2).adf";
 
+/// A file of Shadoworlds' DOS game, from the CD image inside GOG's installer in reference/.
+fn sw_dos_file(name: &str) -> Option<Vec<u8>> {
+    let exe = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../reference/shadoworlds/gog/setup_shadoworlds_0.9.1_(47187).exe");
+    let inst = uni_assets_extractor::Medium::open(&exe).ok()?;
+    let disc = inst.open_nested("CD/SHADOW.img").ok()?;
+    disc.read(name).ok()
+}
+
 fn dos2_file(adf: &[u8], name: &str) -> Vec<u8> {
     let e = amiga::dos2_entries(adf)
         .unwrap()
@@ -238,10 +247,8 @@ fn tplayer_frames_are_addressed_as_retail_draws_them() {
 #[test]
 fn shadoworlds_party_poses_are_facing_0s() {
     use ll_formats::{blk, module};
-    let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../gamedata/shadoworlds/dos/T.BLK");
-    let Ok(t) = std::fs::read(path) else {
-        eprintln!("skipping: gamedata/shadoworlds/dos/T.BLK not present");
+    let Some(t) = sw_dos_file("T.BLK") else {
+        eprintln!("skipping: the Shadoworlds GOG installer isn't in reference/");
         return;
     };
     let d = blk::entries(&t).unwrap()[0];
@@ -540,10 +547,8 @@ fn shadoworlds_inventory_icons() {
     assert_eq!(pick("tbow"), [(None, IconPick::Index(0))]);
     assert!(amiga("tsword").unwrap().unmodelled);
     // DOS `T.BLK` entry k is type k: the same icons and rules
-    let blk_path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../gamedata/shadoworlds/dos/T.BLK");
-    let Ok(t) = std::fs::read(blk_path) else {
-        eprintln!("skipping: gamedata/shadoworlds/dos/T.BLK not present");
+    let Some(t) = sw_dos_file("T.BLK") else {
+        eprintln!("skipping: the Shadoworlds GOG installer isn't in reference/");
         return;
     };
     let entries = blk::entries(&t).unwrap();

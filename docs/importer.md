@@ -3,26 +3,50 @@
 Lighterlands never ships original game data. The user puts their own copy into `gamedata/`, and the engine reads only the importer's output.
 
 ```
-gamedata/<game>/ ──(bake, automatic)──▶ assets/baked/<game>/…   (RGBA PNG, JSON, FLAC)
+gamedata/ (the player's copies, as they are) ──(bake, automatic)──▶ assets/baked/<game>/…   (RGBA PNG, JSON, FLAC)
 ```
 `<game>` is `shadowlands` or `shadoworlds`. Both games run in the same engine; everything that tells them apart stays in the importer (see design.md).
 
 ## The automated bake (`ll_import::pipeline`)
-- **Input:** `gamedata/<game>/` under fixed names (`amiga/disk1.adf`, `amiga/disk2.adf`, `atari/disk2.st`, `dos/…`); `gamedata/README.md` is the user-facing description. Any subset will do.
-- **Reading:** each medium is read in memory into decoded files (`media.rs`: ADF, ST data disk, DOS directory), checked against what its name says (program or data disk, which game) and against known dumps (`media::known_dump`: good, flawed, or unknown → a warning).
+- **Input:** the player's copies in `gamedata/`, kept exactly as they came: disk images, the DOS game's folder, GOG's offline installer (never unpacked), each a file or folder directly in `gamedata/`, under any name; disk images may share a folder (a disk set: `shadowlands-amiga/disk1.adf`, `disk2.adf`), which the crate looks into. `gamedata/README.md` is the player-facing description.
+- **Which copy is which:** the `uni_assets_extractor` crate (a git dependency, pinned to a tag) opens every item in `gamedata/` and recognises it against `media.toml`, the manifest of every copy we have read (written by `tools/media_manifest.py` from `reference/`). Disk images and GOG's installer are known by their whole-file hash, the DOS folders and the Shadoworlds CD (also inside the installer, where the `dos` view reads it) by their files' hashes. Each known copy has a verdict: good, flawed (used, with a note) or unusable (known, never used, with the reason). Only known copies are used; anything else is reported as no known copy. The crate keeps an index (`gamedata/.uniextract-index.toml`), so a check is quick when nothing changed.
+- **Unknown copies:** `ll-import accept <PATH>` uses one at the player's own risk: our own readers (`media::read_copy`) tell its game and role, the crate's draft describes it (and anything nested in it) by its hashes, and the entry goes into `gamedata/local-media.toml`, merged over the shipped manifest (verdict flawed, so every bake says so). Deleting the entry or the file stops using it.
+- **Roles:** the manifest has one set per game and platform: `<game>-amiga-program`, `-amiga-data`, `-atari-data`, `-dos`. The crate opens the copy filling each; our readers decode it (`media.rs`): the Amiga and Atari disks from their raw images (the games' own `DOS2` layout, the Atari block order, the program disk's loader), the DOS files from a folder or from the CD inside GOG's installer (the `dos` set's view), Shadoworlds' `.BLK` archives.
 - **Composing:** the game profile (`games/`) takes each piece from the preferred medium that has it, Amiga, then Atari ST, then DOS: the data files from the first data medium; a type's module from the first that has it (the party's only on DOS); the UI font and the sound from the Amiga program, else DOS. `bake.json` → `sources` records each piece's medium.
-- **Freshness:** `bake.json` → `fingerprint` hashes the bake format, the importer's and `ll-formats`' source code (`LL_IMPORTER_HASH`, made by `build.rs`), the tracker renderer and every input file. The viewer and the simulation tests call `ensure_baked` first and rebake on any mismatch; a touched but unchanged file doesn't count.
-- **Where:** `gamedata/` and `assets/baked/` are looked up in the working directory when it has a `gamedata/` (a source checkout), else beside the running executable when that has one (a release folder started from anywhere), else the working directory (`pipeline::data_root`; the game, the viewer and `ll-import bake` alike).
+- **Freshness:** `bake.json` → `fingerprint` hashes the bake format, the importer's and `ll-formats`' source code (`LL_IMPORTER_HASH`, made by `build.rs`), the tracker renderer and which known copy fills each role. A known copy is known by its hashes, so it can't change and stay the same copy: an up-to-date check reads no game file (about 10 ms). The viewer and the simulation tests call `ensure_baked` first and rebake on any mismatch.
+- **Where:** `gamedata/` and `assets/baked/` are looked up in the working directory when it has a `gamedata/` (a source checkout), else beside the running executable when that has one (a release folder started from anywhere), else the working directory (`pipeline::data_root`; the game, the viewer and `ll-import` alike).
 - **Writing:** into `assets/baked/<game>.new/`, swapped in only when complete, so nothing stale survives and a failed bake keeps the old one.
 - A full bake of both games takes about 2 s (release build). The importer is compiled optimised in debug builds too, so tests and debug viewers don't crawl.
+- **Tests** find copies the same way (`pipeline::checkout_disk`, `checkout_dos_file`), and skip when there are none.
 
 ```
 cargo sl                                   # bakes or updates Shadowlands if needed, then opens it
 cargo import bake [--game sl|sw] [--force] [--tracker builtin] [--gamedata DIR] [--out DIR]
-cargo import unpack-gog setup_shadoworlds_*.exe gamedata/shadoworlds/dos
+cargo import status [--gamedata DIR]       # which copies gamedata/ holds and what each game bakes from
+cargo import accept <PATH> [--gamedata DIR]   # use a copy that is no known one, at your own risk
 cargo import extract --out assets/extract <INPUT>...   # exploration: each medium's decoded files + manifest.json
 ```
 (`cargo import` is an alias for `cargo run --release -p ll-import --`; see `.cargo/config.toml`.)
+
+## The known copies (`media.toml`)
+Written by `tools/media_manifest.py <uniextract>` from the copies in `reference/` (`uniextract`: the crate's tool, `cargo install --git https://github.com/raincz/uni_assets_extractor.git --tag <tag>`). Verdicts come from reading every copy with our own readers:
+
+| Copies | Verdict |
+|---|---|
+| Shadowlands Amiga program disk: SKR, VF (= Teque disk A), VF with AGA patches | good |
+| Shadowlands Amiga data disk: SKR (= Teque disk B) | good: the pristine data |
+| Shadowlands Amiga data disk: VF | unusable: a played game's state (doors toggled, items gone) |
+| Shadowlands Amiga VF one-disk version (`[m ATX]`) | unusable: a layout we don't read |
+| Shadowlands Atari ST data disk: Cynix | good: the same files as the Amiga data disk |
+| Shadowlands Atari ST data disk: Elite | unusable: a bad dump, damaged near the end of the disk |
+| Shadowlands Atari ST program disks (six dumps) | known, not used (the data disk holds the game) |
+| Shadowlands DOS (installed folder) | good |
+| Shadoworlds Amiga program disk: M5 original, AGA patches (DCS) | good |
+| Shadoworlds Amiga program disk: CDI cracks (four dumps) | unusable: a cracked loader we don't read |
+| Shadoworlds Amiga data disk: M5 original | good |
+| Shadoworlds Amiga data disk: CDI | flawed: its data differs from the original's; it reads, play not checked |
+| Shadoworlds Amiga data disk: CDI marked bad dump | unusable |
+| Shadoworlds DOS: GOG offline installer, its CD image, or the CD's files in a folder | good |
 
 ## Crates
 - `crates/ll-formats`: pure decoding library working on byte slices, with no filesystem access. It is meant to compile for wasm too, so a web build can import the user's files in the browser.
@@ -30,14 +54,12 @@ cargo import extract --out assets/extract <INPUT>...   # exploration: each mediu
   - `bytekiller`
   - `amiga`: DOS2 data disk, program-disk loader map; the engine's Amiga art formats (row-planar pieces, 1-bit masks, attached-sprite pointers)
   - `st`: palettes, interleaved planes
-  - `cdimage`: ISO 9660 in a raw (2,352-byte) or cooked (2,048-byte) CD image
   - `blk`: Shadoworlds `.BLK` archives
-- `crates/ll-import`: library (`pipeline`, `media`, `games`, `bake`, `audio`) and CLI.
-  - `gog.rs`: GOG offline installers, read in process (Inno Setup through `innospect`, then GOG's hashed, split, zlib file parts with their MD5 checks). No `innoextract` needed.
+- `crates/ll-import`: library (`pipeline`, `media`, `games`, `bake`, `audio`) and CLI. Retail media themselves (GOG installers read in process, CD images, disk images, folders) are the `uni_assets_extractor` crate's; `media.rs` decodes the games' own formats on them.
   - `games/`: one profile per game. A profile composes the raw pieces from the media available and maps each retail type to an engine archetype, mount and record layout. `bake.rs` is shared.
 
 ## Exploration extract (`ll-import extract`)
-- Writes one directory per **medium** (any `.adf`, `.st` data disk, DOS directory, GOG installer or CD image). A medium's id is derived from content, so two dumps of the same release land in the same id and duplicates are reported:
+- Writes one directory per **medium** (any `.adf`, `.st` data disk, DOS directory, GOG installer or CD image, opened by the extractor crate and decoded by `media::read_copy`). A medium's id is derived from content, so two dumps of the same data land in the same id and duplicates are reported. These content ids are names for exploring and for provenance (and tell the program builds apart for the font's offset); which copies are good is the manifest's:
   - `amiga-prog-<sha8 of main program>`: `title.bin` (the title picture: the loader's 32,128-byte read, sources.md), `main.bin`
   - `amiga-data-<sha8 of file table + live contents>`: the 85 DOS2 files
   - `sw-amiga-prog-…`, `sw-amiga-data-…` (Shadoworlds Amiga): the same, told apart by the `talien2.obj` type module (`ll_formats::amiga::is_shadoworlds`).
@@ -119,9 +141,9 @@ Consequences, based on what `PALETTES.DAT` contains:
 - The baker therefore emits one RGBA variant of each affected tile set per palette that the game actually pairs with it. Each level names its palette in `llist.obj` +36 (levels.md).
 - Palette-driven effects (fades, flashes, any colour cycling) are reimplemented as shader effects on RGBA, not as palette swaps.
 
-## Decided: `gamedata/` is the input, `reference/` the archive (2026-12-04)
-- **`gamedata/`** is authoritative: one chosen copy per platform, fixed names, a README. Preference Amiga > Atari ST > DOS.
-- **`reference/`** keeps every dump and crack variant for exploration (`ll-import extract`), and for checking when one copy seems to lack something. Pixel-exact reproduction is not a goal.
+## Decided: `gamedata/` is the input, `reference/` the archive (2026-12-04; 2026-12-23)
+- **`gamedata/`** is authoritative: the player's copies kept exactly as they came (GOG's installer as downloaded, never unpacked), under any names, recognised by content against the manifest of known copies; only known copies are used, an unknown one only when the player accepts it at their own risk. Preference Amiga > Atari ST > DOS. (Until 2026-12-23: fixed names, and GOG's installer unpacked into a folder.)
+- **`reference/`** keeps every dump and crack variant for exploration (`ll-import extract`), for writing the manifest (`tools/media_manifest.py`) and for checking when one copy seems to lack something. Pixel-exact reproduction is not a goal.
 
 ## Decided: real lighting, not the original's light levels
 The original has no separately shaded art: every tile is stored once and shown through three colour-index remap tables (the `l1`–`l3` variants). The reimplementation uses **real lighting** instead:

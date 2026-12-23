@@ -12,7 +12,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
 png = "0.17"
-innospect = "0.2.0"
-flate2 = "1"
-md-5 = "0.11"
+# Retail media (GOG installers, disc images, disk images, folders) and the manifest of the
+# copies we know (media.toml): identification, the store, views.
+uni_assets_extractor = { git = "https://github.com/raincz/uni_assets_extractor.git", tag = "v0.1.1" }
 flacenc = { version = "0.5", default-features = false }

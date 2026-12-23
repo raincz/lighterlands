@@ -1,4 +1,4 @@
-"""R2-logic helper: drive DOS Shadowlands (gamedata/shadowlands/dos) in DOSBox 0.74 under Xvfb.
+"""R2-logic helper: drive DOS Shadowlands (reference/shadowlands/dos) in DOSBox 0.74 under Xvfb.
 
     d = Dos.launch(work, slot, files={'GRA/SPRITES.PAK': bytes, ...})   # copies the game, patches files
     d.shot('x.png'); d.click_at(x, y); d.key('Return'); d.ram() -> bytes of guest memory (1 MiB+)
@@ -10,7 +10,7 @@ the Xvfb frame buffer (the whole 1024x768 screen; DOSBox windowed at 640x400 out
 import os, sys, time, json, struct, shutil, subprocess, signal
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-DOS = os.path.join(ROOT, 'gamedata/shadowlands/dos')
+DOS = os.path.join(ROOT, 'reference/shadowlands/dos')
 
 
 class Dos:

@@ -1,13 +1,15 @@
-//! Retail media → decoded files in memory. Every reader returns a [`Medium`]: the files it
-//! holds, by name, unpacked (Pack-Ice, ByteKiller), plus what it is. Used by the automated
-//! bake (`pipeline`) and by the exploration tool `ll-import extract`, which writes them out.
+//! The games' own formats on the player's copies → decoded files in memory. Every reader
+//! returns a [`Medium`]: the files it holds, by name, unpacked (Pack-Ice, ByteKiller), plus
+//! what it is. Which copy is which, and getting at its bytes (a disk image, a folder, the CD
+//! inside GOG's installer) is the `uni_assets_extractor` crate's (`pipeline`); this module
+//! reads what the games made: their disk layouts (`DOS2` on the Amiga, the Atari's block
+//! order), the program disk's loader, Shadoworlds' `.BLK` archives. Used by the bake
+//! (`pipeline`) and by the exploration tool `ll-import extract`, which writes them out.
 
 use anyhow::{Context, Result, bail};
-use ll_formats::{amiga, atari, blk, bytekiller, cdimage, ice};
+use ll_formats::{amiga, atari, blk, bytekiller, ice};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::Path;
 
 pub fn sha(d: &[u8]) -> String {
     Sha256::digest(d)
@@ -107,7 +109,10 @@ pub enum Kind {
 
 /// One retail medium, read.
 pub struct Medium {
-    /// Content id, the same for every dump of the same release (`amiga-data-47589f96`).
+    /// Content id, the same for every dump of the same data (`amiga-data-47589f96`): a stable
+    /// name for the data (`ll-import extract`'s folders, provenance), and how the bake tells
+    /// the program builds apart (the font's offset). Which copies are good is the manifest's
+    /// (`media.toml`), not this.
     pub id: String,
     pub game: &'static str,
     pub platform: &'static str,
@@ -117,28 +122,6 @@ pub struct Medium {
 
 fn short(h: &str) -> &str {
     &h[..8]
-}
-
-/// Content ids of data sets known to be pristine or flawed. Anything else bakes with a warning.
-pub fn known_dump(id: &str) -> Option<(bool, &'static str)> {
-    Some(match id {
-        "amiga-data-47589f96" => (
-            true,
-            "the pristine Shadowlands data set (Amiga SKR, Atari ST Cynix)",
-        ),
-        "amiga-data-92d93cce" => (
-            false,
-            "Amiga VF data disk: a played game's state (doors toggled, items gone), not the pristine data",
-        ),
-        "sw-amiga-data-39bf8b2b" => (true, "Shadoworlds Amiga data disk (M5 original)"),
-        "amiga-prog-4c42ea3d" => (true, "Shadowlands Amiga program, SKR"),
-        "amiga-prog-b1df4d90" => (true, "Shadowlands Amiga program, VF"),
-        "amiga-prog-0d3340e0" => (true, "Shadowlands Amiga program, VF with AGA patches"),
-        "sw-amiga-prog-c560ce7c" => (true, "Shadoworlds Amiga program (M5 original)"),
-        "dos-781cdbb1" => (true, "Shadowlands DOS"),
-        "sw-dos-5c7f8342" => (true, "Shadoworlds DOS CD (GOG)"),
-        _ => return None,
-    })
 }
 
 /// A data disk's content id: its file names and live contents (dumps differ in slack).
@@ -226,56 +209,16 @@ pub fn atari_disk(st: &[u8]) -> Result<Medium> {
     bail!("not an Atari ST data disk (ST program disks aren't supported yet)")
 }
 
-fn walk(dir: &Path, rel: &Path, acc: &mut Vec<(String, Vec<u8>)>) -> Result<()> {
-    let mut ents: Vec<_> = fs::read_dir(dir)?.collect::<std::io::Result<_>>()?;
-    ents.sort_by_key(|e| e.file_name());
-    for e in ents {
-        let p = e.path();
-        let r = rel.join(e.file_name());
-        if p.is_dir() {
-            walk(&p, &r, acc)?;
-        } else {
-            let name = r.to_string_lossy().replace('\\', "/").to_ascii_uppercase();
-            acc.push((name, fs::read(&p)?));
-        }
+/// A DOS copy from its files (path, upper case, and bytes): Shadowlands (`MAIN.EXE`, `GRA/`,
+/// `TYPES/` …) or Shadoworlds (`SW.EXE` and the four `.BLK` archives).
+pub fn dos_files(raw: Vec<(String, Vec<u8>)>) -> Result<Medium> {
+    if raw.iter().any(|(n, _)| n == "SW.EXE") {
+        return shadoworlds(|n| raw.iter().find(|(f, _)| f == n).map(|(_, d)| d.clone()));
     }
-    Ok(())
-}
-
-fn has_file(dir: &Path, name: &str) -> bool {
-    fs::read_dir(dir).is_ok_and(|rd| {
-        rd.flatten()
-            .any(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(name))
-    })
-}
-
-/// A DOS copy in a directory: Shadowlands (`MAIN.EXE`, `GRA/`, `TYPES/` …) or Shadoworlds
-/// (`SW.EXE` and the four `.BLK` archives).
-pub fn dos_dir(dir: &Path) -> Result<Medium> {
-    if has_file(dir, "SW.EXE") {
-        let mut names = BTreeMap::new();
-        for e in fs::read_dir(dir)? {
-            let p = e?.path();
-            if p.is_file() {
-                names.insert(
-                    p.file_name()
-                        .unwrap()
-                        .to_string_lossy()
-                        .to_ascii_uppercase(),
-                    p,
-                );
-            }
-        }
-        return shadoworlds(|n| names.get(n).and_then(|p| fs::read(p).ok()));
-    }
-    let mut raw = Vec::new();
-    walk(dir, Path::new(""), &mut raw)?;
-    let main = raw.iter().find(|(n, _)| n == "MAIN.EXE").with_context(|| {
-        format!(
-            "{}: neither MAIN.EXE nor SW.EXE: not a DOS copy",
-            dir.display()
-        )
-    })?;
+    let main = raw
+        .iter()
+        .find(|(n, _)| n == "MAIN.EXE")
+        .context("neither MAIN.EXE nor SW.EXE: not a DOS copy")?;
     let id = format!("dos-{}", short(&sha(&main.1)));
     let mut files = Files::default();
     for (n, d) in raw {
@@ -323,25 +266,35 @@ pub fn shadoworlds(mut get: impl FnMut(&str) -> Option<Vec<u8>>) -> Result<Mediu
     })
 }
 
-/// The Shadoworlds data files (`SW_FILES`) on a CD image (raw or cooked ISO 9660).
-pub fn sw_cd_files(img: &[u8]) -> Result<Vec<(&'static str, Vec<u8>)>> {
-    let cd = cdimage::CdImage::parse(img).context("reading the CD image")?;
-    SW_FILES
-        .iter()
-        .map(|n| Ok((*n, cd.read(n).with_context(|| format!("no {n} on the CD"))?)))
-        .collect()
-}
-
-/// The CD image inside GOG's Shadoworlds installer, unpacked in process.
-pub fn gog_cd_image(installer: &[u8]) -> Result<Vec<u8>> {
-    let inst = crate::gog::Installer::parse(installer)?;
-    let img = inst
-        .paths()
-        .find(|p| {
-            let l = p.to_ascii_lowercase();
-            l.ends_with(".img") || l.ends_with(".iso") || l.ends_with(".bin")
-        })
-        .map(str::to_owned)
-        .context("no CD image in this installer: not a Shadoworlds installer")?;
-    inst.read(&img)
+/// Any copy of either game, as the `uni_assets_extractor` crate opened it, decoded: an Amiga
+/// or Atari ST disk from its raw image, a DOS folder from its files, Shadoworlds from its CD
+/// image or the GOG installer holding one. For exploring (`ll-import extract`) and for the
+/// player's own copies (`ll-import accept`); the bake goes through the manifest's sets.
+pub fn read_copy(m: &uni_assets_extractor::Medium) -> Result<Medium> {
+    use uni_assets_extractor::Kind as K;
+    match m.kind() {
+        K::AmigaDisk => amiga_disk(
+            m.disk_image()
+                .context("an Amiga disk with AmigaDOS files, not a game disk")?,
+        ),
+        K::FloppyDisk => atari_disk(
+            m.disk_image()
+                .context("a floppy with FAT files, not a game disk")?,
+        ),
+        K::Folder => {
+            let mut raw = Vec::new();
+            for e in m.entries() {
+                raw.push((e.path.to_ascii_uppercase(), m.read(&e.path)?));
+            }
+            dos_files(raw)
+        }
+        K::DiscImage => shadoworlds(|n| m.read(n).ok()),
+        K::GogInstaller | K::InnoInstaller => {
+            let disc = m
+                .nested()
+                .find_map(|(_, r)| r.ok().filter(|d| d.kind() == K::DiscImage))
+                .context("no CD image in this installer: not Shadoworlds")?;
+            shadoworlds(|n| disc.read(n).ok())
+        }
+    }
 }

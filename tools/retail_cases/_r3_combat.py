@@ -16,7 +16,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 
 
 def table():
-    d = open(os.path.join(ROOT, 'gamedata/shadowlands/dos/MAIN.EXE'), 'rb').read()
+    d = open(os.path.join(ROOT, 'reference/shadowlands/dos/MAIN.EXE'), 'rb').read()
     img = d[struct.unpack('<H', d[8:10])[0] * 16:]
     return img[0x912A:0x912A + 0x50]
 

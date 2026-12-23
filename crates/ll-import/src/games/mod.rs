@@ -585,10 +585,8 @@ mod tests {
     /// loaded at `$1000`). Skipped without the game data.
     #[test]
     fn spell_icons_match_the_amiga_program() {
-        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../gamedata/shadowlands/amiga/disk1.adf");
-        let Ok(adf) = std::fs::read(&p) else {
-            eprintln!("skipping: {} not present", p.display());
+        let Some(adf) = crate::pipeline::checkout_disk("shadowlands", "amiga-program") else {
+            eprintln!("skipping: no Shadowlands Amiga program disk in gamedata/");
             return;
         };
         let main = ll_formats::amiga::program_disk(&adf).unwrap().main;

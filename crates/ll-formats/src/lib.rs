@@ -9,7 +9,6 @@ pub mod amiga;
 pub mod atari;
 pub mod blk;
 pub mod bytekiller;
-pub mod cdimage;
 pub mod flicker;
 pub mod huf;
 pub mod ice;

@@ -714,11 +714,14 @@ fn party_inventory_layout() -> serde_json::Value {
 mod tests {
     use super::{Art, G5_RUNS};
 
+    /// The checkout's Shadoworlds copies, found through the manifest: the Amiga program
+    /// disk's image (`amiga/disk1.adf`) or a DOS file (`dos/G.BLK`).
     fn read(rel: &str) -> Option<Vec<u8>> {
-        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../gamedata/shadoworlds")
-            .join(rel);
-        std::fs::read(&p).ok()
+        match rel.split_once('/') {
+            Some(("amiga", _)) => crate::pipeline::checkout_disk("shadoworlds", "amiga-program"),
+            Some(("dos", file)) => crate::pipeline::checkout_dos_file("shadoworlds", file),
+            _ => None,
+        }
     }
 
     /// `G.BLK` 5's runs are byte-identical to the Amiga program, and every piece of both

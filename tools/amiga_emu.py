@@ -25,7 +25,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'tools'))
 import testmap  # noqa: E402
 
-AMIGA = os.path.join(ROOT, 'gamedata/shadowlands/amiga')
+# the Shadowlands SKR disks (reference/ keeps every dump; the emulator runs the SKR pair)
+AMIGA = os.path.join(ROOT, 'reference/shadowlands/amiga')
+SKR1 = os.path.join(AMIGA, 'Shadowlands (1992)(Domark)[cr SKR](Disk 1 of 2).adf')
+SKR2 = os.path.join(AMIGA, 'Shadowlands (1992)(Domark)[cr SKR](Disk 2 of 2).adf')
 MAIN_BIN = os.path.join(ROOT, 'assets/extract/amiga-prog-4c42ea3d/main.bin')
 ROMDIR = os.path.join(ROOT, 'reference/rom')
 
@@ -72,11 +75,11 @@ class Emu:
                 raise RuntimeError(f'{work} belongs to a running emulator (pid {pid}); stop it or use another dir')
         os.makedirs(os.path.join(work, 'fb'), exist_ok=True)
         os.makedirs(os.path.join(work, 'base'), exist_ok=True)
-        d2 = disk2 or open(os.path.join(AMIGA, 'disk2.adf'), 'rb').read()
+        d2 = disk2 or open(SKR2, 'rb').read()
         if files:
             d2 = testmap.patch_disk(d2, files)
         open(os.path.join(work, 'disk2.adf'), 'wb').write(d2)
-        d1 = disk1 or os.path.join(AMIGA, 'disk1.adf')
+        d1 = disk1 or SKR1
         swap = list(swap)
         media = 'writable_floppy_images = 0\n'
         if save_disk:

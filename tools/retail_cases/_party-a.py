@@ -206,14 +206,14 @@ def launch_with_save_disk(work, slot, files=None, warp=True):
     work = os.path.abspath(work)
     os.makedirs(os.path.join(work, 'fb'), exist_ok=True)
     os.makedirs(os.path.join(work, 'base'), exist_ok=True)
-    d2 = open(os.path.join(amiga_emu.AMIGA, 'disk2.adf'), 'rb').read()
+    d2 = open(amiga_emu.SKR2, 'rb').read()
     if files:
         d2 = testmap.patch_disk(d2, files)
     open(os.path.join(work, 'disk2.adf'), 'wb').write(d2)
     save = os.path.join(work, 'save.adf')
     open(save, 'wb').write(bytes(901120))
     d1 = os.path.join(work, 'disk1.adf')          # a copy: the drives are writable
-    open(d1, 'wb').write(open(os.path.join(amiga_emu.AMIGA, 'disk1.adf'), 'rb').read())
+    open(d1, 'wb').write(open(amiga_emu.SKR1, 'rb').read())
     rom = os.path.join(amiga_emu.ROMDIR, sorted(f for f in os.listdir(amiga_emu.ROMDIR) if f.lower().endswith('.rom'))[0])
     display = f':{100 + slot}'
     cfg = os.path.join(work, 'sl.fs-uae')

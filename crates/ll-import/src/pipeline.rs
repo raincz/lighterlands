@@ -1,12 +1,17 @@
-//! The automated pipeline: `gamedata/<game>/` (retail media under fixed names, see
-//! `gamedata/README.md`) → `assets/baked/<game>/`, rebaked whenever the inputs or the importer
-//! change.
+//! The automated pipeline: the player's copies in `gamedata/` → `assets/baked/<game>/`,
+//! rebaked whenever the copies in use or the importer change.
 //!
-//! Layout per game, every part optional:
-//!   amiga/disk1.adf  program disk      amiga/disk2.adf  data disk
-//!   atari/disk1.st   program disk      atari/disk2.st   data disk   (program disk: not read yet)
-//!   dos/             the DOS game's files (Shadowlands: MAIN.EXE, GRA/, TYPES/ …;
-//!                    Shadoworlds: SW.EXE, G.BLK, I.BLK, M.BLK, T.BLK)
+//! **The copies** stay in `gamedata/` exactly as the player has them: disk images, the DOS
+//! game's folder, GOG's installer (never unpacked), under any names. The `uni_assets_extractor`
+//! crate tells which known copy each one is, by the manifest of every copy we have read
+//! (`media.toml`, written by `tools/media_manifest.py`) and, for copies the player accepted
+//! at their own risk, `gamedata/local-media.toml` (`ll-import accept`). A copy is used only
+//! when known; the manifest's verdict notes are passed on as warnings.
+//!
+//! **The pieces** come from one set per game and platform (`<game>-amiga-program`,
+//! `-amiga-data`, `-atari-data`, `-dos`): the crate opens what fills each, and our own readers
+//! (`media`) decode it: the games' own disk formats from the raw disk images, the DOS files
+//! from a folder or from the CD inside GOG's installer.
 
 use crate::audio::Tracker;
 use crate::games::{self, Sources};
@@ -15,6 +20,7 @@ use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
+use uni_assets_extractor::{Found, Manifest, MatchedBy, Report, Store, View};
 
 /// The games, by id (`ll_sim::Game`), with their titles.
 pub const GAMES: [(&str, &str); 2] = [
@@ -26,6 +32,15 @@ pub const GAMES: [(&str, &str); 2] = [
 /// any change to the importer rebakes.
 const IMPORTER_HASH: &str = env!("LL_IMPORTER_HASH");
 
+/// The manifest of every copy we know.
+const SHIPPED_MANIFEST: &str = include_str!("../media.toml");
+
+/// The player's own additions to it, in `gamedata/` (`ll-import accept`).
+pub const LOCAL_MANIFEST: &str = "local-media.toml";
+
+/// Files of ours in `gamedata/` that are not copies of a game.
+const NOT_COPIES: [&str; 2] = ["README.md", LOCAL_MANIFEST];
+
 fn title(game: &str) -> &str {
     GAMES
         .iter()
@@ -33,109 +48,259 @@ fn title(game: &str) -> &str {
         .map_or(game, |(_, t)| t)
 }
 
-/// Every file under `dir`, recursively, sorted, as (path relative to `dir`, full path).
-fn listing(dir: &Path) -> Vec<(String, PathBuf)> {
-    fn walk(base: &Path, d: &Path, acc: &mut Vec<(String, PathBuf)>) {
-        let Ok(rd) = fs::read_dir(d) else { return };
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                walk(base, &p, acc);
-            } else if p.is_file() {
-                let rel = p
-                    .strip_prefix(base)
-                    .unwrap_or(&p)
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                acc.push((rel, p));
+/// The id prefix of a game's known media (`sl-amiga-data`, `sw-gog`).
+pub fn prefix(game: &str) -> &'static str {
+    if game == "shadoworlds" { "sw-" } else { "sl-" }
+}
+
+/// The set a game's role is filled from.
+pub fn set_id(game: &str, role: &str) -> String {
+    format!("{game}-{role}")
+}
+
+/// The roles, in the order the pieces are preferred (`Sources`).
+pub const ROLES: [&str; 4] = ["amiga-program", "amiga-data", "atari-data", "dos"];
+
+/// The shipped manifest with the player's local additions merged in: their media added, and
+/// each of their sets' roles adding its media to the shipped set's role of the same name.
+pub fn manifest(gamedata_root: &Path) -> Result<Manifest> {
+    let mut m = Manifest::from_toml(SHIPPED_MANIFEST).context("the built-in media.toml")?;
+    let local = gamedata_root.join(LOCAL_MANIFEST);
+    if local.is_file() {
+        let text = fs::read_to_string(&local).with_context(|| local.display().to_string())?;
+        let l = Manifest::from_toml(&text).with_context(|| local.display().to_string())?;
+        m.media.extend(l.media);
+        for ls in l.sets {
+            let Some(s) = m.sets.iter_mut().find(|s| s.id == ls.id) else {
+                m.sets.push(ls);
+                continue;
+            };
+            s.mounts.extend(ls.mounts);
+            for (alt, lalt) in s.alternatives.iter_mut().zip(ls.alternatives) {
+                for lr in lalt.roles {
+                    if let Some(r) = alt.roles.iter_mut().find(|r| r.role == lr.role) {
+                        r.media.extend(lr.media);
+                    }
+                }
             }
         }
     }
-    let mut acc = Vec::new();
-    walk(dir, dir, &mut acc);
-    acc.sort();
-    acc
+    m.validate().context("the media manifest")?;
+    Ok(m)
 }
 
-/// What a bake of `gamedata/<game>/` depends on: the bake format, the importer's code, the
-/// renderer for tracker music and every input file's path and contents.
-pub fn fingerprint(game_dir: &Path, tracker: Tracker) -> Result<String> {
-    let mut h = Sha256::new();
-    h.update(ll_formats::BAKE_FORMAT.to_le_bytes());
-    h.update(IMPORTER_HASH.as_bytes());
-    h.update(format!("{tracker:?}").as_bytes());
-    for (rel, p) in listing(game_dir) {
-        h.update(rel.as_bytes());
-        h.update(fs::read(&p).with_context(|| p.display().to_string())?);
-    }
-    Ok(format!("{:x}", h.finalize()))
+/// What `gamedata/` holds, against the manifest: the store's status (quick, from its index
+/// when nothing changed).
+pub struct Survey {
+    manifest: Manifest,
+    report: Report,
 }
 
-/// Reads `gamedata/<game>/` into media by role, checking that each disk is what its name says.
-/// Returns the media and warnings (unknown or flawed dumps, unused files).
-pub fn gather(game_dir: &Path, game: &str) -> Result<(Sources, Vec<String>)> {
-    let mut s = Sources::default();
-    let mut warn = Vec::new();
-    let check = |m: Medium, rel: &str, kind: Kind, warn: &mut Vec<String>| -> Result<Medium> {
-        if m.game != game {
-            bail!(
-                "{rel}: this is a {} medium, not {}",
-                title(m.game),
-                title(game)
-            );
+impl Survey {
+    pub fn new(gamedata_root: &Path) -> Result<Survey> {
+        let manifest = manifest(gamedata_root)?;
+        let mut store = Store::open(gamedata_root, &manifest)
+            .with_context(|| gamedata_root.display().to_string())?;
+        let report = store.status().context("checking gamedata/")?;
+        Ok(Survey { manifest, report })
+    }
+
+    pub fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+
+    pub fn report(&self) -> &Report {
+        &self.report
+    }
+
+    /// The known medium filling `game`'s `role`, if its set is satisfied.
+    pub fn filled(&self, game: &str, role: &str) -> Option<&Found> {
+        let set = self
+            .report
+            .sets
+            .iter()
+            .find(|s| s.id == set_id(game, role))?;
+        let alt = &set.alternatives[set.chosen?];
+        let i = alt.roles.first()?.filled?;
+        self.report.found.get(i)
+    }
+
+    /// Whether anything in `gamedata/` is a copy of `game`, known or not usable.
+    pub fn has_any(&self, game: &str) -> bool {
+        self.report
+            .found
+            .iter()
+            .any(|f| f.id.starts_with(prefix(game)))
+    }
+
+    /// What the copies in use are: the bake is current while this is unchanged (a known copy
+    /// is known by its hashes, so it can't change and stay the same copy).
+    pub fn fingerprint(&self, game: &str, tracker: Tracker) -> String {
+        let mut h = Sha256::new();
+        h.update(ll_formats::BAKE_FORMAT.to_le_bytes());
+        h.update(IMPORTER_HASH.as_bytes());
+        h.update(format!("{tracker:?}").as_bytes());
+        for role in ROLES {
+            h.update(role.as_bytes());
+            if let Some(f) = self.filled(game, role) {
+                h.update(f.id.as_bytes());
+                h.update(how(f).as_bytes());
+            }
         }
-        if m.kind != kind {
-            bail!("{rel}: expected a {kind:?} disk, found a {:?} disk", m.kind);
+        format!("{:x}", h.finalize())
+    }
+
+    /// Worth telling the player about `game`'s copies: flawed or unusable known copies,
+    /// damage found, and (for both games) files that are no known copy.
+    pub fn warnings(&self, game: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        for f in self
+            .report
+            .found
+            .iter()
+            .filter(|f| f.id.starts_with(prefix(game)))
+        {
+            let at = f.location();
+            match &f.verdict {
+                uni_assets_extractor::manifest::Verdict::Good => {}
+                uni_assets_extractor::manifest::Verdict::Flawed(why) => {
+                    out.push(format!("{at} ({}): {why}", f.title))
+                }
+                uni_assets_extractor::manifest::Verdict::Unusable(why) => {
+                    out.push(format!("{at} ({}): not used: {why}", f.title))
+                }
+            }
+            out.extend(f.problems.iter().map(|p| format!("{at}: {p}")));
         }
-        match media::known_dump(&m.id) {
-            Some((true, _)) => {}
-            Some((false, why)) => warn.push(format!("{rel} ({}): {why}", m.id)),
-            None => warn.push(format!(
-                "{rel} ({}): not a known dump; it may be damaged or a different release",
-                m.id
-            )),
+        for u in &self.report.unrecognised {
+            let name = u.at.first().map(String::as_str).unwrap_or("");
+            let base = Path::new(name)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(name);
+            if u.at.len() == 1 && !NOT_COPIES.contains(&base) {
+                out.push(format!(
+                    "{name}: not a known copy of either game, not used (to try it at your own \
+                     risk: ll-import accept \"{name}\")"
+                ));
+            }
         }
-        Ok(m)
-    };
-    let read = |rel: &str| -> Option<Result<Vec<u8>>> {
-        let p = game_dir.join(rel);
-        p.is_file()
-            .then(|| fs::read(&p).with_context(|| p.display().to_string()))
-    };
-    let rel = |r: &str| format!("{game}/{r}");
-    if let Some(d) = read("amiga/disk1.adf") {
-        let m = media::amiga_disk(&d?).with_context(|| rel("amiga/disk1.adf"))?;
-        s.amiga_program = Some(check(m, &rel("amiga/disk1.adf"), Kind::Program, &mut warn)?);
+        out
     }
-    if let Some(d) = read("amiga/disk2.adf") {
-        let m = media::amiga_disk(&d?).with_context(|| rel("amiga/disk2.adf"))?;
-        s.amiga_data = Some(check(m, &rel("amiga/disk2.adf"), Kind::Data, &mut warn)?);
+
+    /// Decode `game`'s pieces: each role's copy opened and read by our own readers.
+    pub fn gather(&self, game: &str) -> Result<(Sources, Vec<String>)> {
+        let mut s = Sources::default();
+        let mut used = Vec::new();
+        for role in ROLES {
+            let Some(f) = self.filled(game, role) else {
+                continue;
+            };
+            used.push(format!(
+                "{role}: {} ({}, {})",
+                f.title,
+                f.location(),
+                how(f)
+            ));
+            let what = || format!("{} ({})", f.title, f.location());
+            let m = match role {
+                "dos" => self.dos(game, &what())?,
+                _ => {
+                    let disk = f.open().with_context(what)?;
+                    let img = disk
+                        .disk_image()
+                        .with_context(|| format!("{}: not a disk image", what()))?;
+                    if role.starts_with("atari") {
+                        media::atari_disk(img).with_context(what)?
+                    } else {
+                        media::amiga_disk(img).with_context(what)?
+                    }
+                }
+            };
+            let kind = match role {
+                "amiga-program" => Kind::Program,
+                "dos" => Kind::Install,
+                _ => Kind::Data,
+            };
+            if m.game != game || m.kind != kind {
+                bail!(
+                    "{}: reads as {} {:?}, not {role}",
+                    what(),
+                    title(m.game),
+                    m.kind
+                );
+            }
+            match role {
+                "amiga-program" => s.amiga_program = Some(m),
+                "amiga-data" => s.amiga_data = Some(m),
+                "atari-data" => s.atari_data = Some(m),
+                _ => s.dos = Some(m),
+            }
+        }
+        Ok((s, used))
     }
-    if game_dir.join("atari/disk1.st").is_file() {
-        warn.push(format!("{}: Atari ST program disks aren't read yet (not needed: the data disk carries the game)", rel("atari/disk1.st")));
+
+    /// A DOS copy through its set's view: Shadowlands' files as they are, Shadoworlds' from
+    /// its CD (or the CD's files in a folder).
+    fn dos(&self, game: &str, what: &str) -> Result<Medium> {
+        let view = View::open(&self.manifest, &self.report, &set_id(game, "dos"))
+            .with_context(|| what.to_owned())?;
+        if game == "shadoworlds" {
+            return media::shadoworlds(|n| view.read(n).ok());
+        }
+        let mut raw = Vec::new();
+        for (path, _) in view.list() {
+            let d = view
+                .read(&path)
+                .with_context(|| format!("{what}: {path}"))?;
+            raw.push((path.to_ascii_uppercase(), d));
+        }
+        media::dos_files(raw)
     }
-    if let Some(d) = read("atari/disk2.st") {
-        let m = media::atari_disk(&d?).with_context(|| rel("atari/disk2.st"))?;
-        s.atari_data = Some(check(m, &rel("atari/disk2.st"), Kind::Data, &mut warn)?);
+}
+
+/// The source checkout's `gamedata/` (for tests: they run from the repository).
+pub fn checkout_gamedata() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../gamedata")
+}
+
+/// For tests: the raw image of the disk filling `game`'s `role` (`amiga-program` …) in the
+/// checkout's `gamedata/`, found through the manifest like the bake finds it. None when
+/// there is none (the test is skipped).
+pub fn checkout_disk(game: &str, role: &str) -> Option<Vec<u8>> {
+    let s = Survey::new(&checkout_gamedata()).ok()?;
+    let disk = s.filled(game, role)?.open().ok()?;
+    disk.disk_image().map(<[u8]>::to_vec)
+}
+
+/// For tests: a file of `game`'s DOS copy in the checkout's `gamedata/` (Shadoworlds' from
+/// its CD), through the set's view. None when there is no DOS copy.
+pub fn checkout_dos_file(game: &str, path: &str) -> Option<Vec<u8>> {
+    let s = Survey::new(&checkout_gamedata()).ok()?;
+    s.filled(game, "dos")?;
+    let view = View::open(&s.manifest, &s.report, &set_id(game, "dos")).ok()?;
+    view.read(path).ok()
+}
+
+/// How a copy was recognised, for the log and the fingerprint.
+fn how(f: &Found) -> String {
+    match f.by {
+        MatchedBy::Container { variant } => format!("known copy, variant {}", variant + 1),
+        MatchedBy::Content => "known by its files".into(),
+        MatchedBy::Resembles => "resembles a known copy".into(),
     }
-    let dos = game_dir.join("dos");
-    if dos.is_dir() && !listing(&dos).is_empty() {
-        let m = media::dos_dir(&dos).with_context(|| rel("dos/"))?;
-        s.dos = Some(check(m, &rel("dos/"), Kind::Install, &mut warn)?);
-    }
-    Ok((s, warn))
 }
 
 /// What happened to a game's bake.
 pub enum Outcome {
-    /// No retail data for the game in `gamedata/`.
+    /// No copy of the game in `gamedata/`.
     NoData,
     UpToDate(PathBuf),
     Baked(PathBuf),
 }
 
-/// Makes sure `baked_root/<game>/` is a current bake of `gamedata_root/<game>/`, baking it
-/// if it's missing, stale, or `force` is set. The new bake is written next to the old one and
+/// Makes sure `baked_root/<game>/` is a current bake of the game's copies in `gamedata_root`,
+/// baking it if it's missing, stale (other copies, another importer), or `force` is set. The new bake is written next to the old one and
 /// swapped in only when complete, so no stale file survives and a failed bake leaves the old.
 pub fn ensure_baked(
     gamedata_root: &Path,
@@ -144,15 +309,15 @@ pub fn ensure_baked(
     tracker: Tracker,
     force: bool,
 ) -> Result<Outcome> {
-    let game_dir = gamedata_root.join(game);
-    if listing(&game_dir)
-        .iter()
-        .all(|(r, _)| r.eq_ignore_ascii_case("README.md"))
-    {
+    if !gamedata_root.is_dir() {
+        return Ok(Outcome::NoData);
+    }
+    let survey = Survey::new(gamedata_root)?;
+    if !survey.has_any(game) {
         return Ok(Outcome::NoData);
     }
     let out = baked_root.join(game);
-    let fp = fingerprint(&game_dir, tracker)?;
+    let fp = survey.fingerprint(game, tracker);
     let current = fs::read_to_string(out.join("bake.json"))
         .ok()
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
@@ -168,17 +333,20 @@ pub fn ensure_baked(
         } else {
             "making the"
         },
-        game_dir.display()
+        gamedata_root.display()
     );
-    let (sources, warnings) = gather(&game_dir, game)?;
-    for w in &warnings {
+    for w in survey.warnings(game) {
         eprintln!("  warning: {w}");
+    }
+    let (sources, used) = survey.gather(game)?;
+    for u in &used {
+        eprintln!("  {u}");
     }
     if sources.is_empty() {
         bail!(
-            "{}: nothing usable in {}; see gamedata/README.md",
+            "{}: no usable copy in {}; see gamedata/README.md",
             title(game),
-            game_dir.display()
+            gamedata_root.display()
         );
     }
     let pieces = games::load(game, &sources)?;
@@ -214,17 +382,17 @@ pub fn data_root() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// The bake a front end opens for `game`: `assets/baked/<game>/`, baked or updated from
-/// `gamedata/<game>/` first when needed (both under `data_root`).
+/// The bake a front end opens for `game`: `assets/baked/<game>/`, baked or updated from the
+/// copies in `gamedata/` first when needed (both under `data_root`).
 pub fn bake_for_launch(game: &str) -> Result<PathBuf> {
     let root = data_root();
     let (gamedata, baked) = (root.join("gamedata"), root.join("assets/baked"));
     let (gamedata, baked) = (gamedata.as_path(), baked.as_path());
     match ensure_baked(gamedata, baked, game, Tracker::Builtin, false)? {
         Outcome::NoData => bail!(
-            "{}: no retail data in {}; see gamedata/README.md",
+            "{}: no copy of the game in {}; see gamedata/README.md",
             title(game),
-            gamedata.join(game).display()
+            gamedata.display()
         ),
         Outcome::UpToDate(dir) | Outcome::Baked(dir) => {
             eprintln!("{}: {}", title(game), dir.display());

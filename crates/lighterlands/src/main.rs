@@ -3405,10 +3405,10 @@ impl App {
         if m >= self.world.party.len() {
             return;
         }
-        if st.sheets.toggle(m) {
-            if let Some(c) = self.panel_input.get_mut(m) {
-                c.release();
-            }
+        if st.sheets.toggle(m)
+            && let Some(c) = self.panel_input.get_mut(m)
+        {
+            c.release();
         }
     }
 

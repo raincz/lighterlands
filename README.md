@@ -53,11 +53,13 @@ as the original data calls him - Lyncher.
 
 Lighterlands contains **no game data**. It needs your copy of Shadowlands (Amiga, Atari ST
 or DOS; one is enough) and reads everything from it on first start: levels, graphics, the
-UI art, texts and sound. Put the files into the `gamedata/` folder as
-[gamedata/README.md](gamedata/README.md) describes. The game converts ("bakes") them into
-`assets/baked/` on first start and again whenever the data or the converter changes.
+UI art, texts and sound. Put your copy into the `gamedata/` folder as it is (disk images,
+the DOS game's folder, GOG's installer as downloaded; no renaming or unpacking), as
+[gamedata/README.md](gamedata/README.md) describes. The game recognises it and converts
+("bakes") it into `assets/baked/` on first start, and again whenever the copies or the
+converter change.
 
-Shadoworlds works the same way, from its Amiga disks or its DOS release ([GOG](https://www.gog.com/en/game/shadoworlds)).
+Shadoworlds works the same way, from its Amiga disks or its DOS release ([GOG](https://www.gog.com/en/game/shadoworlds): put the installer in `gamedata/` as it is).
 
 ## Getting it
 
@@ -66,7 +68,7 @@ Shadoworlds works the same way, from its Amiga disks or its DOS release ([GOG](h
 Download the archive for your system from the
 [releases page](../../releases): Windows (x86-64), Linux (x86-64) or macOS (one binary for
 Apple silicon and Intel). Unpack it anywhere, copy your game files into its `gamedata/`
-folder (its README shows which file goes where), and start `shadowlands` or `shadoworlds`
+folder as they are (its README lists the copies it knows), and start `shadowlands` or `shadoworlds`
 (or `lighterlands`, which opens Shadowlands; `lighterlands --game sw` for Shadoworlds).
 
 - **macOS:** the binaries aren't signed. If macOS refuses to open them, remove the

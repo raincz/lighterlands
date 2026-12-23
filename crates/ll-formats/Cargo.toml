@@ -7,3 +7,7 @@ description = "Readers and decoders for Shadowlands (1992) original data formats
 
 [dependencies]
 thiserror = "2"
+
+[dev-dependencies]
+# Only the reference tests: Shadoworlds' DOS files from the CD inside GOG's installer.
+uni_assets_extractor = { git = "https://github.com/raincz/uni_assets_extractor.git", tag = "v0.1.1" }
