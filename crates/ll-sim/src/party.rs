@@ -245,6 +245,18 @@ pub fn direction(dx: i32, dy: i32) -> Option<u8> {
     })
 }
 
+/// Does a member facing `facing` keep it on its way to a target `dx`, `dy` away rather than
+/// turn to `dir` (`direction`)? Yes when `facing` is a diagonal next to `dir` that still
+/// closes on both axes: neither is lined up yet, so the diagonal is as fast and needs no
+/// turn (a chase's hysteresis, `World::walk_tick`).
+pub fn keeps_diagonal(facing: u8, dir: u8, dx: i32, dy: i32) -> bool {
+    let (sx, sy) = STEP[facing as usize & 7];
+    facing & 1 == 1
+        && matches!(facing.wrapping_sub(dir) & 7, 1 | 7)
+        && sx.signum() == dx.signum()
+        && sy.signum() == dy.signum()
+}
+
 /// The 1/8-cell lattice that targets and steps keep to (`& $FFE0`).
 pub fn snap(v: i32) -> i32 {
     v & !0x1f
@@ -801,6 +813,44 @@ impl World {
             (dir, (x + clamp(sx, tx - x), y + clamp(sy, ty - y)))
         };
         let facing = mb.body.facing & 7;
+        // a moving target (a creature attacked, a follower's spot) near a diagonal: the
+        // binning flips between the diagonal and its neighbour every tick or two, and each
+        // flip is a tick spent turning, not stepping (a chase at half speed). With
+        // PATHFINDING a member walking a diagonal keeps it while it closes on both axes and
+        // the step is free of walls, solids, pits and teleporters (`keeps_diagonal`; D-C3)
+        let chasing = mb.attack.is_some() || (self.follow && m != self.leader);
+        let (dir, to) = match aim {
+            Some((tx, ty)) if routed && chasing && keeps_diagonal(facing, dir, tx - x, ty - y) => {
+                let (sx, sy) = STEP[facing as usize];
+                let clamp = |s: i32, left: i32| s.signum() * step.min(left.abs());
+                let p = (x + clamp(sx, tx - x), y + clamp(sy, ty - y));
+                let half = collision::half_extents(&mb.body);
+                let lvl = &self.level;
+                let mut trap = false;
+                let blocked = collision::probe(
+                    lvl,
+                    &self.party,
+                    Mover::Member(m),
+                    p,
+                    (x, y),
+                    half,
+                    |_, _| true,
+                    |i| {
+                        trap |= matches!(
+                            lvl.objects[i].beh.touch,
+                            Some(crate::behaviour::Touch::Drop | crate::behaviour::Touch::Send)
+                        )
+                    },
+                );
+                if blocked.is_none() && !trap {
+                    (facing, p)
+                } else {
+                    (dir, to)
+                }
+            }
+            _ => (dir, to),
+        };
+        let mb = &mut self.party[m];
         mb.stalled = false;
         if dir != facing {
             // an opposite direction turns clockwise

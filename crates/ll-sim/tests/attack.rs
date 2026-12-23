@@ -1232,3 +1232,41 @@ fn attackers_spread_around_the_creature() {
     }
     assert_eq!(w.party[0].attack.and_then(|a| a.side), None);
 }
+
+/// D-C3 with PATHFINDING: chasing a creature that moves off near a diagonal (a staircase,
+/// one axis then the other, as monsters steer), the attacker keeps its diagonal instead of
+/// flipping between it and the next direction every tick or two, each flip a tick spent
+/// turning (the user, 2026-12-23: a chase that shuffled and fell behind).
+#[test]
+fn a_chase_near_a_diagonal_keeps_it() {
+    let Some(mut w) = common::wizard_in(ROOM, 3.5, 1.5) else {
+        return;
+    };
+    give(&mut w, 0, "tsword", HAND, json!({"charges": 99, "max": 99}));
+    let i = monster(&mut w, "monster5", 6.5, 4.5, json!({"hp": 5000}));
+    w.level.objects[i].frozen = true;
+    assert!(w.order_attack(0, i));
+    let (mut turns, mut last, mut blow) = (0, w.party[0].body.facing, None);
+    for t in 0..120u32 {
+        // a cell east, then a cell south, ... at 10 units a tick
+        let o = &mut w.level.objects[i];
+        if (t / 26) % 2 == 0 {
+            o.x += 10;
+        } else if o.y + 10 < at(6.5) {
+            o.y += 10;
+        }
+        w.step();
+        if w.party[0].attack.is_some_and(|a| a.swing.is_some()) {
+            blow = Some(t);
+            break;
+        }
+        let f = w.party[0].body.facing;
+        if f != last {
+            turns += 1;
+            last = f;
+        }
+    }
+    let blow = blow.expect("the attacker catches up");
+    assert!(turns <= 4, "{turns} turns on the way");
+    assert!(blow < 45, "first blow at tick {blow}");
+}
