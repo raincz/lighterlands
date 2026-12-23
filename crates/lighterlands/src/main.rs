@@ -3396,16 +3396,16 @@ impl App {
         self.held.map_or(self.world.leader, |(m, _)| m)
     }
 
-    /// Flip member `m`'s corner between its panel and its sheet. Opening clears the cursor
-    /// mode and its lit part (retail opens the inventory screen: `$A72A`, `$A730`), so no
-    /// forced mode stays on with its buttons out of reach; the panel's held button lets go.
+    /// Flip member `m`'s corner between its panel and its sheet. Opening lets go of the
+    /// panel's held button; the leader's cursor mode stays, so a formation walk keeps going
+    /// while an inventory is looked at (retail's inventory screen clears it, `$A730`: D-C33;
+    /// a right click in the view still lets it go with the leader's buttons flipped away).
     fn toggle_sheet(&mut self, m: usize) {
         let Some(st) = &mut self.state else { return };
         if m >= self.world.party.len() {
             return;
         }
         if st.sheets.toggle(m) {
-            self.set_mode(None);
             if let Some(c) = self.panel_input.get_mut(m) {
                 c.release();
             }
@@ -5397,8 +5397,8 @@ impl ApplicationHandler for App {
                 // a part chosen on the leader's panel, let it go (D-C33); else close the open
                 // hint, or open the hint for what is under the pointer in the view (a lit
                 // item or creature: design.md, Hints); else on a member's player panel flip
-                // its corner to the member's sheet (retail opens
-                // that member's inventory screen, clearing the lit part: `$A730`), on a sheet
+                // its corner to the member's sheet, the cursor mode kept (retail opens that
+                // member's inventory screen, clearing the lit part: `$A730`), on a sheet
                 // flip it back to the panel; at the game over, any button opens its menu
                 if self.game_over() {
                     self.game_over_menu();
