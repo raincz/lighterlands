@@ -10,6 +10,8 @@ ll-formats = { path = "../ll-formats" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# The settings platform: paths, the two-layer config, the option table, bindings.
+common_game_settings = { git = "https://github.com/raincz/common_game_settings.git", tag = "v0.1.0" }
 sha2 = "0.10"
 png = "0.17"
 # Retail media (GOG installers, disc images, disk images, folders) and the manifest of the

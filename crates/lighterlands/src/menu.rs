@@ -23,7 +23,7 @@
 //!   Load latest save, New game, Exit to main menu, Quit;
 //! - **quit**: "Quit the game?" No / Yes;
 //! - **options**: one entry per settings page (`settings::Group`), each a list of settings
-//!   (`settings::SETTINGS`) shown as `LABEL  < VALUE >`, and the controls page;
+//!   (`settings::SPECS`) shown as `LABEL  < VALUE >`, and the controls page;
 //! - **controls**: the key bindings (`bindings.rs`), each action with its two keys, then
 //!   greyed what can't be rebound (the game menu's key, Esc, Enter, the mouse); a scrolled
 //!   list as the saves'. Left / right choose a key, Enter or a click waits for the key to
@@ -51,7 +51,7 @@
 
 use crate::bindings::{self, ACTIONS, Action as KeyAction, Bindings, FIXED, KEYS};
 use crate::saves::{self, Listed, NAME_MAX};
-use crate::settings::{Group, Id, SETTINGS, Scales, Settings};
+use crate::settings::{Group, Id, Scales, Settings};
 use anyhow::Result;
 use ll_render::Gpu;
 use ll_render::ui::{self, Anchor, Backdrop, Canvas, Font, Overlay};
@@ -631,16 +631,16 @@ impl Menu {
             self.notice = Some("THAT KEY CAN'T BE BOUND".into());
             return Outcome::None;
         };
-        let owner = settings.keys.action(k);
+        let owner = settings.keys().action(k);
         if let Some(b) = owner.filter(|b| b.binding().locked) {
             self.notice = Some(format!("{name} IS FOR {}", b.binding().label));
             return Outcome::None;
         }
-        if !settings.keys.bind(a, self.slot, Some(k)) {
+        if !settings.keys_mut().bind(a, self.slot, Some(k)) {
             return Outcome::None;
         }
         // the slot may have moved up (a key into an empty second slot)
-        let ks = settings.keys.keys(a);
+        let ks = settings.keys().keys(a);
         self.slot = ks.iter().position(|&x| x == Some(k)).unwrap_or(self.slot);
         if let Some(b) = owner.filter(|&b| b != a) {
             self.notice = Some(format!("{name} TAKEN FROM {}", b.binding().label));
@@ -739,10 +739,10 @@ impl Menu {
             }
             Page::Group(g) => {
                 let mut r = vec![Row::Title(g.title())];
-                let settings: Vec<Row> = SETTINGS
-                    .iter()
-                    .filter(|s| s.group == g)
-                    .map(|s| Row::Setting(s.id))
+                let settings: Vec<Row> = Id::ALL
+                    .into_iter()
+                    .filter(|id| id.group() == g)
+                    .map(Row::Setting)
                     .collect();
                 if settings.is_empty() {
                     r.push(Row::Note("NOTHING HERE YET"));
@@ -1039,7 +1039,7 @@ impl Menu {
                 Outcome::Changed(Id::Advanced)
             }
             Action::ResetKeys => {
-                settings.keys = Bindings::default();
+                *settings.keys_mut() = Bindings::default();
                 self.notice = Some("EVERY KEY IS BACK TO ITS DEFAULT".into());
                 Outcome::KeysChanged
             }
@@ -1100,7 +1100,7 @@ impl Menu {
                 }
                 // a controls line: its chosen key cleared
                 if let Some(a) = self.selected_bind()
-                    && settings.keys.bind(a, self.slot, None)
+                    && settings.keys_mut().bind(a, self.slot, None)
                 {
                     self.slot = 0;
                     return Outcome::KeysChanged;
@@ -1209,7 +1209,7 @@ impl Menu {
             }),
             Row::Entry { help, .. } => help.to_string(),
             Row::Buttons(left, right) => if self.slot == 1 { right } else { left }.help.to_string(),
-            Row::Setting(id) => id.setting().help.to_string(),
+            Row::Setting(id) => id.spec().help.to_string(),
             Row::Name => "TYPE A NAME; ENTER SAVES".to_string(),
             Row::Control(i) => self
                 .controls()
@@ -1238,7 +1238,7 @@ impl Menu {
         let label_w = rs
             .iter()
             .filter_map(|r| match r {
-                Row::Setting(id) => Some(id.setting().label.len()),
+                Row::Setting(id) => Some(id.spec().label.len()),
                 _ => None,
             })
             .max()
@@ -1246,9 +1246,7 @@ impl Menu {
         let value_w = rs
             .iter()
             .filter_map(|r| match r {
-                Row::Setting(id) => (0..id.setting().choices.len())
-                    .map(|k| choice_text(*id, k, sc).len())
-                    .max(),
+                Row::Setting(id) => (0..id.len()).map(|k| choice_text(*id, k, sc).len()).max(),
                 _ => None,
             })
             .max()
@@ -1271,13 +1269,10 @@ impl Menu {
                 // laid out once the page's width is known (below)
                 Row::Buttons(left, right) => " ".repeat(ui::buttons_width(left.label, right.label)),
                 Row::Setting(id) => {
-                    if id.setting().inert {
-                        dim |= 1 << k;
-                    }
                     // the brackets hug the value; the padding after them keeps the width
                     let v = choice_text(id, settings.get(id), sc);
                     let pad = value_w - v.len();
-                    format!("{:<label_w$}  < {v} >{:pad$}", id.setting().label, "")
+                    format!("{:<label_w$}  < {v} >{:pad$}", id.spec().label, "")
                 }
                 Row::Note(n) => {
                     dim |= 1 << k;
@@ -1419,7 +1414,7 @@ impl Menu {
         let (lw, kw) = control_widths();
         let (texts, free): ([String; 2], bool) = match c {
             Control::Bind(a) | Control::Locked(a) => {
-                let ks = settings.keys.keys(a);
+                let ks = settings.keys().keys(a);
                 let t = |s: usize| {
                     ks[s]
                         .and_then(bindings::key_label)
@@ -1456,7 +1451,7 @@ const NAME_LABEL: &str = "NAME: ";
 
 /// The menu text of choice `k` of setting `id`; Auto shows what it chose ("AUTO (3X)").
 fn choice_text(id: Id, k: usize, sc: &Scales) -> String {
-    let text = id.setting().choices[k].1;
+    let text = id.texts()[k].clone();
     let auto = match id {
         Id::PanelScale => Some(sc.auto_panel),
         Id::PlaqueScale => Some(sc.auto_plaque),
@@ -2288,15 +2283,16 @@ mod tests {
         assert!(m.capturing());
         m.capture(KeyCode::Escape, &mut s);
         assert!(!m.capturing());
-        assert_eq!(s.keys, Bindings::default());
-        // E onto MOVE UP's second key: TURN VIEW RIGHT gets the arrow
+        assert_eq!(*s.keys(), Bindings::default());
+        // E onto MOVE UP's second key: taken from TURN VIEW RIGHT, which is left without
+        // one (a key belongs to one action; the notice says where it came from)
         m.key(Key::Enter, &mut s);
         assert_eq!(m.capture(KeyCode::KeyE, &mut s), Outcome::KeysChanged);
         assert_eq!(
-            s.keys.keys(A::MoveUp),
+            s.keys().keys(A::MoveUp),
             [Some(KeyCode::KeyW), Some(KeyCode::KeyE)]
         );
-        assert_eq!(s.keys.keys(A::TurnRight), [Some(KeyCode::ArrowUp), None]);
+        assert_eq!(s.keys().keys(A::TurnRight), [None, None]);
         assert_eq!(m.notice.as_deref(), Some("E TAKEN FROM TURN VIEW RIGHT"));
         // the game menu's key and Enter can't be taken
         m.key(Key::Enter, &mut s);
@@ -2307,7 +2303,7 @@ mod tests {
         assert_eq!(m.notice.as_deref(), Some("THAT KEY CAN'T BE BOUND"));
         // Delete clears the chosen key
         assert_eq!(m.key(Key::Delete, &mut s), Outcome::KeysChanged);
-        assert_eq!(s.keys.keys(A::MoveUp), [Some(KeyCode::KeyW), None]);
+        assert_eq!(s.keys().keys(A::MoveUp), [Some(KeyCode::KeyW), None]);
         // a click on the second key's column waits for it; another click cancels
         let col = second_key_column();
         m.click(3, Some(col + 1), &mut s, &sc);
@@ -2337,7 +2333,7 @@ mod tests {
         // Reset to defaults
         m.key(Key::Down, &mut s);
         assert_eq!(m.key(Key::Enter, &mut s), Outcome::KeysChanged);
-        assert_eq!(s.keys, Bindings::default());
+        assert_eq!(*s.keys(), Bindings::default());
         // the TACTICAL ACTION enhancement off: its key isn't listed
         let n = m.controls().len();
         m.hide_tactical = true;

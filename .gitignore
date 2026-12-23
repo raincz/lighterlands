@@ -8,3 +8,6 @@ __pycache__/
 # Retail game data: never commit (bring-your-own-data); only the README is tracked
 /gamedata/*
 !/gamedata/README.md
+
+# the player's settings (the defaults file beside it is committed: the option reference)
+/lighterlands.json

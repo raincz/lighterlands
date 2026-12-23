@@ -17,6 +17,7 @@ use crate::audio::Tracker;
 use crate::games::{self, Sources};
 use crate::media::{self, Kind, Medium};
 use anyhow::{Context, Result, bail};
+use common_game_settings::paths::{Kind as Dir, Paths};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -367,26 +368,33 @@ pub fn ensure_baked(
     Ok(Outcome::Baked(out))
 }
 
-/// The directory holding `gamedata/` (and the bake under `assets/baked/`): the working
-/// directory when it has a `gamedata/` (a source checkout, `cargo play`), else the directory
-/// of the running executable when that has one (a release unpacked anywhere and started
-/// from elsewhere: a double click, a desktop shortcut), else the working directory.
+/// Where Lighterlands keeps its files (the `common_game_settings` crate's `Paths`): the game
+/// folder is `LL_ROOT`, else the working directory when it holds `gamedata/`,
+/// `assets/baked/` or `lighterlands.json` (a source checkout, a launcher), else the
+/// executable's folder (a release started from anywhere). Under it: `lighterlands.json`
+/// (`LL_CONFIG_DIR`), `saves/` (`LL_SAVES_DIR`), `gamedata/` (`LL_GAMEDATA`) and
+/// `assets/baked/` (`LL_BAKED_DIR`).
+pub const PATHS: Paths = Paths::new("LL", "lighterlands.json").with_dir(Dir::Baked, "assets/baked");
+
+/// The game folder (`PATHS`).
 pub fn data_root() -> PathBuf {
-    if Path::new("gamedata").is_dir() {
-        return PathBuf::from(".");
-    }
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(Path::to_path_buf))
-        .filter(|dir| dir.join("gamedata").is_dir())
-        .unwrap_or_else(|| PathBuf::from("."))
+    PATHS.root()
+}
+
+/// The player's copies (`gamedata/` in the game folder, or `LL_GAMEDATA`).
+pub fn gamedata_dir() -> PathBuf {
+    PATHS.dir(Dir::Gamedata)
+}
+
+/// The bakes (`assets/baked/` in the game folder, or `LL_BAKED_DIR`).
+pub fn baked_dir() -> PathBuf {
+    PATHS.dir(Dir::Baked)
 }
 
 /// The bake a front end opens for `game`: `assets/baked/<game>/`, baked or updated from the
 /// copies in `gamedata/` first when needed (both under `data_root`).
 pub fn bake_for_launch(game: &str) -> Result<PathBuf> {
-    let root = data_root();
-    let (gamedata, baked) = (root.join("gamedata"), root.join("assets/baked"));
+    let (gamedata, baked) = (gamedata_dir(), baked_dir());
     let (gamedata, baked) = (gamedata.as_path(), baked.as_path());
     match ensure_baked(gamedata, baked, game, Tracker::Builtin, false)? {
         Outcome::NoData => bail!(

@@ -46,9 +46,8 @@ fn main() -> Result<()> {
 
 fn bake(mut args: impl Iterator<Item = String>) -> Result<()> {
     // gamedata/ and assets/baked/ in the working directory, or beside the executable
-    // (`pipeline::data_root`, as the game and the viewer find them)
-    let root = pipeline::data_root();
-    let (mut gamedata, mut out) = (root.join("gamedata"), root.join("assets/baked"));
+    // (`pipeline::PATHS`, as the game and the viewer find them)
+    let (mut gamedata, mut out) = (pipeline::gamedata_dir(), pipeline::baked_dir());
     let (mut only, mut force, mut tracker) = (None, false, Tracker::Builtin);
     while let Some(a) = args.next() {
         let mut val = || args.next().with_context(|| format!("{a} needs a value"));
@@ -211,10 +210,10 @@ fn extract(mut args: impl Iterator<Item = String>) -> Result<()> {
     Ok(())
 }
 
-/// `--gamedata DIR` out of `args` (default: `gamedata` under `pipeline::data_root`), and the
+/// `--gamedata DIR` out of `args` (default: `pipeline::gamedata_dir`), and the
 /// arguments left.
 fn gamedata_arg(args: impl Iterator<Item = String>) -> Result<(PathBuf, Vec<String>)> {
-    let mut gamedata = pipeline::data_root().join("gamedata");
+    let mut gamedata = pipeline::gamedata_dir();
     let mut rest = Vec::new();
     let mut args = args.peekable();
     while let Some(a) = args.next() {

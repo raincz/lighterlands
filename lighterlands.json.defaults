@@ -1,0 +1,121 @@
+{
+  "_readme": "The default settings, written by Lighterlands and rewritten when they change. Don't edit this file: the options menu writes your choices to lighterlands.json beside it (same structure, only what you set).",
+  "_version": 1,
+  "balancing": {
+    "food_rate": 600,
+    "light_rate": 92,
+    "water_rate": 500
+  },
+  "controls": {
+    "keymap": {
+      "eat_drink": [
+        "KeyF"
+      ],
+      "formation_1": [
+        "F1"
+      ],
+      "formation_2": [
+        "F2"
+      ],
+      "formation_3": [
+        "F3"
+      ],
+      "formation_4": [
+        "F4"
+      ],
+      "formation_5": [
+        "F5"
+      ],
+      "formation_panel": [
+        "Tab"
+      ],
+      "inventory": [
+        "KeyI"
+      ],
+      "lamp": [
+        "KeyH"
+      ],
+      "move_down": [
+        "KeyS",
+        "ArrowDown"
+      ],
+      "move_left": [
+        "KeyA",
+        "ArrowLeft"
+      ],
+      "move_right": [
+        "KeyD",
+        "ArrowRight"
+      ],
+      "move_up": [
+        "KeyW",
+        "ArrowUp"
+      ],
+      "next_item": [
+        "BracketRight"
+      ],
+      "prev_item": [
+        "BracketLeft"
+      ],
+      "reset_view": [
+        "KeyR"
+      ],
+      "tactical": [
+        "Space"
+      ],
+      "tactical_all": [
+        "KeyG"
+      ],
+      "torch": [
+        "KeyT"
+      ],
+      "turn_left": [
+        "KeyQ"
+      ],
+      "turn_right": [
+        "KeyE"
+      ],
+      "zoom_in": [
+        "KeyZ"
+      ],
+      "zoom_out": [
+        "KeyX"
+      ]
+    }
+  },
+  "debug": {
+    "route_preview": false,
+    "show_hidden": false
+  },
+  "display": {
+    "window_mode": "window",
+    "window_size": "1280x800"
+  },
+  "enhancements": {
+    "chest_storage": true,
+    "context_actions": true,
+    "danger_signs": true,
+    "darkness": "retail",
+    "douse_light": true,
+    "fixed_inventory": true,
+    "give_reach": 3,
+    "item_cursor": true,
+    "pathfinding": true,
+    "smooth_motion": true,
+    "tactical_action": true,
+    "tick_rate": 1.0,
+    "walk_to_drop": true
+  },
+  "interface": {
+    "plaque_scale": null,
+    "player_panel_scale": null
+  },
+  "menu": {
+    "advanced": false
+  },
+  "sound": {
+    "effects_volume": 80,
+    "footsteps": true,
+    "music_volume": 80
+  }
+}

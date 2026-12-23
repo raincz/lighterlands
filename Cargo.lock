@@ -382,6 +382,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "common_game_settings"
+version = "0.1.0"
+source = "git+https://github.com/raincz/common_game_settings.git?tag=v0.1.0#dadeaa47a7da70618422e7f0d186d09bb08130c6"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "concurrent-queue"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1188,6 +1197,7 @@ name = "lighterlands"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "common_game_settings",
  "libc",
  "ll-audio",
  "ll-import",
@@ -1250,6 +1260,7 @@ name = "ll-import"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "common_game_settings",
  "flacenc",
  "ll-formats",
  "png 0.17.16",

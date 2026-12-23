@@ -26,7 +26,7 @@
 //!   the game is left through the main menu; hover or up / down select, click or Enter activate, left / right (or a
 //!   click on < / >) step a setting, Esc goes back a page, P resumes; on a list of saves
 //!   the wheel or PageUp / PageDown scroll, Delete deletes the selected save (asks first)
-//!   saves (`saves.rs`): named, any number, in the platform's data directory; the
+//!   saves (`saves.rs`): named, any number, in `saves/` in the game folder; the
 //!   AUTOSAVE is written whenever the view enters another level (not in wizard mode)
 //!   with no party (a game without a quick-start party):  WASD / arrows move the view
 //!   the party game (no --wizard; design.md, Front ends): the quick-start party, HELVER,
@@ -232,8 +232,10 @@
 //!             point, `ll_sim::items::mount_point`) during the setup and is put back at its
 //!             start
 //!   --size WxH: a window of this size for this run (over the settings' mode and size)
-//!   --set KEY=VALUE: a setting for this run only, as the settings file writes it
-//!             (e.g. --set player_panel_scale=3, --set plaque_scale=auto)
+//!   --set KEY=VALUE: a setting for this run only: KEY its path in the settings file or
+//!             its bare name, VALUE as the file writes it, on/off, auto, or the menu's text
+//!             (e.g. --set player_panel_scale=3, --set plaque_scale=auto,
+//!             --set enhancements.darkness=pitch)
 //!   --menu PAGE: start with the game menu open at PAGE (main, quit, options, display,
 //!             sound, interface, controls, enhancements, balancing, debug, save, load,
 //!             exit, gameover); with
@@ -460,7 +462,7 @@ fn parse_args() -> Result<Args> {
                 let s = v()?;
                 let (k, val) = s.split_once('=').context("--set KEY=VALUE")?;
                 Settings::default()
-                    .set_by_key(k.trim(), val.trim())
+                    .set_text(k.trim(), val.trim())
                     .map_err(anyhow::Error::msg)?;
                 a.set.push((k.trim().to_string(), val.trim().to_string()));
             }
@@ -672,10 +674,10 @@ fn initial_camera(world: &World) -> Camera {
 /// The settings for this run: `file`'s, with the flags' over them (`--set`, `--size`:
 /// windowed).
 fn session_settings(args: &Args, file: &Settings) -> Settings {
-    let mut s = *file;
+    let mut s = file.clone();
     for (k, v) in &args.set {
         // checked when parsed
-        let _ = s.set_by_key(k, v);
+        let _ = s.set_text(k, v);
     }
     // a size asks for a window: it wins over a fullscreen in the file, for this run
     if args.size.is_some() {
@@ -903,7 +905,7 @@ fn run() -> Result<()> {
     let path = if args.shot.is_some() {
         None
     } else {
-        settings::config_path()
+        Some(settings::config_path())
     };
     let saved = path.as_deref().map(Settings::load).unwrap_or_default();
     let session = session_settings(&args, &saved);
@@ -2431,9 +2433,9 @@ impl App {
             }
             Outcome::MainMenu => self.enter_title(),
             Outcome::KeysChanged => {
-                self.saved.keys = self.settings.keys;
-                if let Some(p) = &self.settings_path {
-                    self.saved.save(p);
+                self.saved.set_keys(self.settings.keys().clone());
+                if let Some(p) = self.settings_path.clone() {
+                    self.saved.save(&p);
                 }
             }
             Outcome::None | Outcome::Closed => {}
@@ -2688,8 +2690,8 @@ impl App {
         if id == Id::TacticalAction && !self.settings.tactical_action() {
             self.tactics = None;
         }
-        if let Some(p) = &self.settings_path {
-            self.saved.save(p);
+        if let Some(p) = self.settings_path.clone() {
+            self.saved.save(&p);
         }
         if matches!(id, Id::WindowMode | Id::WindowSize) {
             // a size chosen in the menu replaces the run's --size
@@ -2796,7 +2798,7 @@ impl App {
             self.clock += dt;
         }
         // the player's bindings (`bindings.rs`), renewed each frame: the menu may change them
-        self.controls.keys = self.settings.keys.cam_keys();
+        self.controls.keys = self.settings.keys().cam_keys();
         self.controls
             .update(&mut self.cam, &self.world, dt, width, false);
         // the game's zoom: the default for a new view, always within the limits for the
@@ -4977,7 +4979,7 @@ impl App {
             KeyCode::Space => Key::Enter,
             // the move bindings move too; the menu key again resumes, from any page (the
             // main menu has no game to resume)
-            _ => match self.settings.keys.action(code) {
+            _ => match self.settings.keys().action(code) {
                 Some(Action::MoveUp) => Key::Up,
                 Some(Action::MoveDown) => Key::Down,
                 Some(Action::MoveLeft) => Key::Left,
@@ -5009,7 +5011,7 @@ impl App {
     /// A key in play (the menu closed): the fixed keys (`bindings.rs`), then the
     /// action bound to it (`act`), then wizard mode's development keys.
     fn key(&mut self, code: KeyCode, repeat: bool) {
-        let action = self.settings.keys.action(code);
+        let action = self.settings.keys().action(code);
         let esc = code == KeyCode::Escape;
         if self.game_over() && !(esc || action == Some(Action::Menu)) {
             return;
@@ -5805,7 +5807,7 @@ impl ApplicationHandler for App {
                     .update(&s.win.gpu, &self.world, &v, (w, h), self.cam.zoom);
                 s.hud.draw(&s.win.gpu, &view, w, h, self.cam.zoom);
                 let label =
-                    |a: Action| (self.settings.keys.keys(a)[0]).and_then(bindings::key_label);
+                    |a: Action| (self.settings.keys().keys(a)[0]).and_then(bindings::key_label);
                 let keys = (label(Action::Tactical), label(Action::TacticalAll));
                 let plan = self.tactics.as_ref().filter(|_| !self.menu.is_open());
                 let gpu = &s.win.gpu;

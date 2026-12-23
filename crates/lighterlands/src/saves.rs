@@ -4,10 +4,9 @@
 //! changes. The bytes are `ll_sim::save`'s (`World::save_game`, `World::load_game`); this
 //! module only names, lists, writes and deletes the files.
 //!
-//! - **Where:** `saves/<game>/` in the platform's data directory: `$XDG_DATA_HOME/lighterlands/`
-//!   (else `~/.local/share/lighterlands/`) on Linux and other Unixes, `~/Library/Application
-//!   Support/lighterlands/` on macOS, `%APPDATA%\lighterlands\` on Windows (as `settings.rs`
-//!   finds its config directory).
+//! - **Where:** `saves/<game>/` in the game folder, beside `lighterlands.json`
+//!   (`ll_import::pipeline::PATHS`; `LL_SAVES_DIR` moves `saves/`), so the whole game moves
+//!   as one folder.
 //! - **Names:** typed in the game menu: letters (upper-cased), digits, space and a few safe
 //!   punctuation marks, all in retail's small font (`name_char`), at most `NAME_MAX`. The
 //!   file is `<stem>.sav`, the stem made from the name (`file_stem`): A–Z, 0–9 and `-` kept,
@@ -40,21 +39,14 @@ const EXT: &str = "sav";
 /// A save's first line is read up to this many bytes (it is about 512).
 const META_MAX: u64 = 16 * 1024;
 
-/// The saves directory of game `game` (`Game::id`), or None without a home directory.
+/// The saves directory of game `game` (`Game::id`): `saves/<game>/` in the game folder
+/// (`ll_import::pipeline::PATHS`; `LL_SAVES_DIR` moves `saves/`).
 pub fn dir(game: &str) -> Option<PathBuf> {
-    let env = |k| {
-        std::env::var_os(k)
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-    };
-    let base = if cfg!(windows) {
-        env("APPDATA")?
-    } else if cfg!(target_os = "macos") {
-        env("HOME")?.join("Library/Application Support")
-    } else {
-        env("XDG_DATA_HOME").or_else(|| env("HOME").map(|h| h.join(".local/share")))?
-    };
-    Some(base.join("lighterlands").join("saves").join(game))
+    Some(
+        ll_import::pipeline::PATHS
+            .dir(common_game_settings::paths::Kind::Saves)
+            .join(game),
+    )
 }
 
 /// Character `c` as it goes into a typed save name (upper case), if it may: letters,
