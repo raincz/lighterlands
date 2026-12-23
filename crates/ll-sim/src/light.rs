@@ -291,7 +291,11 @@ pub enum Shape {
     /// `peak` at its centre (0-1). For play it raises every cell it reaches a step (dark to
     /// dim, dim to bright; retail's beam spreads do the same, `light_spread_dim` `$DF9C`),
     /// and with `bright` lights the cell under it bright.
-    Spot { radius: f32, peak: f32, bright: bool },
+    Spot {
+        radius: f32,
+        peak: f32,
+        bright: bool,
+    },
 }
 
 /// How far past a spot's radius a cell's centre may lie and still be one it reaches: its
@@ -744,7 +748,10 @@ mod tests {
         lvl.relight_from(&[beam]);
         assert_eq!(lvl.light(10, 10), 2, "the cell under it bright");
         // (12, 10) is 2 from the point, (12, 11) 2.24: the reach is 1.8 + 0.35
-        assert_eq!((lvl.light(12, 10), lvl.light(11, 11), lvl.light(12, 11)), (1, 1, 0));
+        assert_eq!(
+            (lvl.light(12, 10), lvl.light(11, 11), lvl.light(12, 11)),
+            (1, 1, 0)
+        );
         assert_eq!(lvl.light(13, 10), 0);
         // a wall west of x = 10 cuts the cells beyond it
         lvl.tiles[10 * 20 + 10].block_west = true;

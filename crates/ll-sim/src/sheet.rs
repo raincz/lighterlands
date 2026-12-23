@@ -483,10 +483,12 @@ impl World {
         };
         // no party death or revival script draws random numbers; a throwaway stream anyway
         let mut rng = crate::Rng(1);
-        (1..=64).find(|_| {
-            a.step(s, &mut rng);
-            a.events & (1 << event) != 0
-        }).map(|n| n + 1)
+        (1..=64)
+            .find(|_| {
+                a.step(s, &mut rng);
+                a.events & (1 << event) != 0
+            })
+            .map(|n| n + 1)
     }
 
     /// Revive the member whose bones `bones` are (an altar, combat.md Resurrection): HP 1,

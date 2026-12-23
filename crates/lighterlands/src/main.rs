@@ -816,12 +816,20 @@ fn run() -> Result<()> {
             }
         }
     }
-    if let Some(c) = args.lamp.filter(|_| !world.party.is_empty() && world.has_lamps()) {
+    if let Some(c) = args
+        .lamp
+        .filter(|_| !world.party.is_empty() && world.has_lamps())
+    {
         let l = world.leader;
         world.party[l].body.lit = false;
         if !world.lamp_button(l) {
             let slot = (0..16).find(|&s| world.slot(l, s).is_none()).unwrap_or(15);
-            world.give_new_item(l, "tbattery", slot, serde_json::json!({"charges": 50, "max": 50}));
+            world.give_new_item(
+                l,
+                "tbattery",
+                slot,
+                serde_json::json!({"charges": 50, "max": 50}),
+            );
             world.lamp_button(l);
         }
         world.aim_lamp(true, Some((c.0 as f32 + 0.5, c.1 as f32 + 0.5)));

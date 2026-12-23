@@ -357,10 +357,16 @@ fn the_lyncher_dissolves() {
     let st = w.data.sprites["tlyncher"].as_ref().unwrap();
     let set = &st.facings[st.facing(7)];
     for f in 7..=9 {
-        let fr = set.get(f).and_then(|f| f.as_ref()).expect("baked death frame");
+        let fr = set
+            .get(f)
+            .and_then(|f| f.as_ref())
+            .expect("baked death frame");
         assert!(fr.fixed, "frame {f}: a pose for one facing only");
     }
-    assert!(st.facings[st.facing(2)].get(7).is_none(), "not in the other sets");
+    assert!(
+        st.facings[st.facing(2)].get(7).is_none(),
+        "not in the other sets"
+    );
 }
 
 /// monsters.md Death (`$154B4`), movement.md "Dropped items" (`api_8a` `$113AC`), combat.md

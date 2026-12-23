@@ -541,7 +541,11 @@ fn the_nutrient_screen() {
         w.step();
         frames.insert(w.level.objects[s].frame & 3);
     }
-    assert_eq!(frames.into_iter().collect::<Vec<_>>(), [0, 1, 2], "it loops");
+    assert_eq!(
+        frames.into_iter().collect::<Vec<_>>(),
+        [0, 1, 2],
+        "it loops"
+    );
     let spot = w.reach_point(s).unwrap();
     let (x, y) = w.free_spot_near(spot.0, spot.1).unwrap();
     let t = w.rules.rules().party.template[0].clone();
@@ -551,7 +555,10 @@ fn the_nutrient_screen() {
     let health = give(&mut w, 0, "tflask", 2, json!({"charges": 50, "max": 50}));
     w.level.objects[health].frame = 2;
     assert!(w.use_would_act(s, Some(empty)));
-    assert!(!w.use_would_act(s, Some(health)), "a full flask: nothing to do");
+    assert!(
+        !w.use_would_act(s, Some(health)),
+        "a full flask: nothing to do"
+    );
     assert!(w.order_use(0, s));
     common::run_order(&mut w, 0, 400);
     for _ in 0..3 {

@@ -853,7 +853,9 @@ impl World {
                 if let Some(dest) = self.level.objects[i].destination() {
                     let climbs = self.level.objects[i].arch == crate::Archetype::Stairs
                         && self.scripts("tplayer").is_some_and(|s| {
-                            s.offsets.get(CLIMB_SCRIPT as usize).is_some_and(|&o| o != 0)
+                            s.offsets
+                                .get(CLIMB_SCRIPT as usize)
+                                .is_some_and(|&o| o != 0)
                         });
                     if climbs {
                         self.start_climb(m, i, dest);

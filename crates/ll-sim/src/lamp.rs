@@ -38,11 +38,15 @@ impl World {
         let mb = self.party.get(m)?;
         let lvl = self.level_ref(mb.level)?;
         let types = &self.rules.rules().items.battery_types;
-        mb.slots[..crate::items::RING].iter().flatten().copied().find(|&i| {
-            lvl.objects
-                .get(i)
-                .is_some_and(|o| !o.gone && o.charges > 0 && types.contains(&o.type_name))
-        })
+        mb.slots[..crate::items::RING]
+            .iter()
+            .flatten()
+            .copied()
+            .find(|&i| {
+                lvl.objects
+                    .get(i)
+                    .is_some_and(|o| !o.gone && o.charges > 0 && types.contains(&o.type_name))
+            })
     }
 
     /// The panel's head held (or the HEAD LAMP key) for member `m`: the lamp goes off, or on
@@ -173,7 +177,12 @@ impl World {
         // march along the ray a sixteenth of a cell at a time; a step into another cell
         // must cross an open edge (the light's own step test)
         let n = (len / (CELL as f32 / 16.0)).ceil() as i32;
-        let cell = |x: f32, y: f32| (x.div_euclid(CELL as f32) as i32, y.div_euclid(CELL as f32) as i32);
+        let cell = |x: f32, y: f32| {
+            (
+                x.div_euclid(CELL as f32) as i32,
+                y.div_euclid(CELL as f32) as i32,
+            )
+        };
         let mut c = cell(from.0, from.1);
         let mut reached = len;
         for k in 1..=n {
@@ -190,7 +199,10 @@ impl World {
             }
         }
         let t = if len > 0.0 { reached / len } else { 0.0 };
-        (from.0 as i32 + (dx * t) as i32, from.1 as i32 + (dy * t) as i32)
+        (
+            from.0 as i32 + (dx * t) as i32,
+            from.1 as i32 + (dy * t) as i32,
+        )
     }
 
     /// The spot a beam point `d` cells from its member makes (D-W19): its radius, its peak,
@@ -217,7 +229,10 @@ impl World {
             if !mb.lamp || mb.level != self.level.index || mb.body.hidden || mb.body.transit != 0 {
                 continue;
             }
-            let (dx, dy) = ((mb.beam.0 - mb.body.x) as f32, (mb.beam.1 - mb.body.y) as f32);
+            let (dx, dy) = (
+                (mb.beam.0 - mb.body.x) as f32,
+                (mb.beam.1 - mb.body.y) as f32,
+            );
             let d = (dx * dx + dy * dy).sqrt() / CELL as f32;
             let mut s = LightSource::new(
                 mb.beam.0,

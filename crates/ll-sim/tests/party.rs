@@ -87,7 +87,11 @@ fn stairs_change_level() {
         }
         let m = &w.party[0];
         if m.climb.is_some() {
-            assert_eq!((m.body.x, m.body.y), (sx + 0x70, sy + 0x10), "in the stairs");
+            assert_eq!(
+                (m.body.x, m.body.y),
+                (sx + 0x70, sy + 0x10),
+                "in the stairs"
+            );
             climbed.push(m.body.frame);
         }
     }

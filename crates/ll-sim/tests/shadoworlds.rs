@@ -328,7 +328,11 @@ fn tanks_bubble_strips_flicker_and_teleporters_loop_three_frames() {
         }
     }
     for s in seen {
-        assert_eq!(s.into_iter().collect::<Vec<_>>(), [9, 10, 11], "each tank loops");
+        assert_eq!(
+            s.into_iter().collect::<Vec<_>>(),
+            [9, 10, 11],
+            "each tank loops"
+        );
     }
     // the one teleporter shown from the start (file 07's 11012; hidden ones don't tick)
     let mut w = World::new(d.clone(), 6);
@@ -391,13 +395,20 @@ fn pods_wobble_in_the_dark_and_hatch_in_the_light() {
         }
     }
     assert!(
-        frames.windows(4).any(|s| s == [0, 1, 2, 1] || s == [1, 2, 1, 0] || s == [2, 1, 0, 1]),
+        frames
+            .windows(4)
+            .any(|s| s == [0, 1, 2, 1] || s == [1, 2, 1, 0] || s == [2, 1, 0, 1]),
         "wobbles: {frames:?}"
     );
     assert!(frames.iter().all(|&f| f <= 2));
     // light it: a torch on its cell
     let (x, y) = (w.level.objects[p].x, w.level.objects[p].y);
-    w.place("ttorch", x, y, serde_json::json!({"glow": {"intensity": 36}, "charges": 5000}));
+    w.place(
+        "ttorch",
+        x,
+        y,
+        serde_json::json!({"glow": {"intensity": 36}, "charges": 5000}),
+    );
     assert_ne!(w.level.light(x.div_euclid(CELL), y.div_euclid(CELL)), 0);
     let before = w.level.objects.len();
     w.take_sounds();

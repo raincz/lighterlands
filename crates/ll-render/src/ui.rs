@@ -520,7 +520,10 @@ fn compose_box(
     let n = lines.len().max(1) as i32;
     // the face: bw × (bh + 1), at (1, 1) inside the frame; retail's fits the text (widest
     // line + 3 by a line's pitch each + 2), ours keeps a margin round it (D-V23)
-    let (bw, bh) = (maxw + 3 + 2 * SIGN_MARGIN.0, pitch * n + 2 + 2 * SIGN_MARGIN.1);
+    let (bw, bh) = (
+        maxw + 3 + 2 * SIGN_MARGIN.0,
+        pitch * n + 2 + 2 * SIGN_MARGIN.1,
+    );
     let (w, h) = (bw + 2, bh + 3);
     let mut px = vec![0u8; (w * h * 4) as usize];
     let mut put = |x: i32, y: i32, c: [u8; 3]| {

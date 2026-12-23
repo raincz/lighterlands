@@ -368,11 +368,12 @@ mod vashnar {
 
     impl Vashnar {
         pub fn here(world: &World) -> Option<Vashnar> {
-            (world.level.index == LEVEL && world.level.objects.iter().any(|o| o.id == BONES))
-                .then(|| Vashnar {
+            (world.level.index == LEVEL && world.level.objects.iter().any(|o| o.id == BONES)).then(
+                || Vashnar {
                     risen: None,
                     getting_up: revival_steps(world),
-                })
+                },
+            )
         }
 
         pub fn stage(&mut self, world: &mut World) {

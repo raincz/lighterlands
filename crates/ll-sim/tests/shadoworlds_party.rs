@@ -518,8 +518,7 @@ fn the_head_lamp_runs_on_a_battery() {
 /// toward the beam, its visor looking at it; otherwise it doesn't turn.
 #[test]
 fn the_beam_follows_the_pointer() {
-    let Some(mut w) =
-        squad_in_room(24, 12, [(3.5, 5.5), (1.5, 1.5), (1.5, 2.5), (2.5, 1.5)])
+    let Some(mut w) = squad_in_room(24, 12, [(3.5, 5.5), (1.5, 1.5), (1.5, 2.5), (2.5, 1.5)])
     else {
         return;
     };
@@ -548,20 +547,31 @@ fn the_beam_follows_the_pointer() {
     w.aim_lamp(true, Some((23.5, 5.5)));
     w.step();
     let b = w.party[0].beam;
-    assert_eq!((b.0, b.1), (at(3.5 + 8.0), at(5.5)), "8 cells out on the line");
+    assert_eq!(
+        (b.0, b.1),
+        (at(3.5 + 8.0), at(5.5)),
+        "8 cells out on the line"
+    );
     // a wall on the way: short of it
     w.level.tiles[5 * 24 + 9].block_west = true;
     w.aim_lamp(true, Some((11.5, 5.5)));
     w.step();
     w.step();
     let b = w.party[0].beam;
-    assert!(b.0 < at(9.0) && b.0 > at(8.5), "short of the wall at x 9: {:x}", b.0);
+    assert!(
+        b.0 < at(9.0) && b.0 > at(8.5),
+        "short of the wall at x 9: {:x}",
+        b.0
+    );
     assert_eq!(w.level.light(9, 5), 0, "nothing past the wall");
     // it turned east toward the beam, its visor looking straight at it
     for _ in 0..4 {
         w.step();
     }
-    assert!(matches!(w.party[0].body.facing, 1..=3), "turned toward the beam");
+    assert!(
+        matches!(w.party[0].body.facing, 1..=3),
+        "turned toward the beam"
+    );
     assert_eq!(w.party[0].visor_facing, Some(2));
     // no aiming mode: the beam follows, the leader doesn't turn; off the world it stays
     let facing = w.party[0].body.facing;
