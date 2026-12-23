@@ -220,6 +220,26 @@ Static count from the object lists (all levels; coins loose, in containers, or h
 - **The party is not spared:** area damage hits party members too. A mine at L 4 does 162 to the member who steps on it and 42 to members two cells away (S5).
 - **Element modifiers** exist in code but nothing uses them. Confirmed in the emulator (S8): a tfireman takes 84 from FIREBALL and 54 from WATERBALL at L 4, exactly FIREBALL's +30 apart.
 
+**Cheap casts win, twice over.** Both the damage and the XP have a flat part that doesn't depend on the charge:
+- FIREBALL's +30 dwarfs the charge's share at low charges: at L 5 a 1-point fireball does 34, a 10-point one 44, a full one 84.
+- Every cast gives magic XP of charge + 20: 21 XP for a 1-point cast against 70 for a full scroll that took 49 FORCE, so per FORCE spent cheap casts level about 15 times faster. The level then multiplies D (`L/3 + 1`), so the strategy feeds itself: at L 16 a 1-point fireball does 42 and a 10-point one 72.
+
+| Level, charge | 1 | 10 | 25 | 50 |
+|---|---|---|---|---|
+| L 5: FIREBALL / WATERBALL | 34 / 4 | 44 / 14 | 58 / 28 | 84 / 54 |
+| L 5: FREEZE ticks (our 16.7/s; retail ≈ 11.8/s) | 122 (7.3 s; 10.3 s) | 140 (8.4 s; 11.9 s) | 170 (10.2 s; 14.4 s) | 220 (13.2 s; 18.6 s) |
+| L 8: FIREBALL / FREEZE ticks | 36 / 123 | 51 / 150 | 72 / 195 | 111 / 255 |
+
+Retail's interface made many small casts awkward (the inventory screen hides the view); ours doesn't, so this is how magic plays here. The formulas are retail's, confirmed in the emulator (S2, S8); our tick rate shortens every duration in real time by about 30 % against a stock A500.
+
+## The first full playthrough (the user, 2026-12-23)
+Shadowlands was finished end to end in our game: every puzzle works as intended, and the balance is no worse than retail's. Conditions: food and water rates loosened a lot, every member at magic level 5 from the start, the encumbrance Enhancements on (each member carried 2–3 chests for keys and coins). A proper run comes next.
+- **Encumbrance was the main pain:** carrying chests for keys and coins. With the Enhancements it is fine.
+- **FORCE isn't scarce.** Practically everything drainable was left behind (about a hundred torches, many rations and hellhound steaks, unused weapons and bows); scrolls could have been kept charged without it. Magic level 2 on everyone (drain ×2) looks sufficient, 5 (×3) a luxury. Potions were carried all game and never needed.
+- **Melee: barehanded is genuinely better.** Weapons add less damage than expected and strength does most of it; fists swing faster. Fights split into easy and impossible with little between, so the best axe (hits of about 45 against 25) changes little. Combat levels at the end: 10, 8, 8, 8, all from routine fights.
+- **Magic:** cheap casts (above) carried the game; the designated wizard ended at magic level 16 from them. Books are of little use when a scroll can be charged while walking and cast at once.
+- **FREEZE felt short and unreliable:** short because low charges sit near its 120-tick base and our ticks run faster; unreliable because the ball can fly through a creature coming at it (magic.md, Consequences worth knowing; D-S9, open).
+
 ## Survival
 
 | Timer | Period (game ticks) | Asleep |
