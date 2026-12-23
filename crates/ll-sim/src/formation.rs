@@ -300,7 +300,8 @@ impl World {
     /// - with nobody standing here, the game follows the leader, or, the leader dead, the
     ///   lowest-numbered member still standing, who then leads (retail stays on the level of
     ///   a dead leader until a living portrait is clicked);
-    /// - a dead leader on this level stays leader while anyone stands here (D-K14).
+    /// - a leader dying or dead on this level hands the lead to the lowest-numbered member
+    ///   alive here (D-K14); with none alive here, it keeps it while anyone stands here.
     ///
     /// A leader change (here or by `set_leader`) stops the party following (D-C19).
     pub(crate) fn leader_check(&mut self) {
@@ -345,6 +346,16 @@ impl World {
                 let l = self.party[lead].level;
                 self.enter_level(l);
             }
+            return;
+        }
+        // a leader dying or dead here hands the lead to the lowest-numbered member alive here
+        // (D-K14: the user, 2026-12-23; retail keeps the dead leader until another portrait
+        // is clicked)
+        if self.party[lead].level == here
+            && matches!(self.party[lead].life, Life::Dying(_) | Life::Dead)
+            && let Some(k) = (0..n).find(|&m| self.party[m].level == here && self.party[m].alive())
+        {
+            self.leader = k;
             return;
         }
         let standing_here = (0..n).find(|&m| self.party[m].level == here && self.standing(m));

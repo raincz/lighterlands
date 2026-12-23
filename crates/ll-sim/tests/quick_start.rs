@@ -656,8 +656,8 @@ fn game_over_after_the_last_death() {
 }
 
 /// A monster against the party: it bites one member after another to bones (each its own,
-/// holding the member's FORCE + 1, the member hidden and following them), the dead leader
-/// stays leader while others stand (D-K14), and the game ends 39 ticks after the last.
+/// holding the member's FORCE + 1, the member hidden and following them), a dying leader
+/// hands the lead to a member alive (D-K14), and the game ends 39 ticks after the last.
 #[test]
 fn a_monster_kills_the_party() {
     let Some(mut w) = party_in(ROOM, 4.5, 4.5) else {
@@ -675,8 +675,8 @@ fn a_monster_kills_the_party() {
         for m in 0..4 {
             if w.party[m].life == Life::Dead && !died.contains(&m) {
                 died.push(m);
-                if died.len() < 4 {
-                    assert_eq!(w.leader, 0, "the leader stays, dead or alive");
+                if (0..4).any(|k| w.party[k].alive()) {
+                    assert!(w.party[w.leader].alive(), "the lead with the living");
                 }
             }
         }
@@ -768,19 +768,12 @@ fn leaders_across_levels() {
     let mut w = World::new_game(d).unwrap();
     w.party[0].sheet.hp = 0;
     common::run_until(&mut w, 30, |w| w.party[0].life == Life::Dead).unwrap();
-    assert_eq!(w.leader, 0);
+    assert_eq!(w.leader, 1, "the lead passed to member 1, alive (D-K14)");
     take_stairs(&mut w, 1);
-    take_stairs(&mut w, 2);
-    assert_eq!(
-        (w.level.index, w.leader),
-        (0, 0),
-        "dead leader stays leader"
-    );
-    take_stairs(&mut w, 3);
     assert_eq!(
         (w.level.index, w.leader),
         (dl, 1),
-        "the game follows the living"
+        "the game follows the living leader"
     );
     assert_eq!(w.party[0].level, 0, "the bones stay behind");
     // a click on the dead member's panel, its bones alone on their level, does nothing
@@ -829,8 +822,9 @@ fn panel_pictures() {
     assert_eq!(w.portraits(), [Leader, Face, Away, Skull]);
     w.party[0].sheet.hp = 0;
     common::run_until(&mut w, 30, |w| w.party[0].life == Life::Dead).unwrap();
-    assert_eq!(w.leader, 0);
-    assert_eq!(w.portraits()[0], Skull);
+    // the lead passes to member 1, alive on the level (D-K14)
+    assert_eq!(w.leader, 1);
+    assert_eq!(w.portraits(), [Skull, Leader, Away, Skull]);
 }
 
 /// A member landing where others already stand (an elevator two fit in, taken by the other
