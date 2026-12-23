@@ -46,7 +46,10 @@ impl WindowSurface {
             format,
             width: size.width.max(1),
             height: size.height.max(1),
-            present_mode: wgpu::PresentMode::AutoVsync,
+            // strict vsync: AutoVsync picks FifoRelaxed where offered, which presents a late
+            // frame at once and tears; in a window the compositor hides that, fullscreen shows
+            // it as a moving seam across the view (the user, 2026-12-23)
+            present_mode: wgpu::PresentMode::Fifo,
             desired_maximum_frame_latency: 2,
             alpha_mode: caps.alpha_modes[0],
             // the UI's gamma-space view (`ui::gamma_view`)
@@ -54,6 +57,12 @@ impl WindowSurface {
             color_space: wgpu::SurfaceColorSpace::Auto,
         };
         surface.configure(&gpu.device, &config);
+        // one line about the display path, for reports of tearing or seams
+        let info = gpu.adapter.get_info();
+        eprintln!(
+            "gpu: {} ({:?}, {}), present {:?} of {:?}",
+            info.name, info.backend, info.driver_info, config.present_mode, caps.present_modes
+        );
         Ok(WindowSurface {
             window,
             surface,
