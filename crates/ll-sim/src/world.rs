@@ -1559,7 +1559,8 @@ impl World {
 
     /// A weight plate's tick (`tfswitch+$60`). After a touch it weighs for 4 ticks: the
     /// weight of everything overlapping its 0x40 box (party members ×4), skipping objects in
-    /// transit; it is on while `weight_min <= sum <= weight_max`. Otherwise it keeps its state
+    /// transit and, unlike retail, wall-mounted ones (D-O15: a wall torch beside a plate);
+    /// it is on while `weight_min <= sum <= weight_max`. Otherwise it keeps its state
     /// (movement.md, Floor switch; D-O8 open).
     fn plate_tick(&mut self, i: usize) {
         let p = &mut self.level.objects[i];
@@ -1594,7 +1595,7 @@ impl World {
             .objects
             .iter()
             .enumerate()
-            .filter(|&(j, o)| j != i && on(o))
+            .filter(|&(j, o)| j != i && !o.on_wall() && on(o))
             .map(|(_, o)| {
                 o.weight as u64
                     * if o.item_kind() == Some(crate::behaviour::ItemKind::Bones) {

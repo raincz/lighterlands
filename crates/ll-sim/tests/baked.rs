@@ -391,6 +391,46 @@ fn level1_invisible_plate_shows_teleporter_and_chest() {
     );
 }
 
+/// Wall torches beside a plate don't weigh on it (D-O15). Level 3's door 10205 stays shut
+/// until something presses plate 10207, though torch 11843 hangs 0x60 from its centre; level
+/// 10's plate 11478 (exactly 10, "the weight of Thor's hammer") takes the hammer with torch
+/// 11480 still on its wall.
+#[test]
+fn wall_torches_do_not_weigh_on_plates() {
+    let Some(d) = data() else { return };
+    let find = |w: &World, id: u16| w.level.objects.iter().position(|o| o.id == id).unwrap();
+
+    let mut w = World::new(d.clone(), 2);
+    let (plate, door, torch) = (find(&w, 10207), find(&w, 10205), find(&w, 11843));
+    assert!(w.level.objects[torch].on_wall());
+    for _ in 0..40 {
+        w.step();
+    }
+    assert!(
+        !w.level.objects[plate].on,
+        "the torch alone doesn't press the plate"
+    );
+    let shut = w.level.objects[door].frame;
+    weigh_down(&mut w, plate, 4);
+    for _ in 0..40 {
+        w.step();
+    }
+    assert!(w.level.objects[plate].on, "a weight of 4 presses it");
+    assert_ne!(
+        w.level.objects[door].frame, shut,
+        "and the door swings open"
+    );
+
+    let mut w = World::new(d, 9);
+    let (plate, torch) = (find(&w, 11478), find(&w, 11480));
+    assert!(w.level.objects[torch].on_wall());
+    weigh_down(&mut w, plate, 10);
+    for _ in 0..10 {
+        w.step();
+    }
+    assert!(w.level.objects[plate].on, "the hammer's weight presses it");
+}
+
 /// Teleporters animate: their tick cycles the 4 frames every tick (hidden ones aren't ticked,
 /// so this uses level 11's visible one).
 #[test]
