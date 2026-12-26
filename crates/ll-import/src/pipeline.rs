@@ -140,6 +140,10 @@ impl Survey {
         let mut h = Sha256::new();
         h.update(ll_formats::BAKE_FORMAT.to_le_bytes());
         h.update(IMPORTER_HASH.as_bytes());
+        // what the impure library makes of the same models and pictures (models.rs)
+        h.update(impure::export::REVISION.to_le_bytes());
+        // the models as this run reads them (from disk in a debug build: models.rs)
+        h.update(crate::models::digest(game));
         h.update(format!("{tracker:?}").as_bytes());
         for role in ROLES {
             h.update(role.as_bytes());
@@ -323,7 +327,8 @@ pub fn ensure_baked(
         .ok()
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
         .and_then(|v| v.get("fingerprint")?.as_str().map(str::to_owned));
-    if !force && current.as_deref() == Some(fp.as_str()) {
+    // (a debug build also wants the models' pictures beside them: models.rs)
+    if !force && current.as_deref() == Some(fp.as_str()) && crate::models::art_present(game) {
         return Ok(Outcome::UpToDate(out));
     }
     eprintln!(

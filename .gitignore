@@ -12,3 +12,6 @@ __pycache__/
 
 # the player's settings (the defaults file beside it is committed: the option reference)
 /lighterlands.json
+
+# retail frames a debug bake extracts beside the models, to work on them (never commit)
+/crates/ll-import/models/*/*/

@@ -36,30 +36,13 @@ pub enum Variant {
     Normal,
     /// straightened wall decal
     Flat,
-    /// tall stairs: the ramp (original projection), the doorway and the side (straightened)
-    Ramp,
-    Entry,
-    Side,
-    /// the part of a wall object lying on the floor (fountain basin, altar shadow)
-    Floor,
-    /// a floating object drawn upright (the altar's fire bowl)
-    Float,
     /// a railing's posts; the pipe's cross-section (per type, keyed facing 0 frame 0)
     Post,
     Profile,
-    /// a furniture box: top face, the sides along map z and x, what stands on it
-    BoxTop,
-    BoxSideZ,
-    BoxSideX,
-    /// the sides' slabs (the top's thickness, on the top's edge)
-    BoxSlabZ,
-    BoxSlabX,
-    /// the sides' legs for the copies on the opposite planes (one leg per corner)
-    BoxSideZCopy,
-    BoxSideXCopy,
-    BoxAbove,
     /// the party's sprite in member look n's colours (`F_NN.mM.pP.png`)
     Member(u8),
+    /// face n of a frame rebuilt by a model (`F_NN.faceN.pP.png`)
+    Face(u8),
 }
 
 pub struct LevelImages {
@@ -113,6 +96,8 @@ pub fn load_level(dir: &Path, data: &GameData, level: usize, variant: u32) -> Re
     let mut imgs: Vec<((String, usize, usize, Variant), Image)> = Vec::new();
     for (name, st) in &data.sprites {
         let Some(st) = st else { continue };
+        // the palette this type is baked in for the level's (D-V24)
+        let pal = st.palette(pal as usize);
         let plain = st.member_looks == 0
             || data
                 .objects
@@ -133,47 +118,10 @@ pub fn load_level(dir: &Path, data: &GameData, level: usize, variant: u32) -> Re
                         imgs.push(((name.clone(), f, i, Variant::Member(m as u8)), img));
                     }
                 }
-                if fr.wedge.is_some() {
-                    for (tag, v) in [
-                        ("ramp", Variant::Ramp),
-                        ("entry", Variant::Entry),
-                        ("side", Variant::Side),
-                    ] {
-                        let p = dir.join(format!("sprites/{name}/{f}_{i:02}.{tag}.p{pal}.png"));
-                        if let Ok(img) = load_png(&p) {
-                            imgs.push(((name.clone(), f, i, v), img));
-                        }
-                    }
-                }
-                for (on, tag, v) in [
-                    (fr.floor_part, "floor", Variant::Floor),
-                    (fr.float_part.is_some(), "float", Variant::Float),
-                ] {
-                    if on {
-                        let p = dir.join(format!("sprites/{name}/{f}_{i:02}.{tag}.p{pal}.png"));
-                        if let Ok(img) = load_png(&p) {
-                            imgs.push(((name.clone(), f, i, v), img));
-                        }
-                    }
-                }
-                if let Some(bx) = &fr.boxed {
-                    let mut parts = vec![
-                        ("top", Variant::BoxTop),
-                        ("sidez", Variant::BoxSideZ),
-                        ("sidex", Variant::BoxSideX),
-                        ("slabz", Variant::BoxSlabZ),
-                        ("slabx", Variant::BoxSlabX),
-                        ("sidezc", Variant::BoxSideZCopy),
-                        ("sidexc", Variant::BoxSideXCopy),
-                    ];
-                    if bx.above.is_some() {
-                        parts.push(("above", Variant::BoxAbove));
-                    }
-                    for (tag, v) in parts {
-                        let p = dir.join(format!("sprites/{name}/{f}_{i:02}.{tag}.p{pal}.png"));
-                        if let Ok(img) = load_png(&p) {
-                            imgs.push(((name.clone(), f, i, v), img));
-                        }
+                for k in 0..fr.faces.as_ref().map_or(0, Vec::len) {
+                    let p = dir.join(format!("sprites/{name}/{f}_{i:02}.face{k}.p{pal}.png"));
+                    if let Ok(img) = load_png(&p) {
+                        imgs.push(((name.clone(), f, i, Variant::Face(k as u8)), img));
                     }
                 }
                 if fr.rail.is_some() {
@@ -199,6 +147,9 @@ pub fn load_level(dir: &Path, data: &GameData, level: usize, variant: u32) -> Re
                 .flatten()
                 .any(|fr| fr.rail.is_some())
         });
+        let pal = st
+            .as_ref()
+            .map_or(pal as usize, |st| st.palette(pal as usize));
         if has_rail
             && let Ok(img) = load_png(&dir.join(format!("sprites/{name}/profile.p{pal}.png")))
         {

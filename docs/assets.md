@@ -14,7 +14,7 @@ The status of every piece of original data, in one place. Details are in the lin
 | Map grids | `mmapNNN.pak` / `MMAPNNN.CRU` | 2 planes × 64 × H | **baked** |
 | Floor tiles | `floorsc.huf` | Huffman, chunky 4bpp, 32×16 diamonds | **baked** RGBA, per palette and light variant |
 | Wall tiles | `wallsc.huf` | Huffman, 16×40 sheared faces | **baked** unsheared to 16×32 |
-| Palettes | `palettes.dat` | 5 × 16 ST colours, chosen per level | applied at bake (no palettes past import) |
+| Palettes | `palettes.dat` | 5 × 16 ST colours, chosen per level | applied at bake (no palettes past import); object frames only in the palettes that differ visibly among those they meet, carried items in one (D-V24, D-V25) |
 | Light levels | engine tables `$3AF0`.. | 3 index-remap LUTs: `l3` full light (the natural colours), `l2` dim, `l1` dark | baked; the engine uses `l3` as base colour plus real lighting |
 
 ## Objects

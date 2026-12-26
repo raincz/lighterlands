@@ -987,6 +987,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "impure"
+version = "0.1.0"
+source = "git+https://github.com/raincz/impure-tools.git?tag=v0.1.0#dd7e3244c6e9f8a4471e2f519c59da40f3c7174f"
+dependencies = [
+ "glam",
+ "png 0.18.1",
+ "serde",
+ "toml",
+ "toml_edit",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1262,6 +1274,7 @@ dependencies = [
  "anyhow",
  "common_game_settings",
  "flacenc",
+ "impure",
  "ll-formats",
  "png 0.17.16",
  "serde",
@@ -2698,6 +2711,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 

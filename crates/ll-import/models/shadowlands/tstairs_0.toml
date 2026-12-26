@@ -1,0 +1,69 @@
+# The tall stairs (tstairs frame 0): four steps climbing north (-z) to a
+# doorway in the north wall, as the frame draws them: each step a quarter cell deep, the whole
+# cell wide, rising 4.25, 7.25, 9.5, 14.25 px (measured on the steps' far edge and their lit noses; the
+# art's rises are uneven), the doorway the wall above the top step up to the wall's top
+# (32 px). The side the frame shows (west (-x)) is stepped like the treads; the one it never shows is
+# the same picture mirrored, as stairs are even. Model space: cells, the object's point on the
+# floor at the origin, x and z the map's, y up (src/models.rs).
+format = 1
+name = "tstairs_0"
+
+[[model]]
+name = "stairs"
+
+[[model.part]]
+shape = { kind = "mesh", points = [
+    [-0.5, 0.0, 0.5],
+    [0.5, 0.0, 0.5],
+    [0.5, 0.2169, 0.5],
+    [-0.5, 0.2169, 0.5],
+    [0.5, 0.2169, 0.25],
+    [-0.5, 0.2169, 0.25],
+    [0.5, 0.37, 0.25],
+    [-0.5, 0.37, 0.25],
+    [0.5, 0.37, 0.0],
+    [-0.5, 0.37, 0.0],
+    [0.5, 0.4848, 0.0],
+    [-0.5, 0.4848, 0.0],
+    [0.5, 0.4848, -0.25],
+    [-0.5, 0.4848, -0.25],
+    [0.5, 0.7272, -0.25],
+    [-0.5, 0.7272, -0.25],
+    [0.5, 0.7272, -0.5],
+    [-0.5, 0.7272, -0.5],
+    [-0.5, 0.0, -0.5],
+    [0.5, 0.0, -0.5],
+    [0.5, 1.633, -0.5],
+    [-0.5, 1.633, -0.5],
+], faces = [
+    { name = "riser1", polygons = [[0, 1, 2, 3]] },
+    { name = "tread1", polygons = [[3, 2, 4, 5]] },
+    { name = "riser2", polygons = [[5, 4, 6, 7]] },
+    { name = "tread2", polygons = [[7, 6, 8, 9]] },
+    { name = "riser3", polygons = [[9, 8, 10, 11]] },
+    { name = "tread3", polygons = [[11, 10, 12, 13]] },
+    { name = "riser4", polygons = [[13, 12, 14, 15]] },
+    { name = "tread4", polygons = [[15, 14, 16, 17]] },
+    { name = "side", polygons = [[18, 0, 3, 5, 7, 9, 11, 13, 15, 17]] },
+    { name = "other-side", polygons = [[1, 19, 16, 14, 12, 10, 8, 6, 4, 2]] },
+    { name = "doorway", polygons = [[17, 16, 20, 21]] },
+] }
+
+[[model.picture]]
+name = "view"
+file = "tstairs/0_00.png"
+projection = { kind = "linear", origin = [16, 39], x = [16, -8], y = [0, -19.596], z = [16, 8] }
+
+# the side the original never shows: the same frame mirrored, x to -x (stairs are even)
+[[model.picture]]
+name = "view-mirrored"
+file = "tstairs/0_00.png"
+projection = { kind = "linear", origin = [16, 39], x = [16, 8], y = [0, -19.596], z = [-16, 8] }
+filters = [{ kind = "mirror" }]
+shows = ["other-side"]
+
+# the frame's edge pixels the faces miss (its rounded front corner, the wall's top beyond the
+# frame): filled from their neighbours, so the solid steps show no holes as the view turns
+[[model.face]]
+name = "*"
+fill = ["nearest"]

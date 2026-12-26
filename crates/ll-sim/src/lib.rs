@@ -93,7 +93,7 @@ pub enum Archetype {
     DoorSlidePair,
     /// Door lifting into the lintel (portcullis).
     DoorLift,
-    /// Stairs: tall ones are a 3D wedge (up), low ones lie on the floor (down).
+    /// Stairs: tall ones are a model of steps (up), low ones lie on the floor (down).
     Stairs,
     /// Wall lever: toggles its gates.
     Lever,
@@ -173,9 +173,6 @@ pub enum Mount {
     /// A railing: a rail in a horizontal plane above the floor, upright posts and a shadow on
     /// the floor (frames carry a `rail` part split).
     Rail,
-    /// Furniture rebuilt as a box: top face, four sides (the two the original never shows are
-    /// copies of their opposites), and what stands on it (frames carry a `box` part).
-    Box,
 }
 
 /// The original's pseudo-random generator (Galois LFSR, `$35376`).

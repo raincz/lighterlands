@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 /// The bake format this build reads (`ll_formats::BAKE_FORMAT`; a test keeps them equal).
-pub const BAKE_FORMAT: u32 = 58;
+pub const BAKE_FORMAT: u32 = 61;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct LevelFile {
@@ -109,41 +109,23 @@ pub struct FrameInfo {
     pub fixed: bool,
     /// Straightened copy for wall decals.
     pub flat: Option<FlatInfo>,
-    /// Tall stairs: ramp, doorway and side pieces (`ll_formats::iso::stairs_wedge`).
-    pub wedge: Option<Wedge>,
-    /// The frame has a part lying on the floor in front (fountain basin, altar shadow),
-    /// baked as a separate `.floor` image of the frame's size.
-    #[serde(default)]
-    pub floor_part: bool,
     /// Drawn lying on the floor, clipped to its cell (low, descending stairs).
     #[serde(default)]
     pub lies_flat: bool,
-    /// A floating object (the altar's fire bowl), baked as `.float`: drawn upright above the
-    /// floor point this far from the object's position, in cells.
-    #[serde(rename = "float")]
-    pub float_part: Option<FloatPart>,
     /// A railing frame: the rail as runs of pipe, the posts baked as a `.post` image.
     pub rail: Option<RailPart>,
-    /// Furniture as a box, baked as `.top`, `.sidez`, `.sidex` (and `.above`) images.
-    #[serde(rename = "box")]
-    pub boxed: Option<BoxPart>,
+    /// Rebuilt as a solid shape by a model (ll-import `models.rs`): its faces, baked as
+    /// `.faceN` images in this order.
+    pub faces: Option<Vec<FacePart>>,
 }
 
-/// A frame rebuilt as a box (`ll_formats::iso::box_fit`): in cells from the object; heights
-/// in original pixels. The top face is the `.top` image, a rectangle over the footprint
-/// (`ll_formats::iso::TOP_TEXELS` texels per cell, row 0 at the +z edge), `height_px` up; the sides are straightened images `rows` high, whose columns are the
-/// frame's; `.above` (if `above`: the floor point under its base) is what stands on the top,
-/// drawn as a flat picture facing the original view.
+/// One face of a frame rebuilt by a model: a parallelogram in cells from the object (y up,
+/// in cells), from its texture's upper left corner along the texture's right and down edges.
 #[derive(Debug, Clone, Deserialize)]
-pub struct BoxPart {
-    pub centre: [f32; 2],
-    pub half: [f32; 2],
-    pub height_px: f32,
-    /// How far the sides (legs) stand in from the top's edge along x and z, in cells.
-    #[serde(default)]
-    pub inset: [f32; 2],
-    pub rows: u32,
-    pub above: Option<[f32; 2]>,
+pub struct FacePart {
+    pub origin: [f32; 3],
+    pub right: [f32; 3],
+    pub down: [f32; 3],
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -172,35 +154,6 @@ pub struct RailPost {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct FloatPart {
-    pub dx: f32,
-    pub dz: f32,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct Wedge {
-    /// false: ramp up to the north edge, doorway on the north wall, side on the west edge.
-    /// true: ramp up to the east edge, doorway on the east wall, side on the south edge.
-    pub mirror: bool,
-    /// Ramp height at the doorway wall, in original screen pixels.
-    pub rise_px: f32,
-    pub entry: WedgeFace,
-    pub side: WedgeFace,
-    /// The doorway opening: entry-face columns [a, b) along the wall from its start corner,
-    /// from the ramp up to `door_top_px`. Cut through the real wall (a window from outside).
-    pub door_cols: [u32; 2],
-    pub door_top_px: f32,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct WedgeFace {
-    pub w: u32,
-    pub h: u32,
-    /// Top edge height above the floor, in original screen pixels.
-    pub top_px: f32,
-}
-
-#[derive(Debug, Clone, Deserialize)]
 pub struct FlatInfo {
     /// "x": lies on an edge along map x ('/'); "z": along map y ('\\').
     pub edge: String,
@@ -210,6 +163,11 @@ pub struct FlatInfo {
 }
 
 impl SpriteType {
+    /// The palette this type's frames are baked in for a level of palette `level` (D-V24).
+    pub fn palette(&self, level: usize) -> usize {
+        self.palettes.get(&level).copied().unwrap_or(level)
+    }
+
     /// Frame `frame` as a view turned by `quarters` quarter turns from the original's sees it
     /// (positive as the creature facings turn, `Camera::facing_index`): a frame of a turn set
     /// moves to the set `quarters` further round (north → east → south → west); any other
@@ -254,6 +212,10 @@ pub struct SpriteType {
     /// `F_NN.mM.pP.png`; objects.md, The party's sprite); 0 for any other type.
     #[serde(default)]
     pub member_looks: usize,
+    /// For each level palette, the palette its frames are baked in (`F_NN.pP.png`): types that
+    /// look alike in several palettes are baked once (D-V24). Missing (older bakes): the level's.
+    #[serde(default)]
+    pub palettes: std::collections::BTreeMap<usize, usize>,
     /// Fixed poses that come in a set per quarter (north, east, south, west): first frame,
     /// frames per set. The renderer turns the set with the view (`SpriteType::turned_frame`).
     #[serde(default)]
@@ -351,6 +313,7 @@ mod tests {
             extent: None,
             scripts: None,
             member_looks: 0,
+            palettes: Default::default(),
             turn_sets: vec![[12, 4], [73, 3]],
         };
         // the west swing (24–27) seen from a view turned 2 quarters is the east pose

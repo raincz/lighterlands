@@ -1,0 +1,111 @@
+# Shadowlands' altar, frames 0-3 (on an x-edge, mid-edge): a fire bowl floating in front of
+# the wall, its flame (three frames; frame 3 the unlit bowl) and its drawn shadow on the floor.
+# Model space: cells, the object's point on the floor at the origin, x and z the map's, y up;
+# the wall is the plane z = 0 behind (src/models.rs).
+format = 1
+name = "altar_0-3"
+
+[[model]]
+name = "altar"
+
+[[model.part]]
+name = "bowl"
+# a shallow fire bowl: an eight-sided frustum, its rim the top face
+shape = { kind = "mesh", points = [
+    [0.0737, 0.5736, 0.265],
+    [0.002, 0.5736, 0.4382],
+    [-0.1712, 0.5736, 0.51],
+    [-0.3445, 0.5736, 0.4382],
+    [-0.4163, 0.5736, 0.265],
+    [-0.3445, 0.5736, 0.0918],
+    [-0.1713, 0.5736, 0.02],
+    [0.002, 0.5736, 0.0918],
+    [-0.0413, 0.4536, 0.265],
+    [-0.0793, 0.4536, 0.3569],
+    [-0.1713, 0.4536, 0.395],
+    [-0.2632, 0.4536, 0.3569],
+    [-0.3013, 0.4536, 0.265],
+    [-0.2632, 0.4536, 0.1731],
+    [-0.1713, 0.4536, 0.135],
+    [-0.0793, 0.4536, 0.1731],
+], faces = [
+    { name = "s0", polygons = [[9, 8, 0, 1]] },
+    { name = "s1", polygons = [[10, 9, 1, 2]] },
+    { name = "s2", polygons = [[11, 10, 2, 3]] },
+    { name = "s3", polygons = [[12, 11, 3, 4]] },
+    { name = "s4", polygons = [[13, 12, 4, 5]] },
+    { name = "s5", polygons = [[14, 13, 5, 6]] },
+    { name = "s6", polygons = [[15, 14, 6, 7]] },
+    { name = "s7", polygons = [[8, 15, 7, 0]] },
+    { name = "top", polygons = [[7, 6, 5, 4, 3, 2, 1, 0]] },
+    { name = "bottom", polygons = [[8, 9, 10, 11, 12, 13, 14, 15]] },
+] }
+
+[[model.part]]
+name = "flame"
+# two upright sheets crossing in the bowl, along x and z: sheets hide nothing, so each
+# takes the whole flame; they coincide in the original's view and cross when turned
+shape = { kind = "mesh", points = [
+    [-0.49, 0.5736, 0.265],
+    [0.1287, 0.5736, 0.265],
+    [0.1287, 1.3508, 0.265],
+    [-0.49, 1.3508, 0.265],
+    [-0.1713, 0.5736, 0.02],
+    [-0.1713, 0.5736, 0.565],
+    [-0.1713, 1.3508, 0.565],
+    [-0.1713, 1.3508, 0.02],
+], faces = [
+    { name = "x", polygons = [[0, 1, 2, 3]], sheet = true },
+    { name = "z", polygons = [[4, 5, 6, 7]], sheet = true },
+] }
+
+[[model.part]]
+name = "shadow"
+# the drawn shadow, kept: the floor under the bowl, and the foot of the wall behind
+shape = { kind = "mesh", points = [
+    [-0.49, 0.004, 0.58],
+    [0.45, 0.004, 0.58],
+    [0.45, 0.004, 0.02],
+    [-0.49, 0.004, 0.02],
+    [-0.49, 0, 0.02],
+    [0.45, 0, 0.02],
+    [0.45, 0.2, 0.02],
+    [-0.49, 0.2, 0.02],
+], faces = [
+    { name = "floor", polygons = [[0, 1, 2, 3]] },
+    { name = "wall", polygons = [[4, 5, 6, 7]] },
+] }
+
+[[model.picture]]
+name = "view"
+frames = ["altar/0_00.png", "altar/0_01.png", "altar/0_02.png", "altar/0_03.png"]
+projection = { kind = "linear", origin = [8, 22], x = [16, -8], y = [0, -19.596], z = [16, 8] }
+# the sheets of the flame see through to the bowl: what is the bowl's and the shadow's is not theirs
+filters = [{ kind = "cut", rect = [4, 12, 16, 27], faces = ["flame.*"] }]
+
+# the bowl's sides the original never shows: the same picture turned about its middle (it is round)
+[[model.picture]]
+name = "view-90"
+frames = ["altar/0_00.png", "altar/0_01.png", "altar/0_02.png", "altar/0_03.png"]
+projection = { kind = "linear", origin = [8, 22], x = [16, -8], y = [0, -19.596], z = [16, 8] }
+turn = 90
+at = [-0.4363, 0, 0.0938]
+shows = ["bowl.s4", "bowl.s5"]
+
+# the bowl's sides the original never shows: the same picture turned about its middle (it is round)
+[[model.picture]]
+name = "view-180"
+frames = ["altar/0_00.png", "altar/0_01.png", "altar/0_02.png", "altar/0_03.png"]
+projection = { kind = "linear", origin = [8, 22], x = [16, -8], y = [0, -19.596], z = [16, 8] }
+turn = 180
+at = [-0.3425, 0, 0.53]
+shows = ["bowl.s6", "bowl.s7"]
+
+# the bowl's sides the original never shows: the same picture turned about its middle (it is round)
+[[model.picture]]
+name = "view-270"
+frames = ["altar/0_00.png", "altar/0_01.png", "altar/0_02.png", "altar/0_03.png"]
+projection = { kind = "linear", origin = [8, 22], x = [16, -8], y = [0, -19.596], z = [16, 8] }
+turn = 270
+at = [0.0938, 0, 0.4363]
+shows = ["bowl.s0", "bowl.s1"]

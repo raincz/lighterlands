@@ -20,8 +20,6 @@ pub struct TypeInfo {
     pub mount: &'static str,
     /// How the type's code reads its record's type-specific fields.
     pub record: RecordLayout,
-    /// Frames (facing 0) that are boxes (furniture): rebuilt in 3D by the bake, mount "box".
-    pub box_frames: &'static [u16],
     /// Frames (facing 0) baked without their drawn shadow.
     pub shadowless_frames: &'static [u16],
 }

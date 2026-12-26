@@ -22,7 +22,7 @@ pub fn type_info(kind: u16) -> TypeInfo {
     let (archetype, mount) = match kind {
         1 => ("torch", "wall_upright"),              // ttorch
         3 => ("door_swing", "edge"),                 // tdoor
-        5 => ("stairs", "upright"),                  // tstairs (tall: wedge; low: on the floor)
+        5 => ("stairs", "upright"),                  // tstairs (tall: a model; low: on the floor)
         6 => ("lever", "wall"),                      // tlever
         8 => ("brick", "wall"),                      // tbrick
         9 => ("lock", "wall"),                       // tlock
@@ -46,9 +46,8 @@ pub fn type_info(kind: u16) -> TypeInfo {
         archetype,
         mount,
         record: level::shadowlands_layout(kind),
-        // the wooden table (ttable frame 0) as a box; the three-legged stool (tcolumn frame 4)
-        // without its drawn shadow
-        box_frames: if kind == 10 { &[0] } else { &[] },
+        // the three-legged stool (tcolumn frame 4) without its drawn shadow (the table is a
+        // model: models.rs)
         shadowless_frames: if kind == 7 { &[4] } else { &[] },
     }
 }

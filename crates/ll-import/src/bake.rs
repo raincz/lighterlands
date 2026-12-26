@@ -254,6 +254,109 @@ pub fn bake(
     crate::audio::bake(&pc.audio, tracker, out)
 }
 
+/// A colour that moves by more than this (in any channel, of 255) between two palettes counts
+/// as a visible difference (D-V24).
+const VARIANT_SHIFT: i32 = 40;
+/// A type whose frames all have less than this share of their pixels moving visibly between
+/// two palettes is drawn the same in both (D-V24).
+const VARIANT_SHARE: f32 = 0.10;
+
+/// The palettes a type's frames are written in (`kept`, as few as differ visibly), and for every
+/// level palette the one it draws (`map`). How many palettes it meets (`met`): those of the
+/// levels it's placed on; the party everywhere. What the party carries looks the same on every
+/// level (one variant, its most placed palette; D-V25). D-V24.
+struct Variants {
+    kept: std::collections::BTreeSet<usize>,
+    map: std::collections::BTreeMap<usize, usize>,
+    met: usize,
+}
+
+fn variants(
+    m: &module::Module,
+    palettes: &[Vec<st::Rgb>],
+    level_palettes: &std::collections::BTreeSet<usize>,
+    placed: Option<&std::collections::BTreeMap<usize, usize>>,
+    party: bool,
+    carried: bool,
+) -> Variants {
+    let first = *level_palettes.first().unwrap_or(&0);
+    // the reference: where most of its objects stand
+    let main = placed
+        .and_then(|p| {
+            p.iter()
+                .max_by_key(|&(&pal, &n)| (n, std::cmp::Reverse(pal)))
+        })
+        .map_or(first, |(&pal, _)| pal);
+    let met: std::collections::BTreeSet<usize> = if party {
+        level_palettes.clone()
+    } else {
+        placed
+            .map(|p| p.keys().copied().collect())
+            .unwrap_or_default()
+    };
+    let shown = |pal: usize| level_palettes.contains(&pal);
+    let mut kept = std::collections::BTreeSet::from([main]);
+    if !carried {
+        let frames: Vec<&module::Frame> = m.facings.iter().flatten().flatten().collect();
+        // the largest share of a frame's pixels whose colour moves visibly from a to b
+        let shift = |a: &[st::Rgb], b: &[st::Rgb]| -> f32 {
+            frames
+                .iter()
+                .map(|fr| {
+                    let px = fr.pixels.iter().filter(|&&c| c != 0);
+                    let n = px.clone().count().max(1);
+                    let moved = px
+                        .filter(|&&c| {
+                            let (x, y) = (a[c as usize & 15], b[c as usize & 15]);
+                            (0..3).any(|k| (x[k] as i32 - y[k] as i32).abs() > VARIANT_SHIFT)
+                        })
+                        .count();
+                    moved as f32 / n as f32
+                })
+                .fold(0.0, f32::max)
+        };
+        for &pal in met.iter().filter(|&&p| shown(p)) {
+            if kept
+                .iter()
+                .all(|&k| shift(&palettes[k], &palettes[pal]) >= VARIANT_SHARE)
+            {
+                kept.insert(pal);
+            }
+        }
+    }
+    // every level palette draws its own variant if kept, else the nearest kept one by colour
+    // (one never met: a spawn, an item carried there), else the reference
+    let map = level_palettes
+        .iter()
+        .map(|&pal| {
+            let to = if kept.contains(&pal) {
+                pal
+            } else if carried {
+                main
+            } else {
+                let dist = |k: usize| -> i64 {
+                    (0..16)
+                        .map(|c| {
+                            (0..3)
+                                .map(|j| {
+                                    (palettes[k][c][j] as i64 - palettes[pal][c][j] as i64).abs()
+                                })
+                                .sum::<i64>()
+                        })
+                        .sum()
+                };
+                *kept.iter().min_by_key(|&&k| dist(k)).unwrap_or(&main)
+            };
+            (pal, to)
+        })
+        .collect();
+    Variants {
+        kept,
+        map,
+        met: met.len().max(1),
+    }
+}
+
 fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
     let palettes: Vec<Vec<st::Rgb>> = pc
         .palettes
@@ -469,7 +572,26 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
     let mut icon_rules = std::collections::HashMap::new();
     let level_palettes: std::collections::BTreeSet<usize> =
         levels.iter().map(|l| l.extra[0] as usize).collect();
-    for t in &pc.types {
+    // Where each type is placed: per kind, how many of its objects stand on levels of each
+    // palette (D-V24, `variants`)
+    let lists = level::object_lists(&pc.object_lists)?;
+    let layout = |k: u16| pc.type_entry(k).map(|t| t.info.record).unwrap_or_default();
+    let mut placed: std::collections::HashMap<u16, std::collections::BTreeMap<usize, usize>> =
+        std::collections::HashMap::new();
+    for (i, recs) in lists.iter().enumerate() {
+        let Some(l) = levels.get(i) else { continue };
+        for r in recs {
+            let kind = level::object_record_as(r, layout).kind;
+            *placed
+                .entry(kind)
+                .or_default()
+                .entry(l.extra[0] as usize)
+                .or_default() += 1;
+        }
+    }
+    let mut collapsed_types = 0;
+    let mut kept_variants = 0;
+    for (kind, t) in pc.types.iter().enumerate() {
         let (name, info_t) = (t.name.as_str(), t.info);
         let Some(module_bytes) = &t.module else {
             sprite_index.insert(name.into(), serde_json::Value::Null);
@@ -489,6 +611,23 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
             Some(ml) if ml.type_name == name => &ml.tints,
             _ => &[],
         };
+        // Which palettes this type's frames are written in, and which variant each level
+        // palette draws (D-V24, `variants`)
+        let var = variants(
+            &m,
+            &palettes,
+            &level_palettes,
+            placed.get(&(kind as u16)),
+            !looks.is_empty(),
+            // a carryable item (module class bit 8; objects.md, Inventory icons)
+            m.class & 0x0100 != 0,
+        );
+        if var.kept.len() < var.met {
+            collapsed_types += 1;
+        }
+        kept_variants += var.kept.len();
+        // (from here on, this type's own palettes)
+        let level_palettes = var.kept.clone();
         // Inventory icons (module +0x04, docs/objects.md Inventory icons): 16×16, in the
         // inventory screen's palette; their rule goes into types.json
         if let Some(ic) = module::icons(module_bytes)
@@ -522,6 +661,9 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
                 )?;
             }
         }
+        // models resolved so far for this type, by file (one per model, shared by its frames)
+        let mut rebuilt: std::collections::HashMap<&str, crate::models::Rebuilt> =
+            std::collections::HashMap::new();
         let mut facings = Vec::new();
         for (f, frames) in m.facings.iter().enumerate() {
             let mut fj = Vec::new();
@@ -568,79 +710,65 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
                 if fr.past_banks {
                     info["fixed"] = true.into();
                 }
-                // Fountains reach out over the floor: the basin in front of the wall becomes a
-                // floor part, the rest stays on the wall (its slant follows the frame: 0–3 on
-                // x-edges, 4–7 on y-edges). See iso::split_floor.
-                // Furniture boxes: top face, two straightened sides, and what stands on top as a
-                // flat picture (see iso::box_fit); the drawn shadow is dropped.
-                let box_shadow = (f == 0 && info_t.box_frames.contains(&(i as u16))).then(|| {
-                    iso::outer_shadow(&fr.pixels, fr.width, fr.height, black, shadow_edge)
-                });
-                if let Some(shadow) = &box_shadow
-                    && let Some(fit) =
-                        iso::box_fit(&fr.pixels, fr.width, fr.height, fr.x_off, fr.y_off, shadow)
-                {
-                    let classify = |fit: &iso::BoxFit| {
-                        let mut cls = iso::box_pixels(
-                            &fr.pixels, fr.width, fr.height, fr.x_off, fr.y_off, shadow, fit,
-                        );
-                        // a few stray pixels above the top are part of it, not something
-                        // standing on it
-                        if cls.iter().filter(|&&k| k == iso::BoxPixel::Above).count() < 8 {
-                            for k in cls.iter_mut().filter(|k| **k == iso::BoxPixel::Above) {
-                                *k = iso::BoxPixel::Top;
+                // Objects rebuilt as solid shapes by a committed model (models.rs): one texture
+                // per face (the model takes the drawn shadow out).
+                // A model that fails fails the bake: there is no other way to draw the frame.
+                if let Some(md) = crate::models::model(pc.game, name, f, i) {
+                    if !rebuilt.contains_key(md.file.as_str()) {
+                        let p_ref = *level_palettes.first().unwrap_or(&0);
+                        let r = crate::models::rebuild(md, |file| {
+                            let (pf, pi) =
+                                crate::models::picture_frame(name, file).with_context(|| {
+                                    format!("picture {file}: not TYPE/F_NN.png of {name}")
+                                })?;
+                            let fr = m
+                                .facings
+                                .get(pf)
+                                .and_then(|fs| fs.get(pi))
+                                .and_then(|fr| fr.as_ref())
+                                .with_context(|| {
+                                    format!("picture {file}: {name} has no such frame")
+                                })?;
+                            let rgba = to_rgba(&fr.pixels, &palettes[p_ref]);
+                            // a debug build: the frame raw beside the model (models.rs)
+                            if let Some(dir) = crate::models::art_dir(pc.game) {
+                                let art = dir.join(file);
+                                fs::create_dir_all(art.parent().unwrap_or(&dir))?;
+                                write_png(&art, fr.width as u32, fr.height as u32, &rgba)?;
                             }
+                            Ok((rgba, fr.width, fr.height))
+                        });
+                        let r = r.with_context(|| format!("{name}: model {}", md.file))?;
+                        for n in &r.notes {
+                            eprintln!("note: {name} ({}): {n}", md.file);
                         }
-                        cls
-                    };
-                    let cls = classify(&fit);
-                    let top_px = iso::box_top(&fr.pixels, &cls, fr.width, fr.height);
-                    let (top, top_w, top_d) = iso::box_top_rect(&top_px, fr, &fit);
-                    let sides = iso::box_sides(fr, &cls, &fit);
-                    let rows = sides.rows;
-                    let above: Vec<u8> = fr
-                        .pixels
-                        .iter()
-                        .zip(&cls)
-                        .map(|(&p, &k)| if k == iso::BoxPixel::Above { p } else { 0 })
-                        .collect();
-                    let base =
-                        iso::box_above_base(&cls, fr.width, fr.height, fr.x_off, fr.y_off, &fit);
-                    for &p in &level_palettes {
-                        write_png(
-                            &dir.join(format!("{f}_{i:02}.top.p{p}.png")),
-                            top_w as u32,
-                            top_d as u32,
-                            &to_rgba(&top, &palettes[p]),
-                        )?;
-                        let mut imgs = vec![
-                            ("sidez", rows, &sides.legs_z),
-                            ("sidex", rows, &sides.legs_x),
-                            ("slabz", rows, &sides.slab_z),
-                            ("slabx", rows, &sides.slab_x),
-                            ("sidezc", rows, &sides.legs_z_copy),
-                            ("sidexc", rows, &sides.legs_x_copy),
-                        ];
-                        if base.is_some() {
-                            imgs.push(("above", fr.height, &above));
-                        }
-                        for (tag, ih, img) in imgs {
+                        rebuilt.insert(md.file.as_str(), r);
+                    }
+                    let faces = &rebuilt[md.file.as_str()];
+                    // the type's other baked palettes: the same texels recoloured (models.rs)
+                    let p_ref = *level_palettes.first().unwrap_or(&0);
+                    let k = i - md.first;
+                    let mut fj_faces = Vec::new();
+                    for (n, fc) in faces.faces.iter().enumerate() {
+                        for &p in &level_palettes {
+                            let texels = crate::models::recolour(
+                                &faces.textures[k][n],
+                                &palettes[p_ref],
+                                &palettes[p],
+                            )
+                            .with_context(|| format!("model {}, face {}", md.file, fc.name))?;
                             write_png(
-                                &dir.join(format!("{f}_{i:02}.{tag}.p{p}.png")),
-                                fr.width as u32,
-                                ih as u32,
-                                &to_rgba(img, &palettes[p]),
+                                &dir.join(format!("{f}_{i:02}.face{n}.p{p}.png")),
+                                fc.w as u32,
+                                fc.h as u32,
+                                &texels,
                             )?;
                         }
+                        fj_faces.push(serde_json::json!({
+                            "origin": fc.origin, "right": fc.right, "down": fc.down,
+                        }));
                     }
-                    info["box"] = serde_json::json!({
-                        "centre": [fit.centre.0, fit.centre.1],
-                        "half": [fit.half.0, fit.half.1],
-                        "height_px": fit.height_px,
-                        "inset": [fit.inset.0, fit.inset.1],
-                        "rows": rows,
-                        "above": base.map(|b| [b.0, b.1]),
-                    });
+                    info["faces"] = fj_faces.into();
                     fj.push(info);
                     continue;
                 }
@@ -669,7 +797,7 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
                     fj.push(info);
                     continue;
                 }
-                let mut wall_px = fr.pixels.clone();
+                let wall_px = &fr.pixels;
                 let mut forced = None;
                 // The portcullis's bars defeat slant detection; its orientation is known from
                 // the pixel bank (facing 0: x-edge '/', facing 1: y-edge '\\'). The renderer
@@ -681,57 +809,14 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
                         iso::Slant::Down
                     });
                 }
-                if info_t.archetype == "fountain" {
-                    let slant = if i & 4 == 0 {
-                        iso::Slant::Up
-                    } else {
-                        iso::Slant::Down
-                    };
-                    let (wall, floor) = iso::split_floor(
-                        &fr.pixels, fr.width, fr.height, fr.x_off, fr.y_off, slant,
-                    );
-                    for &p in &level_palettes {
-                        write_png(
-                            &dir.join(format!("{f}_{i:02}.floor.p{p}.png")),
-                            fr.width as u32,
-                            fr.height as u32,
-                            &to_rgba(&floor, &palettes[p]),
-                        )?;
-                    }
-                    info["floor_part"] = serde_json::json!(true);
-                    wall_px = wall;
-                    forced = Some(slant);
-                }
-                // The altar is a fire bowl floating in front of its wall, with its shadow on the
-                // floor: an upright part above the floor point under the shadow, and the shadow
-                // as a floor part. See iso::split_float.
-                if info_t.archetype == "altar"
-                    && let Some(sp) =
-                        iso::split_float(&fr.pixels, fr.width, fr.height, fr.x_off, fr.y_off)
-                {
-                    for (tag, img) in [("float", &sp.top), ("floor", &sp.shadow)] {
-                        for &p in &level_palettes {
-                            write_png(
-                                &dir.join(format!("{f}_{i:02}.{tag}.p{p}.png")),
-                                fr.width as u32,
-                                fr.height as u32,
-                                &to_rgba(img, &palettes[p]),
-                            )?;
-                        }
-                    }
-                    info["floor_part"] = serde_json::json!(true);
-                    info["float"] = serde_json::json!({"dx": sp.dx, "dz": sp.dz});
-                    fj.push(info);
-                    continue;
-                }
                 // Things drawn onto a wall: also bake a straightened ("flat") copy.
                 if info_t.on_wall()
                     && let Some(slant) =
                         forced.or_else(|| iso::detect_slant(&fr.pixels, fr.width, fr.height))
                     && (forced.is_some()
-                        || iso::straighten_keeps(&wall_px, fr.width, fr.height, slant))
+                        || iso::straighten_keeps(wall_px, fr.width, fr.height, slant))
                 {
-                    let (flat, rows) = iso::straighten(&wall_px, fr.width, fr.height, slant);
+                    let (flat, rows) = iso::straighten(wall_px, fr.width, fr.height, slant);
                     for &p in &level_palettes {
                         write_png(
                             &dir.join(format!("{f}_{i:02}.flat.p{p}.png")),
@@ -746,47 +831,16 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
                         "top_px": iso::flat_top_px(slant, fr.width, fr.height, fr.x_off, fr.y_off),
                     });
                 }
-                // Tall stairs: split into a ramp (drawn through the inverse projection onto its
-                // plane), the doorway above it and the triangle under its open side (both
-                // straightened onto their walls); see iso::stairs_wedge.
-                // low (descending) stairs lie on the floor; tall ones become a wedge below
+                // low (descending) stairs lie on the floor (the tall ones are models)
                 if info_t.archetype == "stairs" && fr.height <= 16 {
                     info["lies_flat"] = serde_json::json!(true);
-                }
-                if info_t.archetype == "stairs"
-                    && let Some(wd) =
-                        iso::stairs_wedge(&fr.pixels, fr.width, fr.height, fr.x_off, fr.y_off)
-                {
-                    let pieces: [(&str, usize, usize, &[u8]); 3] = [
-                        ("ramp", fr.width, fr.height, &wd.ramp),
-                        ("entry", wd.entry.w, wd.entry.h, &wd.entry.pixels),
-                        ("side", wd.side.w, wd.side.h, &wd.side.pixels),
-                    ];
-                    for (tag, pw, ph, pix) in pieces {
-                        for &p in &level_palettes {
-                            write_png(
-                                &dir.join(format!("{f}_{i:02}.{tag}.p{p}.png")),
-                                pw as u32,
-                                ph as u32,
-                                &to_rgba(pix, &palettes[p]),
-                            )?;
-                        }
-                    }
-                    let face = |fc: &iso::Face| serde_json::json!({"w": fc.w, "h": fc.h, "top_px": fc.top_px});
-                    info["wedge"] = serde_json::json!({
-                        "mirror": wd.mirror,
-                        "rise_px": wd.rise_px,
-                        "entry": face(&wd.entry),
-                        "side": face(&wd.side),
-                        "door_cols": [wd.door_cols.0, wd.door_cols.1],
-                        "door_top_px": wd.door_top_px,
-                    });
                 }
                 fj.push(info);
             }
             facings.push(fj);
         }
         let mut entry = serde_json::json!({ "facings": facings, "facing_map": m.facing_map, "extent": [m.extent.0, m.extent.1], "class": m.class });
+        entry["palettes"] = serde_json::json!(var.map);
         if !looks.is_empty() {
             entry["member_looks"] = looks.len().into();
         }
@@ -801,6 +855,9 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
         }
         sprite_index.insert(name.into(), entry);
     }
+    println!(
+        "sprites: {kept_variants} palette variants kept, {collapsed_types} types collapsed (D-V24)"
+    );
     fs::write(
         out.join("sprites.json"),
         serde_json::to_string_pretty(&sprite_index)?,
@@ -962,9 +1019,7 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
     )?;
 
     // Objects and logic
-    let lists = level::object_lists(&pc.object_lists)?;
     let gate_tables = logic::gate_tables(&pc.logic)?;
-    let layout = |k: u16| pc.type_entry(k).map(|t| t.info.record).unwrap_or_default();
     let odir = out.join("objects");
     let gdir = out.join("logic");
     fs::create_dir_all(&odir)?;
@@ -1040,9 +1095,7 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
                     "type": pc.type_entry(o.kind).map_or("?", |t| t.name.as_str()),
                     "kind": o.kind,
                     "archetype": pc.type_entry(o.kind).map_or("prop", |t| t.info.archetype),
-                    "mount": pc.type_entry(o.kind).map_or("upright", |t| {
-                        if t.info.box_frames.contains(&o.frame) { "box" } else { t.info.mount }
-                    }),
+                    "mount": pc.type_entry(o.kind).map_or("upright", |t| t.info.mount),
                     "inactive": o.inactive,
                     "x": o.x as f32 / 256.0,
                     "y": o.y as f32 / 256.0,

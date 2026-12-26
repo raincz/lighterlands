@@ -33,7 +33,7 @@ The aim is an engine that could also run Shadoworlds (the sci-fi sequel by the s
     - **record layout:** which `Params` its record carries.
   - A new game's new types are rows in its profile, not branches in the engine.
 - **Status:**
-  - **Translated in the bake already:** archetypes and mounts (no retail type ids in the engine), the stairs wedge, fountain and altar parts, straightened decals, the no-draw bit, destinations, messages and gates.
+  - **Translated in the bake already:** archetypes and mounts (no retail type ids in the engine), objects rebuilt as solid shapes by committed models (furniture, the tall stairs, altars, the fountain), straightened decals, the no-draw bit, destinations, messages and gates.
   - **World behaviours are components** (bake `types.json`, format 23): door motion with the door position tables, gate inputs, removable walls, transports, frame cycles with their rates, light emitters, never-drawn markers. The engine no longer branches on archetypes.
   - **Still in the engine:** how messages are presented (every game gets Shadowlands' plaque; Shadoworlds' black message box, shadoworlds.md, is a profile choice still to bake).
 - **Order of work:**

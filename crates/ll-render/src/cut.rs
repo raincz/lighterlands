@@ -266,17 +266,18 @@ impl CutMask {
             let Some(Some(st)) = world.data.sprites.get(&o.type_name) else {
                 continue;
             };
-            let Some(wd) = st
+            // a model of the stairs (`render::model_stairs`)
+            let Some(mirror) = st
                 .facings
                 .get(st.facing(o.facing as usize))
                 .and_then(|fr| fr.get(o.frame as usize))
                 .and_then(|i| i.as_ref())
-                .and_then(|i| i.wedge.as_ref())
+                .and_then(|i| crate::render::model_stairs(o, i))
             else {
                 continue;
             };
             let (cx, cy) = (o.x.div_euclid(ll_sim::CELL), o.y.div_euclid(ll_sim::CELL));
-            let cut = if wd.mirror {
+            let cut = if mirror {
                 self.west(cx + 1, cy)
             } else {
                 self.north(cx, cy)

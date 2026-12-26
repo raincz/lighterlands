@@ -1,0 +1,148 @@
+# Shadowlands' wooden table (ttable frame 0): a top on four legs, from one picture in the
+# original's view. Taken as symmetric: the same picture from behind (half a turn about the
+# middle) gives the two sides the original never shows. Model space: cells, the object's point
+# on the floor at the origin, x and z the map's, y up (src/models.rs).
+format = 1
+name = "ttable_0"
+
+[[model]]
+name = "table"
+
+[[model.part]]
+name = "top"
+# the block of samples/shapes (1 x 1 x 1, around the middle of its foot), stretched
+shape = { kind = "mesh", points = [
+    [-0.5, 0.0, 0.5],
+    [0.5, 0.0, 0.5],
+    [0.5, 1.0, 0.5],
+    [-0.5, 1.0, 0.5],
+    [0.5, 0.0, -0.5],
+    [0.5, 1.0, -0.5],
+    [-0.5, 0.0, -0.5],
+    [-0.5, 1.0, -0.5],
+], faces = [
+    { name = "front", polygons = [[0, 1, 2, 3]] },
+    { name = "right", polygons = [[1, 4, 5, 2]] },
+    { name = "back", polygons = [[4, 6, 7, 5]] },
+    { name = "left", polygons = [[6, 0, 3, 7]] },
+    { name = "top", polygons = [[3, 2, 5, 7]] },
+    { name = "bottom", polygons = [[6, 4, 1, 0]] },
+] }
+stretch = [{ along = [1, 0, 0], by = 1.375 }, { along = [0, 1, 0], by = 0.15 }, { along = [0, 0, 1], by = 0.625 }]
+at = [0.047,0.49,-0.016]
+
+[[model.part]]
+name = "leg1"
+# the block of samples/shapes (1 x 1 x 1, around the middle of its foot), stretched
+shape = { kind = "mesh", points = [
+    [-0.5, 0.0, 0.5],
+    [0.5, 0.0, 0.5],
+    [0.5, 1.0, 0.5],
+    [-0.5, 1.0, 0.5],
+    [0.5, 0.0, -0.5],
+    [0.5, 1.0, -0.5],
+    [-0.5, 0.0, -0.5],
+    [-0.5, 1.0, -0.5],
+], faces = [
+    { name = "front", polygons = [[0, 1, 2, 3]] },
+    { name = "right", polygons = [[1, 4, 5, 2]] },
+    { name = "back", polygons = [[4, 6, 7, 5]] },
+    { name = "left", polygons = [[6, 0, 3, 7]] },
+    { name = "top", polygons = [[3, 2, 5, 7]] },
+    { name = "bottom", polygons = [[6, 4, 1, 0]] },
+] }
+stretch = [{ along = [1, 0, 0], by = 0.07 }, { along = [0, 1, 0], by = 0.49 }, { along = [0, 0, 1], by = 0.07 }]
+at = [-0.58,0,-0.24]
+
+[[model.part]]
+name = "leg2"
+# the block of samples/shapes (1 x 1 x 1, around the middle of its foot), stretched
+shape = { kind = "mesh", points = [
+    [-0.5, 0.0, 0.5],
+    [0.5, 0.0, 0.5],
+    [0.5, 1.0, 0.5],
+    [-0.5, 1.0, 0.5],
+    [0.5, 0.0, -0.5],
+    [0.5, 1.0, -0.5],
+    [-0.5, 0.0, -0.5],
+    [-0.5, 1.0, -0.5],
+], faces = [
+    { name = "front", polygons = [[0, 1, 2, 3]] },
+    { name = "right", polygons = [[1, 4, 5, 2]] },
+    { name = "back", polygons = [[4, 6, 7, 5]] },
+    { name = "left", polygons = [[6, 0, 3, 7]] },
+    { name = "top", polygons = [[3, 2, 5, 7]] },
+    { name = "bottom", polygons = [[6, 4, 1, 0]] },
+] }
+stretch = [{ along = [1, 0, 0], by = 0.07 }, { along = [0, 1, 0], by = 0.49 }, { along = [0, 0, 1], by = 0.07 }]
+at = [0.67,0,-0.24]
+
+[[model.part]]
+name = "leg3"
+# the block of samples/shapes (1 x 1 x 1, around the middle of its foot), stretched
+shape = { kind = "mesh", points = [
+    [-0.5, 0.0, 0.5],
+    [0.5, 0.0, 0.5],
+    [0.5, 1.0, 0.5],
+    [-0.5, 1.0, 0.5],
+    [0.5, 0.0, -0.5],
+    [0.5, 1.0, -0.5],
+    [-0.5, 0.0, -0.5],
+    [-0.5, 1.0, -0.5],
+], faces = [
+    { name = "front", polygons = [[0, 1, 2, 3]] },
+    { name = "right", polygons = [[1, 4, 5, 2]] },
+    { name = "back", polygons = [[4, 6, 7, 5]] },
+    { name = "left", polygons = [[6, 0, 3, 7]] },
+    { name = "top", polygons = [[3, 2, 5, 7]] },
+    { name = "bottom", polygons = [[6, 4, 1, 0]] },
+] }
+stretch = [{ along = [1, 0, 0], by = 0.07 }, { along = [0, 1, 0], by = 0.49 }, { along = [0, 0, 1], by = 0.07 }]
+at = [-0.58,0,0.21]
+
+[[model.part]]
+name = "leg4"
+# the block of samples/shapes (1 x 1 x 1, around the middle of its foot), stretched
+shape = { kind = "mesh", points = [
+    [-0.5, 0.0, 0.5],
+    [0.5, 0.0, 0.5],
+    [0.5, 1.0, 0.5],
+    [-0.5, 1.0, 0.5],
+    [0.5, 0.0, -0.5],
+    [0.5, 1.0, -0.5],
+    [-0.5, 0.0, -0.5],
+    [-0.5, 1.0, -0.5],
+], faces = [
+    { name = "front", polygons = [[0, 1, 2, 3]] },
+    { name = "right", polygons = [[1, 4, 5, 2]] },
+    { name = "back", polygons = [[4, 6, 7, 5]] },
+    { name = "left", polygons = [[6, 0, 3, 7]] },
+    { name = "top", polygons = [[3, 2, 5, 7]] },
+    { name = "bottom", polygons = [[6, 4, 1, 0]] },
+] }
+stretch = [{ along = [1, 0, 0], by = 0.07 }, { along = [0, 1, 0], by = 0.49 }, { along = [0, 0, 1], by = 0.07 }]
+at = [0.67,0,0.21]
+
+[[model.picture]]
+name = "view"
+file = "ttable/0_00.png"
+projection = { kind = "linear", origin = [16, 21], x = [16, -8], y = [0, -19.596], z = [16, 8] }
+# the drawn shadow: black and its soft edge where they hang together with the outside, by
+# darkness so it holds in every palette (its soft edge is (0,36,36), (36,36,0) or (36,0,0) by the palette)
+filters = [{ kind = "flood", color = [0, 0, 0], near = 36, outline = 1, bridge = 3 }]
+
+[[model.picture]]
+name = "view-180"
+file = "ttable/0_00.png"
+projection = { kind = "linear", origin = [16, 21], x = [16, -8], y = [0, -19.596], z = [16, 8] }
+# the drawn shadow: black and its soft edge where they hang together with the outside, by
+# darkness so it holds in every palette (its soft edge is (0,36,36), (36,36,0) or (36,0,0) by the palette)
+filters = [{ kind = "flood", color = [0, 0, 0], near = 36, outline = 1, bridge = 3 }]
+turn = 180
+at = [0.094, 0, -0.032]
+
+# the thin legs' sides the picture shows only in part: filled from their neighbours, not left
+# with holes that show as the view turns
+[[model.face]]
+name = "*"
+fill = ["nearest"]

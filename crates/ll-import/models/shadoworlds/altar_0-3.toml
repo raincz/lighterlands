@@ -1,0 +1,44 @@
+# Shadoworlds' altar, the regenesis machine, frames 0-3 (on an x-edge, mid-edge): a screen
+# with lamps on the wall, and the pool of light it throws on the floor in front, its colours
+# going round over the four frames. Drawn on the wall's plane in the original's view, so laid
+# on it. Model space: cells, the object's point on the floor at the origin, x and z the map's,
+# y up; the wall is the plane z = 0 behind (src/models.rs).
+format = 1
+name = "altar_0-3"
+
+[[model]]
+name = "regenesis"
+
+[[model.part]]
+name = "machine"
+# the screen, its frame and its lamp, drawn on the wall
+shape = { kind = "mesh", points = [
+    [-0.53, 0.84, 0.02],
+    [0.07, 0.84, 0.02],
+    [0.07, 1.42, 0.02],
+    [-0.53, 1.42, 0.02],
+], faces = [
+    { name = "front", polygons = [[0, 1, 2, 3]] },
+] }
+
+[[model.part]]
+name = "light"
+# the pool of light it throws on the floor (four colourings), and where it reaches the wall, on the wall's foot
+shape = { kind = "mesh", points = [
+    [-0.68, 0.004, 0.68],
+    [0.06, 0.004, 0.68],
+    [0.06, 0.004, 0.02],
+    [-0.68, 0.004, 0.02],
+    [-0.68, 0, 0.02],
+    [0.06, 0, 0.02],
+    [0.06, 0.15, 0.02],
+    [-0.68, 0.15, 0.02],
+], faces = [
+    { name = "floor", polygons = [[0, 1, 2, 3]] },
+    { name = "wall", polygons = [[4, 5, 6, 7]] },
+] }
+
+[[model.picture]]
+name = "view"
+frames = ["altar/0_00.png", "altar/0_01.png", "altar/0_02.png", "altar/0_03.png"]
+projection = { kind = "linear", origin = [8, 25], x = [16, -8], y = [0, -19.596], z = [16, 8] }

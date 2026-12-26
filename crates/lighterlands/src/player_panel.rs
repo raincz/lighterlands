@@ -995,7 +995,8 @@ fn hand_icon(c: &mut Canvas, sprites: &mut Sprites, world: &World, i: usize, r: 
     let Some(Some(st)) = world.data.sprites.get(&o.type_name) else {
         return;
     };
-    let pal = world.data.levels[world.level.index].palette;
+    // the palette its frames are baked in for this level (D-V24)
+    let pal = st.palette(world.data.levels[world.level.index].palette as usize) as u16;
     let f = st.facing(o.facing as usize);
     let frame = if sprites
         .get(&o.type_name, f, o.frame as usize, pal)

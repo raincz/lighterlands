@@ -55,24 +55,19 @@ pub fn type_info(kind: u16, class: u16) -> TypeInfo {
         archetype: "prop",
         mount,
         record: RecordLayout::default(),
-        box_frames: &[],
         shadowless_frames: &[],
     };
     match kind {
         0 => prop("upright"), // the party (class 0x8000, but not a monster)
         // railings: a rail in the air on posts, with its shadow drawn below (split in the bake)
         77 => prop("rail"),
-        // furniture rebuilt as boxes: desks (plain, with a computer) and beds; the filing
-        // cabinet's two orientations; the chairs (frames 5 and 6) stay cards, without their
-        // drawn shadow
-        10 => TypeInfo {
-            box_frames: &[0, 1, 2, 3],
-            ..prop("upright")
-        },
-        // its own archetype for the specimen tanks' loop (`behaviour`)
+        // the desks and beds: models (models.rs)
+        10 => prop("upright"),
+        // its own archetype for the specimen tanks' loop (`behaviour`); the filing cabinet
+        // (frames 7, 8) is a model, the chairs (frames 5, 6) stay cards without their drawn
+        // shadow
         7 => TypeInfo {
             archetype: "column",
-            box_frames: &[7, 8],
             shadowless_frames: &[5, 6],
             ..prop("upright")
         },

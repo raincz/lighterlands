@@ -1,0 +1,55 @@
+# Shadoworlds' bed under a duvet (ttable frame 2): one block, mattress, frame and duvet together
+# (the duvet is puffed up: its back edge stands higher than the frame's front, so the block is
+# as high as that edge and the duvet's front slope lands on the upper half of the sides).
+# Taken as the same from behind (src/models.rs for the space).
+format = 1
+name = "ttable_2"
+
+[[model]]
+name = "bed"
+
+[[model.part]]
+name = "bed"
+# the block of samples/shapes (1 x 1 x 1, around the middle of its foot), stretched
+shape = { kind = "mesh", points = [
+    [-0.5, 0.0, 0.5],
+    [0.5, 0.0, 0.5],
+    [0.5, 1.0, 0.5],
+    [-0.5, 1.0, 0.5],
+    [0.5, 0.0, -0.5],
+    [0.5, 1.0, -0.5],
+    [-0.5, 0.0, -0.5],
+    [-0.5, 1.0, -0.5],
+], faces = [
+    { name = "front", polygons = [[0, 1, 2, 3]] },
+    { name = "right", polygons = [[1, 4, 5, 2]] },
+    { name = "back", polygons = [[4, 6, 7, 5]] },
+    { name = "left", polygons = [[6, 0, 3, 7]] },
+    { name = "top", polygons = [[3, 2, 5, 7]] },
+    { name = "bottom", polygons = [[6, 4, 1, 0]] },
+] }
+stretch = [{ along = [1, 0, 0], by = 1.3875 }, { along = [0, 1, 0], by = 0.44 }, { along = [0, 0, 1], by = 0.625 }]
+at = [0.1875, 0, -0.2188]
+
+[[model.picture]]
+name = "view"
+file = "ttable/0_02.png"
+projection = { kind = "linear", origin = [16, 20], x = [16, -8], y = [0, -19.596], z = [16, 8] }
+# the drawn shadow: black and its soft edge where they hang together with the outside, by
+# darkness so it holds in every palette
+filters = [{ kind = "flood", color = [0, 0, 0], near = 72, outline = 1, bridge = 3 }]
+
+[[model.picture]]
+name = "view-180"
+file = "ttable/0_02.png"
+projection = { kind = "linear", origin = [16, 20], x = [16, -8], y = [0, -19.596], z = [16, 8] }
+# the drawn shadow: black and its soft edge where they hang together with the outside, by
+# darkness so it holds in every palette
+filters = [{ kind = "flood", color = [0, 0, 0], near = 72, outline = 1, bridge = 3 }]
+turn = 180
+at = [0.375, 0, -0.4375]
+
+# the thin parts' sides the picture shows only in part: filled from their neighbours
+[[model.face]]
+name = "*"
+fill = ["nearest"]

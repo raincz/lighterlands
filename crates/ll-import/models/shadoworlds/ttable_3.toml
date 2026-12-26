@@ -1,0 +1,79 @@
+# Shadoworlds' bed with a sheet thrown back (ttable frame 3): the bed as one block (mattress and
+# frame), and the part of the sheet that hangs over its foot (-x) to the floor as a block around the
+# bed's end whose outer side leans out, as the sheet flares towards the floor. The back and head
+# end are never drawn: they come from the clean bed of frame 2 seen from behind, not from this
+# frame (that would repeat the stains).
+format = 1
+name = "ttable_3"
+
+[[model]]
+name = "bed"
+
+[[model.part]]
+name = "bed"
+# the block of samples/shapes (1 x 1 x 1, around the middle of its foot), stretched
+shape = { kind = "mesh", points = [
+    [-0.5, 0.0, 0.5],
+    [0.5, 0.0, 0.5],
+    [0.5, 1.0, 0.5],
+    [-0.5, 1.0, 0.5],
+    [0.5, 0.0, -0.5],
+    [0.5, 1.0, -0.5],
+    [-0.5, 0.0, -0.5],
+    [-0.5, 1.0, -0.5],
+], faces = [
+    { name = "front", polygons = [[0, 1, 2, 3]] },
+    { name = "right", polygons = [[1, 4, 5, 2]] },
+    { name = "back", polygons = [[4, 6, 7, 5]] },
+    { name = "left", polygons = [[6, 0, 3, 7]] },
+    { name = "top", polygons = [[3, 2, 5, 7]] },
+    { name = "bottom", polygons = [[6, 4, 1, 0]] },
+] }
+stretch = [{ along = [1, 0, 0], by = 1.3875 }, { along = [0, 1, 0], by = 0.39 }, { along = [0, 0, 1], by = 0.625 }]
+at = [0.18, 0, -0.15]
+
+[[model.part]]
+name = "sheet"
+# the block of samples/shapes with its -x face leaning out (the sheet flares as it hangs to the floor)
+shape = { kind = "mesh", points = [
+    [-0.68, 0, 0.24],
+    [-0.34, 0, 0.24],
+    [-0.34, 0.41, 0.24],
+    [-0.52, 0.41, 0.24],
+    [-0.34, 0, -0.49],
+    [-0.34, 0.41, -0.49],
+    [-0.68, 0, -0.49],
+    [-0.52, 0.41, -0.49],
+], faces = [
+    { name = "front", polygons = [[0, 1, 2, 3]] },
+    { name = "right", polygons = [[1, 4, 5, 2]] },
+    { name = "back", polygons = [[4, 6, 7, 5]] },
+    { name = "left", polygons = [[6, 0, 3, 7]] },
+    { name = "top", polygons = [[3, 2, 5, 7]] },
+    { name = "bottom", polygons = [[6, 4, 1, 0]] },
+] }
+
+[[model.picture]]
+name = "view"
+file = "ttable/0_03.png"
+projection = { kind = "linear", origin = [16, 20], x = [16, -8], y = [0, -19.596], z = [16, 8] }
+# the drawn shadow: black and its soft edge where they hang together with the outside, by
+# darkness so it holds in every palette
+filters = [{ kind = "flood", color = [0, 0, 0], near = 72, outline = 1, bridge = 3 }]
+
+[[model.picture]]
+name = "view-180"
+file = "ttable/0_02.png"
+projection = { kind = "linear", origin = [16, 20], x = [16, -8], y = [0, -19.596], z = [16, 8] }
+# the drawn shadow: black and its soft edge where they hang together with the outside, by
+# darkness so it holds in every palette
+filters = [{ kind = "flood", color = [0, 0, 0], near = 72, outline = 1, bridge = 3 }]
+turn = 180
+at = [0.3675, 0, -0.3688]
+shows = ["bed.back", "bed.right", "sheet.back", "sheet.right"]
+# (frame 2, the bed under a duvet: its front and foot, turned to be the back and head)
+
+# the thin parts' sides the picture shows only in part: filled from their neighbours
+[[model.face]]
+name = "*"
+fill = ["nearest"]

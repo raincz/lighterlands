@@ -6,4 +6,5 @@ pub mod audio;
 pub mod bake;
 pub mod games;
 pub mod media;
+pub mod models;
 pub mod pipeline;

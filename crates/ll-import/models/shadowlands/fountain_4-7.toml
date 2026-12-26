@@ -1,0 +1,92 @@
+# Shadowlands' fountain, frames 4-7 (at x + 0.875, against the y-edge at x = 0.125): as
+# frames 0-3, on the other wall (fountain_0-3.toml).
+format = 1
+name = "fountain_4-7"
+
+[[model]]
+name = "fountain"
+
+[[model.part]]
+name = "basin"
+# a round basin on the floor, its back in the wall
+shape = { kind = "mesh", points = [
+    [0.105, 0.1, 0.2647],
+    [-0.0101, 0.1, 0.3137],
+    [-0.1351, 0.1, 0.3092],
+    [-0.2463, 0.1, 0.2521],
+    [-0.3228, 0.1, 0.1531],
+    [-0.35, 0.1, 0.031],
+    [-0.3228, 0.1, -0.0911],
+    [-0.2463, 0.1, -0.1901],
+    [-0.1351, 0.1, -0.2472],
+    [-0.0101, 0.1, -0.2517],
+    [0.105, 0.1, -0.2027],
+    [0.105, 0, 0.2647],
+    [-0.0101, 0, 0.3137],
+    [-0.1351, 0, 0.3092],
+    [-0.2463, 0, 0.2521],
+    [-0.3228, 0, 0.1531],
+    [-0.35, 0, 0.031],
+    [-0.3228, 0, -0.0911],
+    [-0.2463, 0, -0.1901],
+    [-0.1351, 0, -0.2472],
+    [-0.0101, 0, -0.2517],
+    [0.105, 0, -0.2027],
+], faces = [
+    { name = "s0", polygons = [[12, 11, 0, 1]] },
+    { name = "s1", polygons = [[13, 12, 1, 2]] },
+    { name = "s2", polygons = [[14, 13, 2, 3]] },
+    { name = "s3", polygons = [[15, 14, 3, 4]] },
+    { name = "s4", polygons = [[16, 15, 4, 5]] },
+    { name = "s5", polygons = [[17, 16, 5, 6]] },
+    { name = "s6", polygons = [[18, 17, 6, 7]] },
+    { name = "s7", polygons = [[19, 18, 7, 8]] },
+    { name = "s8", polygons = [[20, 19, 8, 9]] },
+    { name = "s9", polygons = [[21, 20, 9, 10]] },
+    { name = "top", polygons = [[10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0]] },
+] }
+
+[[model.part]]
+name = "shell"
+# the small bowl on the wall under the spout: half a shallow frustum
+shape = { kind = "mesh", points = [
+    [0.105, 0.551, 0.2075],
+    [0.0275, 0.551, 0.1867],
+    [-0.0292, 0.551, 0.13],
+    [-0.05, 0.551, 0.0525],
+    [-0.0292, 0.551, -0.025],
+    [0.0275, 0.551, -0.0817],
+    [0.105, 0.551, -0.1025],
+    [0.105, 0.491, 0.1325],
+    [0.065, 0.491, 0.1218],
+    [0.0357, 0.491, 0.0925],
+    [0.025, 0.491, 0.0525],
+    [0.0357, 0.491, 0.0125],
+    [0.065, 0.491, -0.0168],
+    [0.105, 0.491, -0.0275],
+], faces = [
+    { name = "s0", polygons = [[8, 7, 0, 1]] },
+    { name = "s1", polygons = [[9, 8, 1, 2]] },
+    { name = "s2", polygons = [[10, 9, 2, 3]] },
+    { name = "s3", polygons = [[11, 10, 3, 4]] },
+    { name = "s4", polygons = [[12, 11, 4, 5]] },
+    { name = "s5", polygons = [[13, 12, 5, 6]] },
+    { name = "top", polygons = [[6, 5, 4, 3, 2, 1, 0]] },
+] }
+
+[[model.part]]
+name = "wall"
+# the spout, its frame and the falling water, drawn flat to the view: laid on the wall
+shape = { kind = "mesh", points = [
+    [0.105, 0, -0.24],
+    [0.105, 0, 0.34],
+    [0.105, 1.54, 0.34],
+    [0.105, 1.54, -0.24],
+], faces = [
+    { name = "front", polygons = [[0, 1, 2, 3]] },
+] }
+
+[[model.picture]]
+name = "view"
+frames = ["fountain/0_04.png", "fountain/0_05.png", "fountain/0_06.png", "fountain/0_07.png"]
+projection = { kind = "linear", origin = [6, 28], x = [16, -8], y = [0, -19.596], z = [16, 8] }

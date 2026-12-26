@@ -1,0 +1,54 @@
+# Shadoworlds' cabinet (tcolumn frame 7): one block, the wide side with the dark opening
+# to the front (+z). Taken as the same from behind (the frame once more, about the block's middle),
+# as its back and far end are never drawn (src/models.rs for the space).
+format = 1
+name = "tcolumn_7"
+
+[[model]]
+name = "cabinet"
+
+[[model.part]]
+name = "body"
+# the block of samples/shapes (1 x 1 x 1, around the middle of its foot), stretched
+shape = { kind = "mesh", points = [
+    [-0.5, 0.0, 0.5],
+    [0.5, 0.0, 0.5],
+    [0.5, 1.0, 0.5],
+    [-0.5, 1.0, 0.5],
+    [0.5, 0.0, -0.5],
+    [0.5, 1.0, -0.5],
+    [-0.5, 0.0, -0.5],
+    [-0.5, 1.0, -0.5],
+], faces = [
+    { name = "front", polygons = [[0, 1, 2, 3]] },
+    { name = "right", polygons = [[1, 4, 5, 2]] },
+    { name = "back", polygons = [[4, 6, 7, 5]] },
+    { name = "left", polygons = [[6, 0, 3, 7]] },
+    { name = "top", polygons = [[3, 2, 5, 7]] },
+    { name = "bottom", polygons = [[6, 4, 1, 0]] },
+] }
+stretch = [{ along = [1, 0, 0], by = 0.5625 }, { along = [0, 1, 0], by = 1.3013 }, { along = [0, 0, 1], by = 0.4375 }]
+at = [-0.0938, 0, 0.0938]
+
+[[model.picture]]
+name = "view"
+file = "tcolumn/0_07.png"
+projection = { kind = "linear", origin = [8, 28], x = [16, -8], y = [0, -19.596], z = [16, 8] }
+# the drawn shadow: black and its soft edge where they hang together with the outside, by
+# darkness so it holds in every palette
+filters = [{ kind = "flood", color = [0, 0, 0], near = 72, outline = 1, bridge = 3 }]
+
+[[model.picture]]
+name = "view-180"
+file = "tcolumn/0_07.png"
+projection = { kind = "linear", origin = [8, 28], x = [16, -8], y = [0, -19.596], z = [16, 8] }
+# the drawn shadow: black and its soft edge where they hang together with the outside, by
+# darkness so it holds in every palette
+filters = [{ kind = "flood", color = [0, 0, 0], near = 72, outline = 1, bridge = 3 }]
+turn = 180
+at = [-0.1875, 0, 0.1875]
+
+# the thin parts' sides the picture shows only in part: filled from their neighbours
+[[model.face]]
+name = "*"
+fill = ["nearest"]

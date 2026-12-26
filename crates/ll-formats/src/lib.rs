@@ -109,7 +109,15 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// 58 = Shadoworlds' UI font cut a byte later (each glyph's own 8 rows); its black wall
 ///      screens (type 38) are nutrient dispensers: archetype `dispenser`, `uses: refill`,
 ///      their picture looping.
-pub const BAKE_FORMAT: u32 = 58;
+/// 59 = objects rebuilt by a committed model with the impure library (ll-import `models.rs`):
+///      frames carry `faces`, baked as `.faceN` images (Shadowlands' table first).
+/// 60 = object frames only in the palettes they differ in visibly among those they meet
+///      (D-V24; carried items in one, D-V25): `palettes` per type maps each level palette
+///      to the baked one.
+/// 61 = the one-off 3D fits are gone (box, stairs wedge, altar float and floor parts,
+///      fountain floor part): those objects are models; no `box`, `wedge`, `float`,
+///      `floor_part` in sprites.json, no `box` mount.
+pub const BAKE_FORMAT: u32 = 61;
 
 pub(crate) fn be32(d: &[u8], off: usize) -> Result<u32> {
     d.get(off..off + 4)

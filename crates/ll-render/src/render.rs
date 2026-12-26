@@ -1379,15 +1379,12 @@ fn build_world_mesh(world: &World, wall_rows: &[u32; 16]) -> (Vec<WorldVertex>, 
             });
         }
     };
-    const NO_HOLE: [f32; 4] = [0.0, 0.0, 1.0, 0.0];
-    // Tall stairs (see build_sprites):
-    // - the doorway is cut through its real wall, a window seen from outside;
-    // - the far side of the ramp gets a stone-wall triangle where no real wall stands
-    //   (one-sided: only seen from outside);
-    // - in the cutaway the stairs become an orange wireframe of the ramp's three rectangles
-    //   (slope, back, base) over a black floor.
+    // (walls carry nothing in aux; it was the old stairs' doorway window)
+    const NO_HOLE: [f32; 4] = [0.0; 4];
+    // Tall stairs (models: `model_stairs`): their doorway is a face of their own just in front
+    // of the wall, and their far side is modelled, so the walls need nothing; in the cutaway
+    // they become an orange wireframe of their steps over a black floor.
     let mut walls = Vec::new();
-    let mut holes = std::collections::HashMap::new(); // (x, y, is_west) → window
     let mut stairs_cells = std::collections::HashSet::new();
     for o in &lvl.objects {
         let Some(Some(st)) = world.data.sprites.get(&o.type_name) else {
@@ -1400,143 +1397,50 @@ fn build_world_mesh(world: &World, wall_rows: &[u32; 16]) -> (Vec<WorldVertex>, 
         else {
             continue;
         };
-        let Some(wd) = &info.wedge else { continue };
-        let (x, y) = (o.x / CELL, o.y / CELL);
-        stairs_cells.insert((x, y));
-        let tile = |x, y| lvl.tile(x, y);
-        let px = S * PITCH.cos();
-        let hgt = wd.rise_px / px;
-        let (fx, fz) = (x as f32, y as f32);
-        let centre = [0.0, 0.0, fx + 0.5, fz + 0.5];
-        let (d0, d1) = (wd.door_cols[0] as f32 / 16.0, wd.door_cols[1] as f32 / 16.0);
-        let window = [fx + fz + d0, fx + fz + d1, hgt, wd.door_top_px / px];
-        let tri = |out: &mut Vec<WorldVertex>, p: [Vec3; 3], slot: u8| {
-            let rows = wall_rows[slot as usize];
-            let top = wall_height(rows);
-            let nrm = face_normal(p[0], p[1], p[2]);
-            for (i, q) in p.iter().enumerate() {
-                // uv.x along the edge (any consistent direction), uv.y from the wall top
-                let u = [0.0, 1.0, 1.0][i];
-                out.push(WorldVertex {
-                    pos: q.to_array(),
-                    uv: [u, 1.0 - q.y / top],
-                    info: [slot as f32, 2.0, rows as f32 / WALL_H as f32],
-                    aux: centre,
-                    nrm,
-                });
-            }
-        };
-        // wireframe faces: uv in world units (u across 0..1, v along 0..ext), info.z = ext
-        let slope = (1.0 + hgt * hgt).sqrt();
-        let base_y = 0.003;
-        let wire = |out: &mut Vec<WorldVertex>, p: [Vec3; 4], ext: f32| {
+        if let (Some(faces), Some(mirror)) = (&info.faces, model_stairs(o, info)) {
+            // the wireframe: the outline of each tread and riser where the faces are drawn,
+            // and of the cell on the floor; not the sides (their stepped outline is the
+            // treads' and risers' edges) nor the doorway (it goes with its cut wall)
+            let (x, y) = (o.x / CELL, o.y / CELL);
+            stairs_cells.insert((x, y));
+            let (ox, oz) = (o.x as f32 / CELL as f32, o.y as f32 / CELL as f32);
+            let (dx, dz) = faces_in_cell(world, ox, oz, faces);
+            let at = Vec3::new(ox + dx, 0.0, oz + dz);
+            // (thin lines: a step is a fraction of a cell high)
+            let centre = [0.03, 0.0, x as f32 + 0.5, y as f32 + 0.5];
+            let top = faces.iter().map(|fc| fc.origin[1]).fold(f32::MIN, f32::max);
+            let (fx, fz) = (x as f32, y as f32);
+            let base = [
+                [fx, fz],
+                [fx, fz + 1.0],
+                [fx + 1.0, fz + 1.0],
+                [fx + 1.0, fz],
+            ]
+            .map(|[a, b]| Vec3::new(a, 0.003, b));
             quad(
-                out,
-                p,
-                [[0.0, 0.0], [1.0, 0.0], [1.0, ext], [0.0, ext]],
-                [0.0, 3.0, ext],
+                &mut walls,
+                base,
+                [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                [0.0, 3.0, 1.0],
                 centre,
             );
-        };
-        if wd.mirror {
-            // doorway on the east wall (west edge of x+1), window along z from y;
-            // far side on the north edge; climbs towards +X
-            holes.insert(
-                (x + 1, y, true),
-                [window[0] + 1.0, window[1] + 1.0, window[2], window[3]],
-            );
-            let slot = tile(x + 1, y).and_then(|t| t.west).unwrap_or(0);
-            if tile(x, y).is_some_and(|t| t.north.is_none()) {
-                // counter-clockwise seen from the north (−Z)
-                tri(
+            for fc in faces.iter().filter(|fc| fc.origin[1] < top) {
+                let [o0, r, d] = [fc.origin, fc.right, fc.down].map(Vec3::from);
+                let side = r.cross(d).normalize_or_zero();
+                if (if mirror { side.z } else { side.x }).abs() > 0.5 {
+                    continue;
+                }
+                let ext = d.length();
+                let p = [o0, o0 + r, o0 + r + d, o0 + d].map(|q| at + q);
+                quad(
                     &mut walls,
-                    [
-                        Vec3::new(fx + 1.0, 0.0, fz),
-                        Vec3::new(fx, 0.0, fz),
-                        Vec3::new(fx + 1.0, hgt, fz),
-                    ],
-                    slot,
+                    p,
+                    [[0.0, 0.0], [1.0, 0.0], [1.0, ext], [0.0, ext]],
+                    [0.0, 3.0, ext],
+                    centre,
                 );
             }
-            let (x0, x1, z0, z1) = (fx, fx + 1.0, fz, fz + 1.0);
-            wire(
-                &mut walls,
-                [
-                    Vec3::new(x0, base_y, z0),
-                    Vec3::new(x0, base_y, z1),
-                    Vec3::new(x1, base_y, z1),
-                    Vec3::new(x1, base_y, z0),
-                ],
-                1.0,
-            );
-            wire(
-                &mut walls,
-                [
-                    Vec3::new(x1, 0.0, z0),
-                    Vec3::new(x1, 0.0, z1),
-                    Vec3::new(x1, hgt, z1),
-                    Vec3::new(x1, hgt, z0),
-                ],
-                hgt,
-            );
-            wire(
-                &mut walls,
-                [
-                    Vec3::new(x0, 0.0, z0),
-                    Vec3::new(x0, 0.0, z1),
-                    Vec3::new(x1, hgt, z1),
-                    Vec3::new(x1, hgt, z0),
-                ],
-                slope,
-            );
-        } else {
-            // doorway on the north wall, window along x from x; far side on the east edge
-            // (west of x+1); climbs towards −Z
-            holes.insert((x, y, false), window);
-            let slot = tile(x, y).and_then(|t| t.north).unwrap_or(0);
-            if tile(x + 1, y).is_some_and(|t| t.west.is_none()) {
-                // counter-clockwise seen from the east (+X)
-                tri(
-                    &mut walls,
-                    [
-                        Vec3::new(fx + 1.0, 0.0, fz + 1.0),
-                        Vec3::new(fx + 1.0, 0.0, fz),
-                        Vec3::new(fx + 1.0, hgt, fz),
-                    ],
-                    slot,
-                );
-            }
-            let (x0, x1, z0, z1) = (fx, fx + 1.0, fz, fz + 1.0);
-            wire(
-                &mut walls,
-                [
-                    Vec3::new(x0, base_y, z1),
-                    Vec3::new(x1, base_y, z1),
-                    Vec3::new(x1, base_y, z0),
-                    Vec3::new(x0, base_y, z0),
-                ],
-                1.0,
-            );
-            wire(
-                &mut walls,
-                [
-                    Vec3::new(x0, 0.0, z0),
-                    Vec3::new(x1, 0.0, z0),
-                    Vec3::new(x1, hgt, z0),
-                    Vec3::new(x0, hgt, z0),
-                ],
-                hgt,
-            );
-            wire(
-                &mut walls,
-                [
-                    Vec3::new(x0, 0.0, z1),
-                    Vec3::new(x1, 0.0, z1),
-                    Vec3::new(x1, hgt, z0),
-                    Vec3::new(x0, hgt, z0),
-                ],
-                slope,
-            );
+            continue;
         }
     }
     let mut floors = Vec::with_capacity((lvl.width * lvl.height * 6 + 6) as usize);
@@ -1600,7 +1504,7 @@ fn build_world_mesh(world: &World, wall_rows: &[u32; 16]) -> (Vec<WorldVertex>, 
                     ],
                     [[1.0, 0.0], [0.0, 0.0], [0.0, 1.0], [1.0, 1.0]],
                     [s as f32, 1.0, rows as f32 / WALL_H as f32],
-                    *holes.get(&(x, y, false)).unwrap_or(&NO_HOLE),
+                    NO_HOLE,
                 );
             }
             if let Some(s) = t.west {
@@ -1616,7 +1520,7 @@ fn build_world_mesh(world: &World, wall_rows: &[u32; 16]) -> (Vec<WorldVertex>, 
                     ],
                     [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
                     [s as f32, 1.0, rows as f32 / WALL_H as f32],
-                    *holes.get(&(x, y, true)).unwrap_or(&NO_HOLE),
+                    NO_HOLE,
                 );
             }
         }
@@ -2016,212 +1920,52 @@ fn build_sprites(
             ]
         };
         let x0 = info.x_off as f32;
-        // Tall stairs: a wedge of three pieces with real depth (see `ll_formats::iso::stairs_wedge`):
-        // the ramp through the inverse projection onto its plane (mode 8/9, rise in extra.y),
-        // the doorway and the side straightened on their walls. Seen from behind, the ramp is
-        // solid black (keep 3); the doorway (keep 4) and side (keep 5) are see-through. The
-        // side's depth is pushed back so the ramp always wins where they meet.
-        if let Some(wd) = &info.wedge {
-            let (cx, cy) = ((o.x / CELL) as f32, (o.y / CELL) as f32);
-            // in the cutaway the world mesh draws the stairs as a wireframe instead
-            if cut.stairs(cx as i32, cy as i32) {
+        // Objects rebuilt by a model (ll-import `models.rs`): each face a textured
+        // parallelogram in the object's space (mode 16), real depth, kept in the cutaway as
+        // the furniture's old boxes were; moved into the cell where a wall would cut it (so the
+        // stairs' doorway stands just in front of its wall). Tall stairs whose doorway wall
+        // is cut are left to the world mesh's wireframe, as the old wedge was: their doorway would
+        // stand there as a piece of the wall that was cut away.
+        if let Some(faces) = &info.faces {
+            if model_stairs(o, info).is_some() && cut.stairs(o.x / CELL, o.y / CELL) {
                 continue;
             }
-            let key = |v| img.frames.get(&(o.type_name.clone(), f, fi, v));
-            if let (Some(rr), Some(re), Some(rs)) =
-                (key(Variant::Ramp), key(Variant::Entry), key(Variant::Side))
-            {
-                let (ox, oy) = (o.x as f32 / CELL as f32, o.y as f32 / CELL as f32);
-                let y_bottom = -(info.y_off as f32);
-                out.push(SpriteInstance {
-                    fx: [0.0; 4],
-                    bounds: [0.0; 4],
-                    light: [0.0; 4],
-                    motion: [0.0; 4],
-                    anchor: [ox, 0.0, oy],
-                    rect: [x0, y_bottom, x0 + info.w as f32, y_bottom + info.h as f32],
-                    uvr: uv(rr),
-                    extra: [tint, wd.rise_px, if wd.mirror { 9.0 } else { 8.0 }, 3.0],
-                });
-                // (mode, anchor, offset off the wall into the cell) for doorway and side
-                let (entry, side) = if wd.mirror {
-                    (
-                        (5.0, [cx + 1.0, 0.0, cy], -0.012),
-                        (4.0, [cx, 0.0, cy + 1.0], -0.004),
-                    )
+            // a model on a wall (altar, fountain) goes with its wall when the cutaway takes
+            // it, as wall decals do (the shader's `decal_cut`: odd modes stand along Z)
+            if o.mount == Mount::Wall
+                && let (mode @ 2..=7, a, _) = placement(o, false)
+                && if mode & 1 == 1 {
+                    cut.edge(a[0].round() as i32, a[2].floor() as i32, true)
                 } else {
-                    ((4.0, [cx, 0.0, cy], 0.012), (5.0, [cx, 0.0, cy], 0.004))
-                };
-                for ((mode, anchor, off), face, r, keep) in
-                    [(entry, &wd.entry, re, 4.0), (side, &wd.side, rs, 5.0)]
-                {
-                    out.push(SpriteInstance {
-                        fx: [0.0; 4],
-                        bounds: [0.0; 4],
-                        light: [0.0; 4],
-                        motion: [0.0; 4],
-                        anchor,
-                        rect: [0.0, face.top_px - face.h as f32, face.w as f32, face.top_px],
-                        uvr: uv(r),
-                        extra: [tint, off, mode, keep],
-                    });
+                    cut.edge(a[0].floor() as i32, a[2].round() as i32, false)
                 }
+            {
                 continue;
             }
-        }
-        // Parts on the floor in front of a wall object (fountain basin, altar shadow): laid on
-        // the floor from the object's own position, like floor decals.
-        let (ox, oz) = (o.x as f32 / CELL as f32, o.y as f32 / CELL as f32);
-        let full_rect = [
-            x0,
-            -(info.y_off as f32),
-            x0 + info.w as f32,
-            -(info.y_off as f32) + info.h as f32,
-        ];
-        // Furniture boxes (see `ll_sim::data::BoxPart`): the top face as a rectangle over the
-        // footprint (mode 15), the two sides the original shows straightened onto their planes (modes 4
-        // and 5), the two it never shows as copies on the opposite planes (seen from outside
-        // they are mirrored, as a symmetric piece of furniture looks), and what stands on the
-        // top as a flat picture at its base, facing the original view (mode 14): it never
-        // turns with the camera, so it can't come apart. The drawn shadow is gone.
-        if let Some(bx) = &info.boxed
-            && o.mount == Mount::Box
-        {
-            let key = |v| img.frames.get(&(o.type_name.clone(), f, fi, v));
-            if let (Some(rt), Some(rz), Some(rx)) = (
-                key(Variant::BoxTop),
-                key(Variant::BoxSideZ),
-                key(Variant::BoxSideX),
-            ) {
-                let (cx, cz) = (bx.centre[0], bx.centre[1]);
-                let (ex, ez) = (bx.half[0], bx.half[1]);
-                let ht = bx.height_px;
-                // keep the box inside the object's cell where it has a wall: a box fitted to the
-                // drawn pixels can reach a little past it (a cabinet against a wall), so the whole
-                // box moves in by the overshoot
-                let (cellx, cellz) = (ox.floor(), oz.floor());
-                let lvl = &world.level;
-                let wall = |x: i32, z: i32, west: bool| {
-                    lvl.tile(x, z).is_some_and(|t| {
-                        if west {
-                            t.west.is_some()
-                        } else {
-                            t.north.is_some()
-                        }
-                    })
+            let (ox, oz) = (o.x as f32 / CELL as f32, o.y as f32 / CELL as f32);
+            let (dx, dz) = faces_in_cell(world, ox, oz, faces);
+            for (k, fc) in faces.iter().enumerate() {
+                let Some(r) = img
+                    .frames
+                    .get(&(o.type_name.clone(), f, fi, Variant::Face(k as u8)))
+                else {
+                    continue;
                 };
-                let (ci, cj) = (cellx as i32, cellz as i32);
-                const INSET: f32 = 0.02;
-                let push = |lo: f32, hi: f32, cell: f32, wall_lo: bool, wall_hi: bool| {
-                    if wall_hi && hi > cell + 1.0 - INSET {
-                        cell + 1.0 - INSET - hi
-                    } else if wall_lo && lo < cell + INSET {
-                        cell + INSET - lo
-                    } else {
-                        0.0
-                    }
-                };
-                let dx = push(
-                    ox + cx - ex,
-                    ox + cx + ex,
-                    cellx,
-                    wall(ci, cj, true),
-                    wall(ci + 1, cj, true),
-                );
-                let dz = push(
-                    oz + cz - ez,
-                    oz + cz + ez,
-                    cellz,
-                    wall(ci, cj, false),
-                    wall(ci, cj + 1, false),
-                );
-                let (ox, oz) = (ox + dx, oz + dz);
-                // the top: a rectangle over the footprint at the top's height (mode 15)
+                let [ax, ay, az] = fc.origin;
                 out.push(SpriteInstance {
                     fx: [0.0; 4],
                     bounds: [0.0; 4],
                     light: [0.0; 4],
-                    motion: [0.0; 4],
-                    anchor: [ox + cx - ex, 0.0, oz + cz - ez],
-                    rect: [0.0, 0.0, 2.0 * ex, 2.0 * ez],
-                    uvr: uv(rt),
-                    extra: [tint, ht, 15.0, 0.0],
+                    motion: [0.0, fc.down[0], fc.down[1], fc.down[2]],
+                    anchor: [ox + dx + ax, ay, oz + dz + az],
+                    rect: [fc.right[0], fc.right[1], fc.right[2], 0.0],
+                    uvr: uv(r),
+                    extra: [tint, 0.0, 16.0, 1.0],
                 });
-                let wcols = info.w as f32;
-                let side_rect = [0.0, ht - bx.rows as f32, wcols, ht];
-                let xs = x0 / 16.0;
-                // each side twice: its slab on the top's edge, its legs `inset` in under the
-                // top's overhang; the shown side, and its copy on the opposite plane (whose legs
-                // leave out the corner the other shown side has: one leg per corner)
-                let (slab_z, slab_x) = (key(Variant::BoxSlabZ), key(Variant::BoxSlabX));
-                let (copy_z, copy_x) = (
-                    key(Variant::BoxSideZCopy).or(Some(rz)),
-                    key(Variant::BoxSideXCopy).or(Some(rx)),
-                );
-                for ([ix, iz], (z_shown, z_copy), (x_shown, x_copy)) in [
-                    ([0.0, 0.0], (slab_z, slab_z), (slab_x, slab_x)),
-                    (bx.inset, (Some(rz), copy_z), (Some(rx), copy_x)),
-                ] {
-                    let (sx_, sz_) = (ex - ix, ez - iz);
-                    // along map z: the shown face on the plane x = cx − sx_ (screen column X
-                    // is z = X/16 − that plane's x), its copy at cx + sx_ over the same z
-                    let z0 = xs - (cx - sx_);
-                    for (px, img_) in [(cx - sx_, z_shown), (cx + sx_, z_copy)] {
-                        if let Some(r) = img_ {
-                            out.push(SpriteInstance {
-                                fx: [0.0; 4],
-                                bounds: [0.0; 4],
-                                light: [0.0; 4],
-                                motion: [0.0; 4],
-                                anchor: [ox + px, 0.0, oz + z0],
-                                rect: side_rect,
-                                uvr: uv(r),
-                                extra: [tint, 0.0, 5.0, 1.0],
-                            });
-                        }
-                    }
-                    // along map x: the shown face on z = cz + sz_ (x = X/16 − that plane's
-                    // z), its copy at cz − sz_ over the same x
-                    let x0 = xs - (cz + sz_);
-                    for (pz, img_) in [(cz + sz_, x_shown), (cz - sz_, x_copy)] {
-                        if let Some(r) = img_ {
-                            out.push(SpriteInstance {
-                                fx: [0.0; 4],
-                                bounds: [0.0; 4],
-                                light: [0.0; 4],
-                                motion: [0.0; 4],
-                                anchor: [ox + x0, 0.0, oz + pz],
-                                rect: side_rect,
-                                uvr: uv(r),
-                                extra: [tint, 0.0, 4.0, 1.0],
-                            });
-                        }
-                    }
-                }
-                if let (Some([bx_, bz_]), Some(ra)) = (bx.above, key(Variant::BoxAbove)) {
-                    // re-anchored at its base: the base's screen offset from the object is
-                    // (16(x + z), 8(x − z)) up
-                    let (sx, sy) = (16.0 * (bx_ + bz_), 8.0 * (bx_ - bz_));
-                    let r0 = Camera::new().right();
-                    out.push(SpriteInstance {
-                        fx: [0.0; 4],
-                        bounds: [0.0; 4],
-                        light: [0.0; 4],
-                        motion: [0.0, 0.0, r0.x, r0.z],
-                        anchor: [ox + bx_, 0.0, oz + bz_],
-                        rect: [
-                            full_rect[0] - sx,
-                            full_rect[1] - sy,
-                            full_rect[2] - sx,
-                            full_rect[3] - sy,
-                        ],
-                        uvr: uv(ra),
-                        extra: [tint, 0.0, 14.0, 0.0],
-                    });
-                }
-                continue;
             }
+            continue;
         }
+        let (ox, oz) = (o.x as f32 / CELL as f32, o.y as f32 / CELL as f32);
         // Railings: the rail as pipes along its runs (mode 12, a camera-facing ribbon with the
         // pipe's cross-section, so it looks round from any side), their shadows as black strips
         // on the floor (mode 13), and each post as an upright card standing on its own foot,
@@ -2323,49 +2067,6 @@ fn build_sprites(
                 }
                 continue;
             }
-        }
-        if info.floor_part
-            && let Some(r) = img
-                .frames
-                .get(&(o.type_name.clone(), f, fi, Variant::Floor))
-        {
-            out.push(SpriteInstance {
-                fx: [0.0; 4],
-                bounds: [0.0; 4],
-                light: [0.0; 4],
-                motion: [0.0; 4],
-                anchor: [ox, 0.0, oz],
-                rect: full_rect,
-                uvr: uv(r),
-                // a layer above floor fixtures, as before (0.004)
-                extra: [tint, 0.002, 1.0, 0.0],
-            });
-        }
-        // A floating object (the altar's fire bowl): upright above the floor point under its
-        // shadow, re-anchored there (its original screen offset (16(dx+dz), 8(dx−dz)), y up).
-        if let Some(fp) = &info.float_part {
-            if let Some(r) = img
-                .frames
-                .get(&(o.type_name.clone(), f, fi, Variant::Float))
-            {
-                let (sx, sy) = (16.0 * (fp.dx + fp.dz), 8.0 * (fp.dx - fp.dz));
-                out.push(SpriteInstance {
-                    fx: [0.0; 4],
-                    bounds: [0.0; 4],
-                    light: [0.0; 4],
-                    motion: [0.0; 4],
-                    anchor: [ox + fp.dx, 0.0, oz + fp.dz],
-                    rect: [
-                        full_rect[0] - sx,
-                        full_rect[1] - sy,
-                        full_rect[2] - sx,
-                        full_rect[3] - sy,
-                    ],
-                    uvr: uv(r),
-                    extra: [tint, 0.02, 0.0, 0.0],
-                });
-            }
-            continue;
         }
         // The wall an object hangs on comes from its position (placement); if its frame has a
         // straightened copy whose slant agrees, draw that as a plain rectangle on the wall.
@@ -2585,6 +2286,84 @@ const DANGER_RING: f32 = 9.0;
 /// emitters (lit torches, spell objects in flight, glowing marks) are drawn unlit, so they
 /// show in the dark as their light does. Objects on a wall, doors included, read the cell
 /// on the side the wall is seen from, as the wall does.
+/// How far to move something at (ox, oz) whose footprint spans `lo`..`hi` (cells, from the
+/// object) so that it stays inside the object's cell where that cell has a wall: a shape
+/// fitted to the drawn pixels can reach a little past it (a cabinet against a wall).
+fn keep_in_cell(world: &World, ox: f32, oz: f32, lo: [f32; 2], hi: [f32; 2]) -> (f32, f32) {
+    const INSET: f32 = 0.02;
+    let (cellx, cellz) = (ox.floor(), oz.floor());
+    let (ci, cj) = (cellx as i32, cellz as i32);
+    let wall = |x: i32, z: i32, west: bool| {
+        world.level.tile(x, z).is_some_and(|t| {
+            if west {
+                t.west.is_some()
+            } else {
+                t.north.is_some()
+            }
+        })
+    };
+    let push = |lo: f32, hi: f32, cell: f32, wall_lo: bool, wall_hi: bool| {
+        if wall_hi && hi > cell + 1.0 - INSET {
+            cell + 1.0 - INSET - hi
+        } else if wall_lo && lo < cell + INSET {
+            cell + INSET - lo
+        } else {
+            0.0
+        }
+    };
+    (
+        push(
+            ox + lo[0],
+            ox + hi[0],
+            cellx,
+            wall(ci, cj, true),
+            wall(ci + 1, cj, true),
+        ),
+        push(
+            oz + lo[1],
+            oz + hi[1],
+            cellz,
+            wall(ci, cj, false),
+            wall(ci, cj + 1, false),
+        ),
+    )
+}
+
+/// `keep_in_cell` for a model's faces (`FacePart`, from the object at (ox, oz)): their
+/// footprint is that of all their corners.
+fn faces_in_cell(world: &World, ox: f32, oz: f32, faces: &[ll_sim::data::FacePart]) -> (f32, f32) {
+    let corners = faces.iter().flat_map(|fc| {
+        let [o0, r, d] = [fc.origin, fc.right, fc.down];
+        [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]]
+            .map(|[a, b]| [o0[0] + a * r[0] + b * d[0], o0[2] + a * r[2] + b * d[2]])
+    });
+    let (lo, hi) = corners.fold(([f32::MAX; 2], [f32::MIN; 2]), |(lo, hi), [x, z]| {
+        ([lo[0].min(x), lo[1].min(z)], [hi[0].max(x), hi[1].max(z)])
+    });
+    keep_in_cell(world, ox, oz, lo, hi)
+}
+
+/// Tall stairs rebuilt by a model (ll-import `models.rs`): which wall their doorway is in:
+/// false the north wall of their cell (climbing −Z),
+/// true the east wall (climbing +X, the mirrored frame). Read off the model's shape, so a
+/// model needs no data of its own: the doorway is the face reaching highest, and it stands
+/// on that cell edge (the object's point is its cell's middle). None for anything else, such
+/// as the low stairs lying on the floor.
+pub(crate) fn model_stairs(o: &ll_sim::Object, info: &ll_sim::data::FrameInfo) -> Option<bool> {
+    if o.arch != ll_sim::Archetype::Stairs {
+        return None;
+    }
+    let door = (info.faces.as_ref()?.iter()).max_by(|a, b| a.origin[1].total_cmp(&b.origin[1]))?;
+    let mid = |k: usize| door.origin[k] + 0.5 * (door.right[k] + door.down[k]);
+    if (mid(2) + 0.5).abs() < 0.05 && door.right[2].abs() < 1e-3 {
+        Some(false)
+    } else if (mid(0) - 0.5).abs() < 0.05 && door.right[0].abs() < 1e-3 {
+        Some(true)
+    } else {
+        None
+    }
+}
+
 fn sprite_light(o: &ll_sim::Object) -> [f32; 4] {
     let shining = (o.lit && o.glow.is_some() && !o.beh.creature) || o.beh.spell_effect.is_some();
     // on a wall: the shader reads the side it is seen from, across the nearest wall line
@@ -2653,7 +2432,7 @@ fn placement(o: &ll_sim::Object, lies_flat: bool) -> (u32, [f32; 3], f32) {
             return (3, [x.round(), 0.0, y], 0.0);
         }
     }
-    // frames that lie flat (low, descending stairs; tall ones are a wedge, drawn elsewhere)
+    // frames that lie flat (low, descending stairs; tall ones are models, drawn elsewhere)
     let flat = o.mount == Mount::Floor || lies_flat;
     if flat {
         // cell-centred floor decals, clipped to their cell (mode 10): the image's edge pixels
