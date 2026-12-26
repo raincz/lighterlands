@@ -1911,6 +1911,15 @@ fn build_sprites(
         let Some(Some(info)) = frames.get(fi) else {
             continue;
         };
+        // The low (descending) stairs show one of their two pictures, down-left or down-right
+        // on screen, turned with the view (`low_stairs_shown`, mode 11).
+        let (fi, info) = match (o.arch == ll_sim::Archetype::Stairs && info.lies_flat)
+            .then(|| low_stairs_shown((o.frame & 3) as usize, cam))
+            .and_then(|s| Some((s, frames.get(s)?.as_ref()?)))
+        {
+            Some(si) => si,
+            None => (fi, info),
+        };
         let uv = |r: &[u32; 4]| {
             [
                 r[0] as f32 / aw,
@@ -1944,13 +1953,41 @@ fn build_sprites(
             }
             let (ox, oz) = (o.x as f32 / CELL as f32, o.y as f32 / CELL as f32);
             let (dx, dz) = faces_in_cell(world, ox, oz, faces);
+            // Tall stairs: the doorway's painting shows the flight going on up the wall, to the
+            // left on screen (frame 0, climbing north) or to the right (frame 1, climbing east).
+            // When the view turns the climb the other way on screen, the doorway shows the other
+            // frame's painting, so the painted flight always continues the steps.
+            let door_swap = model_stairs(o, info).and_then(|mirror| {
+                let r = cam.right();
+                let climb = if mirror { r.x } else { -r.z };
+                if (climb > 0.0) == mirror {
+                    return None;
+                }
+                let other = frames.get(fi ^ 1)?.as_ref()?;
+                let (own, theirs) = (door_face(info)?, door_face(other)?);
+                let rect = img.frames.get(&(
+                    o.type_name.clone(),
+                    f,
+                    fi ^ 1,
+                    Variant::Face(theirs as u8),
+                ))?;
+                Some((own, *rect))
+            });
             for (k, fc) in faces.iter().enumerate() {
-                let Some(r) = img
+                let Some(mut r) = img
                     .frames
                     .get(&(o.type_name.clone(), f, fi, Variant::Face(k as u8)))
+                    .copied()
                 else {
                     continue;
                 };
+                let mut flip = false;
+                if let Some((own, other)) = door_swap
+                    && own == k
+                {
+                    r = other;
+                    flip = DOOR_SWAP_FLIP;
+                }
                 let [ax, ay, az] = fc.origin;
                 out.push(SpriteInstance {
                     fx: [0.0; 4],
@@ -1959,7 +1996,14 @@ fn build_sprites(
                     motion: [0.0, fc.down[0], fc.down[1], fc.down[2]],
                     anchor: [ox + dx + ax, ay, oz + dz + az],
                     rect: [fc.right[0], fc.right[1], fc.right[2], 0.0],
-                    uvr: uv(r),
+                    uvr: {
+                        let [u0, v0, u1, v1] = uv(&r);
+                        if flip {
+                            [u1, v0, u0, v1]
+                        } else {
+                            [u0, v0, u1, v1]
+                        }
+                    },
                     extra: [tint, 0.0, 16.0, 1.0],
                 });
             }
@@ -2071,6 +2115,11 @@ fn build_sprites(
         // The wall an object hangs on comes from its position (placement); if its frame has a
         // straightened copy whose slant agrees, draw that as a plain rectangle on the wall.
         let (mode, anchor, mut offset) = placement(o, info.lies_flat);
+        let mode = if mode == 10 && o.arch == ll_sim::Archetype::Stairs {
+            11
+        } else {
+            mode
+        };
         // creatures (members, monsters) stand in front of the objects where they stand (a
         // chest they pick up, an item they walk over), their poses included: else the two
         // upright cards are coplanar and the depth test flickers between them
@@ -2138,8 +2187,122 @@ fn build_sprites(
         // original: top-left at (sx + x_off, sy − h + y_off); here y is up from the ground point
         let y_bottom = -(info.y_off as f32) - sy;
         let top = y_bottom + info.h as f32;
+        let [mut u0, mut v0, mut u1, mut v1] = uv(r);
+        let (mut shown_w, mut shown_h) = (info.w as f32, info.h as f32);
+        // A member on the stairs (script `$0B`, ll-sim `start_climb`) stands at its spot in
+        // front of them while the climb's pictures carry the figure along the flight: each
+        // frame's offset drifts from the standing pose's by where the figure is on screen, as
+        // the original view shows it. That drift is read back as a place in the world, so far
+        // along the climb's way and so high (the original projection: screen X = 16(x + z),
+        // Y down = 8(z − x) − 19.596·height), and the picture drawn there with the standing
+        // offsets: the figure follows the steps from every view, up the screen, across it or
+        // down it toward the viewer. Its way: that of the stairs frame whose climb it plays.
+        let mut x0 = x0;
+        let mut y_bottom = y_bottom;
+        let mut top = top;
+        let mut anchor = anchor;
+        if let Some(mb) = member.and_then(|k| world.party.get(k))
+            && mb.climb.is_some()
+            && let Some(Some(rest)) = frames.first()
+        {
+            // the stairs frame the climb is for: the climb script's entry playing this frame
+            // (the script sets the member's facing itself, so that can't tell; it is only the
+            // fallback)
+            let own = world
+                .scripts(&o.type_name)
+                .and_then(|sc| {
+                    (0..4u16).find(|&e| {
+                        ll_sim::anim::entry_frames(sc, ll_sim::party::CLIMB_SCRIPT, e * 2)
+                            .contains(&(fi as u8))
+                    })
+                })
+                .map_or(((mb.body.facing / 2) % 4) as usize, |e| e as usize);
+            let (r, b) = (cam.right(), cam.back());
+            // the climb script's frames from the entry of stairs frame `entry`, at the point of
+            // its course the member's own entry is at
+            let pose = |entry: usize| -> Option<usize> {
+                if entry == own {
+                    return Some(fi);
+                }
+                use ll_sim::anim::entry_frames;
+                use ll_sim::party::CLIMB_SCRIPT;
+                let sc = world.scripts(&o.type_name)?;
+                let mine = entry_frames(sc, CLIMB_SCRIPT, own as u16 * 2);
+                let theirs = entry_frames(sc, CLIMB_SCRIPT, entry as u16 * 2);
+                let k = mine.iter().position(|&q| q as usize == fi)?;
+                let last = theirs.len().checked_sub(1)?;
+                Some(theirs[(k * theirs.len() / mine.len()).min(last)] as usize)
+            };
+            // where frame `pf` (of stairs frame `entry`'s climb) puts the figure, as the
+            // original view shows it: so far along its way and so high
+            let drift = |pf: &ll_sim::data::FrameInfo, (dx, dz): (f32, f32)| -> (f32, f32) {
+                let along = (pf.x_off - rest.x_off) as f32 / (16.0 * (dx + dz));
+                let down = (pf.y_off - rest.y_off) as f32;
+                (along, (8.0 * (dz - dx) * along - down) / iso_px_per_unit())
+            };
+            let shown = if own >= 2 {
+                // The low stairs (`low_stairs_shown`): the walk down is played as the original
+                // view shows it for the picture drawn, turned with the picture about the
+                // stairs' point, so the figure always walks down the drawn steps.
+                let s = low_stairs_shown(own, cam);
+                let pf = pose(s).filter(|&q| frames.get(q).is_some_and(|i| i.is_some()));
+                pf.inspect(|&pf| {
+                    let pi = frames[pf].as_ref().unwrap();
+                    let d = STAIRS_WAY[s];
+                    let (along, height) = drift(pi, d);
+                    let spot = |k: usize| {
+                        let (sx_, sy_) = ll_sim::party::STAIRS_SPOT[k];
+                        (sx_ as f32 / CELL as f32, sy_ as f32 / CELL as f32)
+                    };
+                    let (sx0, sz0) = spot(own);
+                    let (cx, cz) = (anchor[0] - sx0, anchor[2] - sz0);
+                    let (wx, wz) = (spot(s).0 + d.0 * along, spot(s).1 + d.1 * along);
+                    let (vx, vz) = view_quarter(cam, wx, wz);
+                    anchor = [cx + vx, anchor[1] + height, cz + vz];
+                })
+            } else {
+                // The tall stairs: the figure goes their real way, the drift of its own entry's
+                // frame read back into the world; the pose is the frame of the entry that walks
+                // the way the figure now goes on screen. The climb script's entries together
+                // walk all four ways: away up-left (frame 0) and up-right (frame 1) seen from
+                // behind, down toward the viewer down-right (frame 2) and down-left (frame 3)
+                // seen from the front; only their height goes the other way (the user's idea,
+                // 2026-12-26).
+                let d = STAIRS_WAY[own];
+                let (along, height) = drift(info, d);
+                anchor = [
+                    anchor[0] + d.0 * along,
+                    anchor[1] + height,
+                    anchor[2] + d.1 * along,
+                ];
+                let right = d.0 * r.x + d.1 * r.z > 0.0;
+                let away = d.0 * b.x + d.1 * b.z < 0.0;
+                let want = match (away, right) {
+                    (true, false) => 0,
+                    (true, true) => 1,
+                    (false, true) => 2,
+                    (false, false) => 3,
+                };
+                pose(want)
+            };
+            x0 = rest.x_off as f32 - sx;
+            y_bottom = -(rest.y_off as f32) - sy;
+            if let Some(pf) = shown.filter(|&pf| pf != fi)
+                && let Some(Some(pi)) = frames.get(pf)
+                && let Some(pr) = img
+                    .frames
+                    .get(&(o.type_name.clone(), f, pf, variant))
+                    .or_else(|| {
+                        img.frames
+                            .get(&(o.type_name.clone(), f, pf, Variant::Normal))
+                    })
+            {
+                [u0, v0, u1, v1] = uv(pr);
+                (shown_w, shown_h) = (pi.w as f32, pi.h as f32);
+            }
+            top = y_bottom + shown_h;
+        }
         let extra = [tint, offset, mode as f32, keep_flag(o)];
-        let [u0, v0, u1, v1] = uv(r);
         if mode == 0 {
             // upright: clip at the walls (and closed doors) of the anchor's cell; split at the
             // ground line so the part below it can lie on the floor (see place() in the shader)
@@ -2153,13 +2316,13 @@ fn build_sprites(
             let motion = [0.0, 0.0, 0.0, walls];
             if y_bottom < 0.0 && top > 0.0 {
                 // texture rows: v0 at the top, v1 at the bottom
-                let v_ground = v1 - (-y_bottom / info.h as f32) * (v1 - v0);
+                let v_ground = v1 - (-y_bottom / shown_h) * (v1 - v0);
                 out.push(SpriteInstance {
                     fx: [0.0; 4],
                     light: [0.0; 4],
                     motion,
                     anchor,
-                    rect: [x0, y_bottom, x0 + info.w as f32, 0.0],
+                    rect: [x0, y_bottom, x0 + shown_w, 0.0],
                     uvr: [u0, v_ground, u1, v1],
                     extra,
                     bounds: [u0, v0, u1, v1],
@@ -2169,7 +2332,7 @@ fn build_sprites(
                     light: [0.0; 4],
                     motion,
                     anchor,
-                    rect: [x0, 0.0, x0 + info.w as f32, top],
+                    rect: [x0, 0.0, x0 + shown_w, top],
                     uvr: [u0, v0, u1, v_ground],
                     extra,
                     bounds: [u0, v0, u1, v1],
@@ -2181,7 +2344,7 @@ fn build_sprites(
                     light: [0.0; 4],
                     motion,
                     anchor,
-                    rect: [x0, y_bottom, x0 + info.w as f32, top],
+                    rect: [x0, y_bottom, x0 + shown_w, top],
                     uvr: [u0, v0, u1, v1],
                     extra,
                 });
@@ -2348,12 +2511,58 @@ fn faces_in_cell(world: &World, ox: f32, oz: f32, faces: &[ll_sim::data::FacePar
 /// true the east wall (climbing +X, the mirrored frame). Read off the model's shape, so a
 /// model needs no data of its own: the doorway is the face reaching highest, and it stands
 /// on that cell edge (the object's point is its cell's middle). None for anything else, such
+/// Whether the other frame's doorway painting is laid on mirrored (`door_swap`): no. Turning
+/// the view back to the original's is a rotation, and it carries one frame's doorway face,
+/// texture direction included, onto the other frame's (the frames are mirror images of each
+/// other, and so are their doorway textures as drawn).
+const DOOR_SWAP_FLIP: bool = false;
+
+/// The way each stairs frame's climb goes, (x, z) (the climb's facing, frame × 2): up north,
+/// up east, down south, down west.
+const STAIRS_WAY: [(f32, f32); 4] = [(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)];
+
+/// Which picture low (descending) stairs of frame `own` (2 or 3) show (the user's rescue,
+/// 2026-12-26): only their walk down toward the viewer is drawn, down-right (frame 2) and
+/// down-left (frame 3) on screen. So they show the one on the side of the screen their way
+/// points to, turned with the view (mode 11) to look as drawn; where the way points away from
+/// the viewer, the steps seem to lead down toward it: there is no picture of that, and nobody
+/// says one must arrive below from the side one went down.
+fn low_stairs_shown(own: usize, cam: &Camera) -> usize {
+    let (dx, dz) = STAIRS_WAY[own & 3];
+    let r = cam.right();
+    if dx * r.x + dz * r.z > 0.0 { 2 } else { 3 }
+}
+
+/// A place (x, z) in the original view's terms, turned with the view by whole quarters about
+/// the origin, as mode 11 lays a picture (the shader's `place`): the original view's screen
+/// right +x+z and up +x−z become the view's.
+fn view_quarter(cam: &Camera, x: f32, z: f32) -> (f32, f32) {
+    let (r, b) = (cam.right(), cam.back());
+    let (rx, rz) = (r.x.signum(), r.z.signum());
+    let (ux, uz) = (
+        if b.x <= 0.0 { 1.0 } else { -1.0 },
+        if b.z <= 0.0 { 1.0 } else { -1.0 },
+    );
+    let (a, c) = ((x + z) / 2.0, (x - z) / 2.0);
+    (rx * a + ux * c, rz * a + uz * c)
+}
+
+/// Screen pixels per world unit vertically (`ll_formats::iso::PX_PER_UNIT`: S·cos 30°).
+fn iso_px_per_unit() -> f32 {
+    S * PITCH.cos()
+}
+
+/// A stairs model's doorway: its face reaching highest.
+fn door_face(info: &ll_sim::data::FrameInfo) -> Option<usize> {
+    let faces = info.faces.as_ref()?;
+    (0..faces.len()).max_by(|&a, &b| faces[a].origin[1].total_cmp(&faces[b].origin[1]))
+}
 /// as the low stairs lying on the floor.
 pub(crate) fn model_stairs(o: &ll_sim::Object, info: &ll_sim::data::FrameInfo) -> Option<bool> {
     if o.arch != ll_sim::Archetype::Stairs {
         return None;
     }
-    let door = (info.faces.as_ref()?.iter()).max_by(|a, b| a.origin[1].total_cmp(&b.origin[1]))?;
+    let door = &info.faces.as_ref()?[door_face(info)?];
     let mid = |k: usize| door.origin[k] + 0.5 * (door.right[k] + door.down[k]);
     if (mid(2) + 0.5).abs() < 0.05 && door.right[2].abs() < 1e-3 {
         Some(false)
@@ -2441,8 +2650,13 @@ fn placement(o: &ll_sim::Object, lies_flat: bool) -> (u32, [f32; 3], f32) {
         // them, an object's foot included, draws over them; other flat frames (low stairs) a
         // layer up. Neither hides a figure standing in its cell (the shader pushes their depth
         // back): a member climbing down the stairs stands in theirs.
-        let lift = if o.mount == Mount::Floor { 0.0 } else { 0.002 };
-        return (10, [x, 0.0, y], lift);
+        // Floor fixtures are symmetric (a pit, a plate): their picture turns with the view by
+        // whole quarters about the cell's middle (mode 11), so it shows as drawn from every
+        // view, fitting its cell as in the original; the low stairs have a direction (mode 10).
+        if o.mount == Mount::Floor {
+            return (11, [x, 0.0, y], 0.0);
+        }
+        return (10, [x, 0.0, y], 0.002);
     }
     (0, [x, 0.0, y], 0.02)
 }

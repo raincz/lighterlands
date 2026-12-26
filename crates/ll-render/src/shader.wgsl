@@ -246,6 +246,7 @@ struct SpriteIn {
     //    4/5 straightened decal on a wall along X/Z, 6/7 upright imposter whose depth is taken
     //    from its wall (along X/Z) so it can never cut into it (torches),
     //    10 floor decal like 1, clipped to the cell around its anchor,
+    //    11 the same, turned with the view by whole quarters (a pit, a plate: symmetric art),
     //    12 a pipe: a ribbon facing the camera along a run (railings; see vs_sprite),
     //    13 a black strip on the floor along a run (a pipe's shadow),
     //    16 a face of a model (ll-import models.rs): a parallelogram from the anchor (its
@@ -303,6 +304,16 @@ fn place(mode: i32, anchor: vec3<f32>, px: vec2<f32>, off: f32) -> vec3<f32> {
         let a = (px.x / 16.0 + px.y / 8.0) * 0.5;
         let b = (px.x / 16.0 - px.y / 8.0) * 0.5;
         return anchor + vec3<f32>(a, 0.002 + off, b);
+    } else if (mode == 11) {
+        // as mode 10, but the picture's screen axes lie along the view's diagonals on the
+        // floor, snapped to the nearest quarter (the original view: right +x+z, up +x−z), so
+        // a symmetric floor fixture shows as drawn from every view and fits its cell
+        let rx = select(-1.0, 1.0, g.cam_right.x >= 0.0);
+        let rz = select(-1.0, 1.0, g.cam_right.z >= 0.0);
+        let ux = select(-1.0, 1.0, g.cam_back.x <= 0.0);
+        let uz = select(-1.0, 1.0, g.cam_back.z <= 0.0);
+        let o = vec2<f32>(rx, rz) * (px.x / 32.0) + vec2<f32>(ux, uz) * (px.y / 16.0);
+        return anchor + vec3<f32>(o.x, 0.002 + off, o.y);
     } else if (mode == 2) {
         // sheared, on a wall running along X (drawn '/'): +x goes up-right on screen
         let a = px.x / 16.0;
@@ -426,14 +437,16 @@ fn vs_sprite(@builtin(vertex_index) vi: u32, s: SpriteIn) -> SpriteOut {
         world = place(mode, s.anchor, px, s.extra.y);
         o.clip = g.view_proj * vec4<f32>(world, 1.0);
     }
-    if (mode == 10) {
+    if (mode == 10 || mode == 11) {
         // a floor fixture (pressure plate, pit, exit) or a flat picture on the floor (low,
         // descending stairs) never hides what stands on the floor: its cell reaches nearer
         // the camera than a figure standing in it (a member climbing down the stairs stands
-        // in theirs), so its depth is pushed a quarter cell back along the view (the floor
-        // itself writes none; a wall in front of it still hides it)
+        // in theirs, and walks across them), so its depth is pushed a cell and a half back
+        // along the view: a picture lying on the floor hides nothing standing above it (the
+        // floor itself writes none; a wall in front of it still hides it, and one behind it
+        // never covers it on screen)
         let to_cam = g.cam_back.xyz * 0.8660254 + vec3<f32>(0.0, 0.5, 0.0);
-        o.clip.z = (g.view_proj * vec4<f32>(world - to_cam * 0.25, 1.0)).z;
+        o.clip.z = (g.view_proj * vec4<f32>(world - to_cam * 1.5, 1.0)).z;
     }
     o.uv = vec2<f32>(mix(s.uvr.x, s.uvr.z, c.x), mix(s.uvr.w, s.uvr.y, c.y));
     o.world = vec3<f32>(world.x, max(world.y, 0.4), world.z);
@@ -749,8 +762,8 @@ fn fs_sprite(v: SpriteOut, @builtin(front_facing) front: bool) -> @location(0) v
             discard;
         }
     }
-    // cell-centred floor decals (mode 10) are clipped to their cell
-    if (v.tmk.y > 9.5 && v.tmk.y < 10.5) {
+    // cell-centred floor decals (modes 10, 11) are clipped to their cell
+    if (v.tmk.y > 9.5 && v.tmk.y < 11.5) {
         let d = abs(v.world.xz - v.anchor.xz);
         if (max(d.x, d.y) > 0.5) {
             discard;

@@ -22,6 +22,34 @@ pub struct StepOut {
     pub turn: i8,
 }
 
+/// The frames script `script` shows from entry `entry` (a byte offset into it, as
+/// `+0x1D` sets it) to its end event, one per step (a frame held for several steps repeats).
+/// For drawing: the renderer swaps a pose between entries that show the same motion from
+/// other sides (render.rs, a member on the stairs). Random choices take a fixed seed.
+pub fn entry_frames(s: &Scripts, script: u8, entry: u16) -> Vec<u8> {
+    let mut a = AnimState {
+        script,
+        pos: entry,
+        ..Default::default()
+    };
+    let mut rng = Rng(1);
+    let mut frame = None;
+    let mut out = Vec::new();
+    for _ in 0..128 {
+        let step = a.step(s, &mut rng);
+        if step.frame.is_some() {
+            frame = step.frame;
+        }
+        if let Some(f) = frame {
+            out.push(f);
+        }
+        if a.events & 1 != 0 {
+            break;
+        }
+    }
+    out
+}
+
 impl AnimState {
     pub fn start(&mut self, script: u8) {
         if self.script != script {

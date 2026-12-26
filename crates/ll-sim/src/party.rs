@@ -192,7 +192,11 @@ pub struct Fall {
 const FALL_FRAMES: [u16; 5] = [71, 72, 72, 72, 72];
 
 /// The party's stairs script (movement.md, When blocked: Stairs).
-const CLIMB_SCRIPT: u8 = 0x0B;
+pub const CLIMB_SCRIPT: u8 = 0x0B;
+
+/// A climbing member's spot in the stairs by stairs frame (`$10C18`), position units from the
+/// stairs' point.
+pub const STAIRS_SPOT: [(i32, i32); 4] = [(0x20, 0xC0), (-0xD0, 0x30), (0, -0x60), (0x70, 0x10)];
 
 /// The wizard's light: a full torch's intensity (`$24`).
 pub const WIZARD_LIGHT: u8 = 0x24;
@@ -746,11 +750,9 @@ impl World {
     /// script `$0B` entered at `+0x1D` = frame × 2 (one entry per stairs frame: up from
     /// behind, down from the front). It lands at the destination when the climb ends.
     pub(crate) fn start_climb(&mut self, m: usize, i: usize, dest: (usize, i32, i32)) {
-        /// The member's spot in the stairs by stairs frame (`$10C18`).
-        const SPOT: [(i32, i32); 4] = [(0x20, 0xC0), (-0xD0, 0x30), (0, -0x60), (0x70, 0x10)];
         let o = &self.level.objects[i];
         let f = (o.frame & 3) as usize;
-        let (x, y) = (o.x + SPOT[f].0, o.y + SPOT[f].1);
+        let (x, y) = (o.x + STAIRS_SPOT[f].0, o.y + STAIRS_SPOT[f].1);
         let mb = &mut self.party[m];
         mb.target = None;
         mb.heading = None;
