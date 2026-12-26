@@ -256,7 +256,7 @@ pub fn bake(
 
 /// A colour that moves by more than this (in any channel, of 255) between two palettes counts
 /// as a visible difference (D-V24).
-const VARIANT_SHIFT: i32 = 40;
+const VARIANT_SHIFT: i32 = 20;
 /// A type whose frames all have less than this share of their pixels moving visibly between
 /// two palettes is drawn the same in both (D-V24).
 const VARIANT_SHARE: f32 = 0.10;

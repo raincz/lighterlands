@@ -68,16 +68,24 @@ pub fn load_level(dir: &Path, data: &GameData, level: usize, variant: u32) -> Re
         )?);
     }
     let mut floors = floor_canvas(lf, &tiles);
-    // the ground around the level: one more layer, the seamless tile at its top left
+    // the same floor for the views turned a quarter from the original's (`turned_floor`): one
+    // more layer per floor edge mode
+    let turned = turned_floor(lf, &floors);
+    floors.rgba.extend(turned);
+    // the ground around the level: two more layers, the seamless tile at their top left, as
+    // drawn and turned
     if let Some(rel) = &lf.ground {
         let g = load_png(&dir.join(rel))?;
-        let mut layer = vec![0u8; (floors.w * floors.h * 4) as usize];
-        for y in 0..g.h.min(floors.h) {
-            let (s, d) = ((y * g.w * 4) as usize, (y * floors.w * 4) as usize);
-            let n = (g.w.min(floors.w) * 4) as usize;
-            layer[d..d + n].copy_from_slice(&g.rgba[s..s + n]);
+        let turned_g = turned_ground(&g);
+        for tile in [&g, &turned_g] {
+            let mut layer = vec![0u8; (floors.w * floors.h * 4) as usize];
+            for y in 0..tile.h.min(floors.h) {
+                let (s, d) = ((y * tile.w * 4) as usize, (y * floors.w * 4) as usize);
+                let n = (tile.w.min(floors.w) * 4) as usize;
+                layer[d..d + n].copy_from_slice(&tile.rgba[s..s + n]);
+            }
+            floors.rgba.extend(layer);
         }
-        floors.rgba.extend(layer);
     }
     let mut walls = vec![0u8; (WALL_W * WALL_H * 4 * 16) as usize];
     let mut wall_rows = [32u32; 16];
@@ -204,6 +212,167 @@ pub fn load_level(dir: &Path, data: &GameData, level: usize, variant: u32) -> Re
 /// tile has its top-left at (16(cx + cz), 8(cz − cx + width) − 8): the top row (cz = 0,
 /// cx = width − 1) starts at Y = 0. The shader uses the same
 /// mapping. Three layers: retail, seamless and grout (`FLOOR_EDGE_MODES`).
+/// Subsamples per side of a resampled pixel (`turned_floor`, `turned_ground`).
+const TURN_SAMPLES: usize = 3;
+
+/// The colour most of a pixel's subsamples have (RGBA as one word; see-through counts as a
+/// colour of its own), ties to the earliest: the subsamples come centre first. No colour is
+/// made up, as in the library's straightening.
+fn majority(samples: &[u32]) -> u32 {
+    let mut best = (0, samples[0]);
+    for (k, &c) in samples.iter().enumerate() {
+        if samples[..k].contains(&c) {
+            continue;
+        }
+        let n = samples[k..].iter().filter(|&&d| d == c).count();
+        if n > best.0 {
+            best = (n, c);
+        }
+    }
+    best.1
+}
+
+/// The subsample offsets inside a pixel, centre first.
+fn subsamples() -> Vec<(f32, f32)> {
+    let n = TURN_SAMPLES;
+    let mut o: Vec<(f32, f32)> = (0..n * n)
+        .map(|k| {
+            (
+                ((k % n) as f32 + 0.5) / n as f32,
+                ((k / n) as f32 + 0.5) / n as f32,
+            )
+        })
+        .collect();
+    o.sort_by(|a, b| {
+        let d = |p: &(f32, f32)| (p.0 - 0.5).powi(2) + (p.1 - 0.5).powi(2);
+        d(a).total_cmp(&d(b))
+    });
+    o
+}
+
+/// The floor image (`floor_canvas`, all its layers) for the views turned a quarter from the
+/// original's (the user's idea, 2026-12-26). In the original view every pixel of the floor
+/// art is a square on screen; turned a quarter, the same pixel is a 2:1 diamond the other way
+/// round, and the floor looks drawn with stretched noodles. So for those two views the floor
+/// gets a picture of its own, whose pixels are squares on screen there: the original's grid
+/// turned, X' = 16(x − z + h), Y' = 8(x + z) (map height h; the original's is X = 16(x + z),
+/// Y = 8(z − x + w)), as large as the original. Each of its pixels takes the colour most of
+/// the original's pixels under it have (`majority`): nothing is blended. The shader picks the
+/// picture by the view's quarter.
+fn turned_floor(lf: &ll_sim::data::LevelFile, floors: &Image) -> Vec<u8> {
+    let (w, h) = (floors.w as usize, floors.h as usize);
+    let (mw, mh) = (lf.width as f32, lf.height as f32);
+    let layers = floors.rgba.len() / (w * h * 4);
+    let sub = subsamples();
+    let mut out = vec![0u8; floors.rgba.len()];
+    // the original pixel a point of the floor lies in
+    let index = |x: f32, z: f32| -> Option<usize> {
+        let (px, py) = ((16.0 * (x + z)).floor(), (8.0 * (z - x + mw)).floor());
+        (px >= 0.0 && py >= 0.0 && px < w as f32 && py < h as f32)
+            .then(|| py as usize * w + px as usize)
+    };
+    for l in 0..layers {
+        let src: Vec<u32> = floors.rgba[l * w * h * 4..(l + 1) * w * h * 4]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&c| u32::from_le_bytes(c))
+            .collect();
+        let mut dst = vec![0u32; w * h];
+        // for each original pixel, the turned pixel it covers most, and by how many samples
+        let mut best = vec![(0u32, 0u8); w * h];
+        let mut idx = vec![None; sub.len()];
+        let mut samples = vec![0u32; sub.len()];
+        for j in 0..h {
+            for i in 0..w {
+                for (k, &(dx, dy)) in sub.iter().enumerate() {
+                    let (a, b) = ((i as f32 + dx) / 16.0 - mh, (j as f32 + dy) / 8.0);
+                    idx[k] = index((a + b) / 2.0, (b - a) / 2.0);
+                    samples[k] = idx[k].map_or(0, |o| src[o]);
+                }
+                let t = j * w + i;
+                dst[t] = majority(&samples);
+                for (k, o) in idx.iter().enumerate() {
+                    let Some(o) = *o else { continue };
+                    if idx[..k].contains(&Some(o)) {
+                        continue;
+                    }
+                    let n = idx.iter().filter(|&&q| q == Some(o)).count() as u8;
+                    if n > best[o].1 {
+                        best[o] = (t as u32, n);
+                    }
+                }
+            }
+        }
+        // A detail the majority lost (a single pixel's fleck, a thin line: an original pixel
+        // never covers more than about half a turned one, the two being 2:1 rectangles at right
+        // angles) keeps the turned pixel it covers most, if its colour is nowhere around it
+        // (the library's straightening keeps them so too).
+        let near = |dst: &[u32], t: usize, c: u32| {
+            let (ti, tj) = ((t % w) as i32, (t / w) as i32);
+            (-1..=1).any(|dj| {
+                (-1..=1).any(|di| {
+                    let (x, y) = (ti + di, tj + dj);
+                    x >= 0
+                        && y >= 0
+                        && (x as usize) < w
+                        && (y as usize) < h
+                        && dst[y as usize * w + x as usize] == c
+                })
+            })
+        };
+        let lost: Vec<(usize, u32)> = (0..w * h)
+            .filter(|&o| best[o].1 > 0 && src[o] >> 24 != 0)
+            .filter(|&o| !near(&dst, best[o].0 as usize, src[o]))
+            .map(|o| (best[o].0 as usize, src[o]))
+            .collect();
+        for (t, c) in lost {
+            dst[t] = c;
+        }
+        let o = &mut out[l * w * h * 4..(l + 1) * w * h * 4];
+        for (t, c) in dst.iter().enumerate() {
+            o[t * 4..t * 4 + 4].copy_from_slice(&c.to_le_bytes());
+        }
+    }
+    out
+}
+
+/// The ground tile (seamless on the original's cell lattice, period 32 × 16) for the turned
+/// views (`turned_floor`): its pixels square in the turned grid. The ground repeats once a
+/// cell, so any 32 × 16 window of the turned grid is a period: the tile is the window at the
+/// origin, and the shader repeats it without the original lattice's offset.
+fn turned_ground(g: &Image) -> Image {
+    let (tw, th) = (g.w as i32, g.h as i32);
+    let at = |x: f32, z: f32| -> u32 {
+        // the shader's lattice: (X mod 32, (Y + 8) mod 16) of the original grid
+        let (px, py) = (
+            (16.0 * (x + z)).floor() as i32,
+            (8.0 * (z - x)).floor() as i32,
+        );
+        let (u, v) = (px.rem_euclid(tw), (py + 8).rem_euclid(th));
+        let i = ((v * tw + u) * 4) as usize;
+        u32::from_le_bytes([g.rgba[i], g.rgba[i + 1], g.rgba[i + 2], g.rgba[i + 3]])
+    };
+    let sub = subsamples();
+    let mut rgba = vec![0u8; (tw * th * 4) as usize];
+    let mut samples = vec![0u32; sub.len()];
+    for j in 0..th {
+        for i in 0..tw {
+            for (k, &(dx, dy)) in sub.iter().enumerate() {
+                let (a, b) = ((i as f32 + dx) / 16.0, (j as f32 + dy) / 8.0);
+                samples[k] = at((a + b) / 2.0, (b - a) / 2.0);
+            }
+            let d = ((j * tw + i) * 4) as usize;
+            rgba[d..d + 4].copy_from_slice(&majority(&samples).to_le_bytes());
+        }
+    }
+    Image {
+        w: g.w,
+        h: g.h,
+        rgba,
+    }
+}
+
 pub fn floor_canvas(lf: &ll_sim::data::LevelFile, tiles: &[Image]) -> Image {
     let (mw, mh) = (lf.width as i32, lf.height as i32);
     let (fw, fh) = (FLOOR_W as i32, FLOOR_H as i32);

@@ -18,8 +18,8 @@ struct Globals {
     // dungeons); w: how much the light field adds (1 at night and in dungeons, 0 by day,
     // when every cell is fully lit)
     ambient: vec4<f32>,
-    // x: unused; y: level width in cells (floor image mapping); z: 1 = ground around the
-    // level (the floor image's last layer); w: light map texels per cell
+    // x, y: level height and width in cells (floor image mapping); z: 1 = ground around the
+    // level (the floor image's last two layers); w: light map texels per cell
     light_count: vec4<u32>,
 };
 
@@ -174,18 +174,33 @@ fn fs_world(v: WorldOut, @builtin(front_facing) front: bool) -> @location(0) vec
         // floor: the level's floor image in original screen pixels (assets::floor_canvas):
         // X = 16(x + z), Y = 8(z − x + level width); one layer per floor edge mode. Each
         // pixel is whole, owned by the tile the original draws there.
-        let p = vec2<f32>(16.0 * (v.world.x + v.world.z), 8.0 * (v.world.z - v.world.x + f32(g.light_count.y)));
+        // Seen a quarter turned from the original's view, the floor's own pixels would be
+        // diamonds the wrong way round: those views read a picture of the floor whose pixels
+        // are squares there (assets.rs `turned_floor`), the original's grid turned: X' =
+        // 16(x − z + h), Y' = 8(x + z), in the layers after the edge modes'. The quarter: the
+        // original view's screen right is +x+z, the turned one's +x−z.
+        let r = g.cam_right.xz;
+        let turned = abs(r.x - r.y) > abs(r.x + r.y);
+        var p = vec2<f32>(16.0 * (v.world.x + v.world.z), 8.0 * (v.world.z - v.world.x + f32(g.light_count.y)));
+        if (turned) {
+            p = vec2<f32>(16.0 * (v.world.x - v.world.z + f32(g.light_count.x)), 8.0 * (v.world.x + v.world.z));
+        }
         let ip = vec2<i32>(floor(p));
         let dims = vec2<i32>(textureDimensions(floor_tex));
         c = vec4<f32>(0.0);
         if (all(ip >= vec2<i32>(0)) && all(ip < dims)) {
-            c = textureLoad(floor_tex, ip, i32(g.cam_back.w + 0.5), 0);
+            c = textureLoad(floor_tex, ip, i32(g.cam_back.w + 0.5) + select(0, 3, turned), 0);
         }
         if (c.a < 0.5 && g.light_count.z == 1u) {
             // the ground around the level: its seamless tile repeats on the diamond lattice
-            // (period 32×16; cells' tops sit 8 pixels off the lattice rows)
-            let t = vec2<i32>(((ip.x % 32) + 32) % 32, (((ip.y + 8) % 16) + 16) % 16);
-            c = textureLoad(floor_tex, t, i32(textureNumLayers(floor_tex)) - 1, 0);
+            // (period 32×16; cells' tops sit 8 pixels off the lattice rows); the turned tile
+            // repeats on its window at the origin (`turned_ground`)
+            let n = i32(textureNumLayers(floor_tex));
+            var t = vec2<i32>(((ip.x % 32) + 32) % 32, (((ip.y + 8) % 16) + 16) % 16);
+            if (turned) {
+                t = vec2<i32>(((ip.x % 32) + 32) % 32, ((ip.y % 16) + 16) % 16);
+            }
+            c = textureLoad(floor_tex, t, n - select(2, 1, turned), 0);
         }
         if (c.a < 0.5 || (v.aux.x > 0.5 && stairs_cut)) {
             c = vec4<f32>(0.0, 0.0, 0.0, 1.0);

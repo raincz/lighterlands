@@ -1207,7 +1207,7 @@ impl Renderer {
             .get(world.level.index)
             .is_some_and(|l| l.ground.is_some());
         g.light_count = [
-            0,
+            world.level.height as u32,
             world.level.width as u32,
             ground as u32,
             crate::light::SUB as u32,
