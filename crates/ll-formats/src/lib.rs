@@ -117,7 +117,9 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// 61 = the one-off 3D fits are gone (box, stairs wedge, altar float and floor parts,
 ///      fountain floor part): those objects are models; no `box`, `wedge`, `float`,
 ///      `floor_part` in sprites.json, no `box` mount.
-pub const BAKE_FORMAT: u32 = 61;
+/// 62 = floor tiles also for the views turned a quarter (`tiles/floor/NN.pP.lL.turned.png`,
+///      the impure floor model's from-aside textures: ll-import `models::turned_tile`).
+pub const BAKE_FORMAT: u32 = 62;
 
 pub(crate) fn be32(d: &[u8], off: usize) -> Result<u32> {
     d.get(off..off + 4)

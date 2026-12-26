@@ -441,6 +441,24 @@ fn bake_pieces(pc: &Pieces, out: &Path, fingerprint: &str) -> Result<()> {
                     &rgba,
                 )?;
                 tiles_written += 1;
+                // floor tiles once more for the views a quarter turned (models.rs `turned_tile`)
+                if kind == "floor" {
+                    let turned = crate::models::turned_tile(&rgba, w, h)
+                        .with_context(|| format!("floor tile {i} turned"))?;
+                    write_png(
+                        &dir.join(format!("{i:02}.p{p}.l{l}.turned.png")),
+                        w as u32,
+                        h as u32,
+                        &turned,
+                    )?;
+                    // a debug build: an example tile beside the floor model, to work on it
+                    if let Some(d) = crate::models::source_dir()
+                        && pc.game == "shadowlands"
+                        && (i, p, l) == (15, 1, 3)
+                    {
+                        write_png(&d.join("floor.png"), w as u32, h as u32, &rgba)?;
+                    }
+                }
             }
         }
     }

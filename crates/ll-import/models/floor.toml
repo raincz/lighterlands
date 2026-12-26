@@ -1,0 +1,57 @@
+# A 2:1 isometric floor tile (32 x 16, its middle at pixel [16, 8]) as an impure, after the
+# library's format.md "Tiles with teeth": as drawn for the original view (yaw -45) and its
+# opposite, and from aside for the two views a quarter turned. The bake rebuilds every floor
+# tile by it and keeps the from-aside texture (`NN.pP.lL.turned.png`; models.rs `FLOOR`).
+format = 1
+name = "floor"
+
+[[show]]
+model = "as-drawn"
+around = [-90, 0]
+
+[[show]]
+model = "as-drawn"
+around = [90, 180]
+
+[[show]]
+model = "from-aside"
+around = [0, 90]
+
+[[show]]
+model = "from-aside"
+around = [180, 270]
+
+[[model]]
+name = "as-drawn"
+
+[[model.part]]
+turn = -45
+shape = { kind = "mesh", points = [
+    [0, 0, 0.70710678], [0.70710678, 0, 0], [0, 0, -0.70710678], [-0.70710678, 0, 0],
+], faces = [{ name = "top", polygons = [[0, 1, 2, 3]] }] }
+
+[[model.picture]]
+file = "floor.png"
+projection = { kind = "linear", origin = [16, 8], x = [16, -8], y = [0, -19.596], z = [16, 8] }
+
+[[model.face]]
+name = "top"
+overhang = true
+
+[[model]]
+name = "from-aside"
+straighten = { tall = 2, each = true }
+
+[[model.part]]
+turn = 45
+shape = { kind = "mesh", points = [
+    [0, 0, 0.70710678], [0.70710678, 0, 0], [0, 0, -0.70710678], [-0.70710678, 0, 0],
+], faces = [{ name = "top", polygons = [[0, 1, 2, 3]] }] }
+
+[[model.picture]]
+file = "floor.png"
+projection = { kind = "linear", origin = [16, 8], x = [16, -8], y = [0, -19.596], z = [16, 8] }
+
+[[model.face]]
+name = "top"
+overhang = true

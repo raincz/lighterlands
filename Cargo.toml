@@ -16,8 +16,5 @@ serde_json = "1"
 opt-level = 3
 [profile.dev.package.ll-import]
 opt-level = 3
-# the floor's turned picture is resampled at every level load (ll-render assets::turned_floor)
-[profile.dev.package.ll-render]
-opt-level = 3
 [profile.dev.package.flacenc]
 opt-level = 3

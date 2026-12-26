@@ -988,8 +988,8 @@ dependencies = [
 
 [[package]]
 name = "impure"
-version = "0.1.0"
-source = "git+https://github.com/raincz/impure-tools.git?tag=v0.1.0#dd7e3244c6e9f8a4471e2f519c59da40f3c7174f"
+version = "0.1.1"
+source = "git+https://github.com/raincz/impure-tools.git?tag=v0.1.1#74506e3a2e86a9270c9a6281c78ab6da88a91473"
 dependencies = [
  "glam",
  "png 0.18.1",

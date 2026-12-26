@@ -15,3 +15,5 @@ __pycache__/
 
 # retail frames a debug bake extracts beside the models, to work on them (never commit)
 /crates/ll-import/models/*/*/
+# an example floor tile a debug bake extracts beside the floor model (never commit)
+/crates/ll-import/models/*.png

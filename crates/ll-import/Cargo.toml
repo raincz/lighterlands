@@ -19,4 +19,4 @@ png = "0.17"
 uni_assets_extractor = { git = "https://github.com/raincz/uni_assets_extractor.git", tag = "v0.1.1" }
 flacenc = { version = "0.5", default-features = false }
 # Objects rebuilt as solid shapes from committed models (src/models.rs, models/).
-impure = { git = "https://github.com/raincz/impure-tools.git", tag = "v0.1.0" }
+impure = { git = "https://github.com/raincz/impure-tools.git", tag = "v0.1.1" }

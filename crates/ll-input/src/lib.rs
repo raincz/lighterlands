@@ -758,9 +758,10 @@ pub struct CameraControl {
     pub pan_keys: bool,
     /// Direction of the last rotation (−1 / +1); a release inside a forbidden zone keeps going.
     yaw_dir: f32,
-    /// The game's view (`game_view`): Q / E turn it a quarter at a time, between the four
-    /// diagonal views (retail's and its three turns), easing there; the zoom kept within
-    /// `limit_zoom`. Off (the editor): free rotation and zoom.
+    /// The game's view (`game_view`): a press of Q / E turns it a quarter, to the next of the
+    /// four diagonal views (retail's and its three turns), easing there; held on past that, it
+    /// turns on freely, never stopping where walls are parallel to the view (`forbidden_zone`);
+    /// the zoom kept within `limit_zoom`. Off (the editor): free rotation and zoom.
     pub game_view: bool,
     /// A quarter turn under way (from, to, seconds in), and the Q / E state last frame (one
     /// turn per press).
@@ -787,11 +788,12 @@ impl CameraControl {
     fn quarter_turn(&mut self, cam: &mut Camera, turn: i32, dt: f32) {
         if turn != 0 && turn != self.turn_was {
             // a press during a turn goes on from where the view is to one quarter past the
-            // turn's end
-            let to = self
-                .turn_to
-                .map_or_else(|| nearest_quarter(cam.yaw), |(_, to, _)| to);
-            self.turn_to = Some((cam.yaw, to + turn as f32 * std::f32::consts::FRAC_PI_2, 0.0));
+            // turn's end; from anywhere else, to the next quarter view that way
+            let to = self.turn_to.map_or_else(
+                || next_quarter(cam.yaw, turn as f32),
+                |(_, to, _)| to + turn as f32 * std::f32::consts::FRAC_PI_2,
+            );
+            self.turn_to = Some((cam.yaw, to, 0.0));
         }
         self.turn_was = turn;
         if let Some((from, to, t)) = self.turn_to {
@@ -804,6 +806,36 @@ impl CameraControl {
                 cam.yaw = from + (to - from) * u * u * (3.0 - 2.0 * u);
                 self.turn_to = Some((from, to, t));
             }
+        }
+    }
+
+    /// The view's turning for a frame of `dt` seconds, `turn` the Q / E state (−1, 0, +1).
+    fn turn_view(&mut self, cam: &mut Camera, turn: i32, dt: f32) {
+        // The game's view: a press turns a quarter (eased); held on past it, the view turns on
+        // freely as the editor's does (the user, 2026-12-26: with the floor's pictures for the
+        // turned views, every angle looks right); released, it stays, or coasts out of a
+        // forbidden zone. Every picture that changes with the view (the floor's, a pit's,
+        // stairs') changes at an axis-aligned angle, inside a zone, so never while standing.
+        if self.game_view {
+            self.quarter_turn(cam, turn, dt);
+        }
+        let held = if self.game_view {
+            // free turning once the press's quarter turn is done and the key still held
+            if self.turn_to.is_none() {
+                turn as f32
+            } else {
+                0.0
+            }
+        } else {
+            turn as f32
+        };
+        if held != 0.0 {
+            self.yaw_dir = held;
+        }
+        let in_zone = self.turn_to.is_none() && forbidden_zone(cam.yaw);
+        if held != 0.0 || in_zone {
+            let speed = if in_zone { 12.0 } else { 1.6 };
+            cam.yaw += self.yaw_dir * speed * dt;
         }
     }
 
@@ -838,18 +870,7 @@ impl CameraControl {
         // Q/E: free rotation, except near the four right angles (wall lines parallel to the
         // view), where the 4-facing imposters look wrong. Those zones are crossed quickly, and
         // a rotation released inside one coasts on until it is out.
-        if self.game_view {
-            self.quarter_turn(cam, turn, dt);
-        }
-        let held = if self.game_view { 0.0 } else { turn as f32 };
-        if held != 0.0 {
-            self.yaw_dir = held;
-        }
-        let in_zone = !self.game_view && forbidden_zone(cam.yaw);
-        if held != 0.0 || in_zone {
-            let speed = if in_zone { 12.0 } else { 1.6 };
-            cam.yaw += self.yaw_dir * speed * dt;
-        }
+        self.turn_view(cam, turn, dt);
         if zoom.0 {
             cam.zoom = (cam.zoom * (1.0 + 1.5 * dt)).min(MAX_ZOOM);
         }
@@ -865,6 +886,19 @@ pub const MAX_ZOOM: f32 = 8.0;
 
 /// A quarter turn's length, eased in and out (smoothstep).
 const TURN_TIME: f32 = 0.3;
+
+/// The next quarter view from `yaw` turning in direction `dir` (±1): the nearest one strictly
+/// ahead (a view already at a quarter goes on to the next).
+fn next_quarter(yaw: f32, dir: f32) -> f32 {
+    let q = std::f32::consts::FRAC_PI_2;
+    let k = (yaw - DEFAULT_YAW) / q;
+    let n = if dir > 0.0 {
+        (k + 1e-3).floor() + 1.0
+    } else {
+        (k - 1e-3).ceil() - 1.0
+    };
+    DEFAULT_YAW + n * q
+}
 
 /// The quarter view nearest `yaw`: retail's (`DEFAULT_YAW`) turned by a whole number of
 /// right angles.
@@ -1087,9 +1121,40 @@ mod follow_tests {
         );
     }
 
-    /// The game's view turns a quarter per press of Q / E (held: once), easing in about
-    /// 0.3 s, from wherever it stands to the next quarter view; its zoom stays within the
-    /// rows for the window's height.
+    /// The game's view: a press of Q / E turns a quarter, held on past it the view turns on
+    /// freely, released it never stays where walls are parallel to the view, and a tap from
+    /// anywhere goes to the next quarter view that way.
+    #[test]
+    fn held_turns_on_and_taps_go_to_the_next_quarter() {
+        use std::f32::consts::FRAC_PI_2;
+        let mut c = CameraControl::new();
+        c.game_view = true;
+        let mut cam = Camera::new();
+        for _ in 0..60 {
+            c.turn_view(&mut cam, 1, 1.0 / 60.0);
+        }
+        assert!(
+            cam.yaw > DEFAULT_YAW + FRAC_PI_2 + 0.5,
+            "held past the quarter: turning on"
+        );
+        for _ in 0..60 {
+            c.turn_view(&mut cam, 0, 1.0 / 60.0);
+        }
+        assert!(
+            !forbidden_zone(cam.yaw),
+            "never left where walls are parallel to the view"
+        );
+        let stopped = cam.yaw;
+        // a tap from there: the next quarter view that way, not one past it
+        let next = next_quarter(stopped, 1.0);
+        assert!(next > stopped && next - stopped <= FRAC_PI_2 + 1e-4);
+        assert_eq!(next_quarter(DEFAULT_YAW, 1.0), DEFAULT_YAW + FRAC_PI_2);
+        assert_eq!(next_quarter(DEFAULT_YAW, -1.0), DEFAULT_YAW - FRAC_PI_2);
+    }
+
+    /// The game's view turns a quarter per press of Q / E, easing in about 0.3 s, from
+    /// wherever it stands to the next quarter view; its zoom stays within the rows for the
+    /// window's height.
     #[test]
     fn quarter_turns_and_zoom_limits() {
         use std::f32::consts::FRAC_PI_2;

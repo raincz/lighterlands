@@ -87,6 +87,7 @@ Content ids of the dumps in `reference/`:
 | Path | Content |
 |---|---|
 | `tiles/floor/NN.pP.lL.png` | floor diamonds, 32×16 RGBA; P = palette (only pairs some level uses), L = 0 source colours, 1–3 the game's light-remap copies: dark, dim, full (the profile's `light_luts`, each game its own since format 40; party.md, Light, Drawing). Together they reproduce retail's three cell looks exactly, with no palette |
+| `tiles/floor/NN.pP.lL.turned.png` | the same floor tile for the views turned a quarter: the from-aside texture of the impure floor model (`crates/ll-import/models/floor.toml`, `models::turned_tile`), 32×16 RGBA, its stepped edges interlocking with its neighbours' as the original tiles' do |
 | `tiles/wall/NN.pP.lL.png` | wall faces, **unsheared** to 16×32 (entries 62–63: 16×47), same P/L scheme |
 | `levels/NN.json` | 14 levels: `palette`, width, height, `floor_ids`/`wall_ids` slot tables, `extra`, per-cell arrays `floor` (floor slot, or −1: outside the level or sky; engine.md), `north`, `west` (wall slot or −1), `sky` (the background image) on levels with sky cells, `ground` (the endless ground around the level) where the game has one, `daylight` (outdoors: the day phase sets the base light; the profile's rule: Shadowlands palette 1, Shadoworlds word `+0x24` ≠ 0 except level index 4) |
 | `tiles/sky/NN.pP.png` | a sky floor tile (the profile's `sky_floor_tiles`) at full light, as a seamless rectangle: Shadoworlds' sky |

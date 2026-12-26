@@ -118,6 +118,46 @@ fn table() -> &'static [Model] {
     })
 }
 
+/// The floor tile's model (`models/floor.toml`): read from the source tree in a debug build
+/// there (`source_dir`), else embedded. Its picture is `floor.png`, which a debug bake writes
+/// beside it (an example tile, never committed).
+pub fn floor() -> &'static Model {
+    static FLOOR: std::sync::OnceLock<Model> = std::sync::OnceLock::new();
+    FLOOR.get_or_init(|| {
+        let text = source_dir()
+            .and_then(|d| std::fs::read_to_string(d.join("floor.toml")).ok())
+            .unwrap_or_else(|| include_str!("../models/floor.toml").to_owned());
+        Model {
+            game: String::new(),
+            type_name: "floor".into(),
+            facing: 0,
+            first: 0,
+            last: 0,
+            file: "floor.toml".into(),
+            text,
+        }
+    })
+}
+
+/// A floor tile (RGBA, `w` × `h`, 2:1 isometric, its middle at pixel [w/2, h/2]) for the views a
+/// quarter turned from the original's: the floor model's from-aside texture, a tile with teeth
+/// in the same layout, which fits its neighbours as the original tiles do.
+pub fn turned_tile(rgba: &[u8], w: usize, h: usize) -> Result<Vec<u8>> {
+    let r = rebuild(floor(), |_| Ok((rgba.to_vec(), w, h)))?;
+    let k = (r.faces.iter())
+        .position(|f| f.model == "from-aside")
+        .ok_or_else(|| anyhow!("floor model: no face of a model `from-aside`"))?;
+    let f = &r.faces[k];
+    if (f.w, f.h) != (w, h) {
+        return Err(anyhow!(
+            "floor model: from-aside texture {} x {}, not {w} x {h}",
+            f.w,
+            f.h
+        ));
+    }
+    Ok(r.textures[0][k].clone())
+}
+
 /// The model that rebuilds a frame, if any.
 pub fn model(game: &str, type_name: &str, facing: usize, frame: usize) -> Option<&'static Model> {
     table().iter().find(|m| {
@@ -175,6 +215,8 @@ pub fn picture_frame(type_name: &str, file: &str) -> Option<(usize, usize)> {
 /// corner, and the ways to its upper right and lower left corners (a parallelogram); its
 /// texture's size (`Rebuilt::textures`).
 pub struct Face {
+    /// The model it is of (several in one impure: the floor's).
+    pub model: String,
     /// As the model names it (`part.face`).
     pub name: String,
     pub origin: [f32; 3],
@@ -220,6 +262,7 @@ pub fn rebuild(
                 anyhow!("{file}: face {} is bent; only flat faces are drawn", f.name)
             })?;
             faces.push(Face {
+                model: md.name.clone(),
                 name: f.name.clone(),
                 origin: o0.into(),
                 right: r.into(),

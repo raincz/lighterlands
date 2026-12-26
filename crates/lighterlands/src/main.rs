@@ -1325,6 +1325,7 @@ fn run() -> Result<()> {
     let saves_dir = saves_dir(&args, &world);
     let members = world.party.len();
     let (args_cinema, no_intro) = (args.cinema.clone(), args.no_intro);
+    let wizard = args.wizard;
     let mut app = App {
         wizard: args.wizard,
         title,
@@ -1341,7 +1342,10 @@ fn run() -> Result<()> {
         controls: {
             let mut c = CameraControl::new();
             c.pan_keys = !playing;
-            c.game_view = true;
+            // the game's view (a press of Q / E a quarter turn, held on turning freely; the zoom
+            // within limits); wizard mode, a tool, is unrestricted as the editor (the user,
+            // 2026-12-26)
+            c.game_view = !wizard;
             c
         },
         last: Instant::now(),
@@ -2807,7 +2811,9 @@ impl App {
             if std::mem::take(&mut self.zoom_fresh) {
                 self.cam.zoom = ll_input::default_zoom(height);
             }
-            ll_input::limit_zoom(&mut self.cam, height);
+            if !self.wizard {
+                ll_input::limit_zoom(&mut self.cam, height);
+            }
             self.cam.zoom = self.cam.zoom.max(self.zoom_floor(height));
         }
         // the held keys' direction (renewed each frame: the view may turn): in the party game
@@ -5523,7 +5529,9 @@ impl ApplicationHandler for App {
                     ll_input::wheel_zoom(&mut self.cam, d);
                     if let Some(st) = &self.state {
                         let h = st.win.size().1 as f32;
-                        ll_input::limit_zoom(&mut self.cam, h);
+                        if !self.wizard {
+                            ll_input::limit_zoom(&mut self.cam, h);
+                        }
                         self.cam.zoom = self.cam.zoom.max(self.zoom_floor(h));
                     }
                 }

@@ -176,7 +176,7 @@ fn fs_world(v: WorldOut, @builtin(front_facing) front: bool) -> @location(0) vec
         // pixel is whole, owned by the tile the original draws there.
         // Seen a quarter turned from the original's view, the floor's own pixels would be
         // diamonds the wrong way round: those views read a picture of the floor whose pixels
-        // are squares there (assets.rs `turned_floor`), the original's grid turned: X' =
+        // are squares there (assets.rs `turned_canvas`: the bake's turned tiles), the original's grid turned: X' =
         // 16(x − z + h), Y' = 8(x + z), in the layers after the edge modes'. The quarter: the
         // original view's screen right is +x+z, the turned one's +x−z.
         let r = g.cam_right.xz;
