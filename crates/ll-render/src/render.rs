@@ -112,9 +112,6 @@ pub struct Camera {
     /// The cell the cutaway cuts around (the leader's; `cut::CutMask`); None: the focus
     /// cell.
     pub cut_from: Option<(i32, i32)>,
-    /// The way ahead of the walking leader, which the cutaway uncovers too (`cut::way_ahead`,
-    /// set by the game; empty while it stands: retail's cut).
-    pub cut_ahead: crate::cut::Ahead,
 }
 
 impl Default for Camera {
@@ -142,7 +139,6 @@ impl Camera {
             sky_drift: 3.0,
             tick_alpha: 1.0,
             cut_from: None,
-            cut_ahead: crate::cut::Ahead::default(),
         }
     }
     pub fn back(&self) -> Vec3 {

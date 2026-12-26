@@ -104,6 +104,7 @@ pub enum Id {
     Footsteps,
     PanelScale,
     PlaqueScale,
+    CursorCell,
     SmoothMotion,
     Darkness,
     ContextActions,
@@ -603,7 +604,7 @@ const C_LIGHT_RATE: &[Choice] = &[
 
 /// Every option, in `Id` order (menu order within each page). `faithful` is retail's value
 /// (the choice marked RETAIL; for neutral preferences, the default).
-pub const SPECS: [Spec; 26] = [
+pub const SPECS: [Spec; 27] = [
     // read by main.rs (`App::apply_window`): at start and when changed
     Spec {
         path: "display.window_mode",
@@ -687,6 +688,18 @@ pub const SPECS: [Spec; 26] = [
         class: Class::Preference,
         widget: Widget::Choice(C_PLAQUE_SCALE),
         faithful: Lit::Null,
+        ..Spec::NEW
+    },
+    // read every frame by main.rs (`App::cursor_cell`); design.md, Walking through walls
+    Spec {
+        path: "interface.cursor_cell",
+        domain: "interface",
+        group: "INTERFACE",
+        label: "CELL UNDER CURSOR",
+        help: "OUTLINE THE CELL A CLICK WALKS TO",
+        class: Class::Preference,
+        widget: Widget::toggle(["", ""]),
+        faithful: Lit::Bool(false),
         ..Spec::NEW
     },
     // read every frame by main.rs (`App::update`: `Camera::tick_alpha`); deviations.md D-V14
@@ -978,11 +991,24 @@ impl Default for Sound {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Interface {
     pub player_panel_scale: Option<u32>,
     pub plaque_scale: Option<u32>,
+    /// CELL UNDER CURSOR: the faint outline of the cell a walk click goes to, wherever the
+    /// pointer is on the world; off: only when the click goes through a wall.
+    pub cursor_cell: bool,
+}
+
+impl Default for Interface {
+    fn default() -> Self {
+        Interface {
+            player_panel_scale: None,
+            plaque_scale: None,
+            cursor_cell: true,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1150,6 +1176,7 @@ pub const ALL_IDS: [Id; SPECS.len()] = [
     Id::Footsteps,
     Id::PanelScale,
     Id::PlaqueScale,
+    Id::CursorCell,
     Id::SmoothMotion,
     Id::Darkness,
     Id::ContextActions,
@@ -1324,6 +1351,12 @@ impl Settings {
 
     pub fn footsteps(&self) -> bool {
         self.cfg.sound.footsteps
+    }
+
+    /// CELL UNDER CURSOR: outline the cell a walk click goes to wherever the pointer is on
+    /// the world (else only through a wall).
+    pub fn cursor_cell(&self) -> bool {
+        self.cfg.interface.cursor_cell
     }
 
     /// ACTION CONTEXT AWARENESS: a click with no body part selected acts by what is under

@@ -24,13 +24,13 @@
 //! At the default view this is retail's rule exactly. Not copied: retail's screen-fixed
 //! diamond that clips the cut (`$E0EE`/`$C540`), since walls off screen don't matter.
 //!
-//! Ours on top (design.md, Walking through walls; D-V17): while the leader walks, a smaller
-//! block from each cell of its way ahead (`way_ahead`), so a winding corridor shows where the
-//! walk goes. Standing, the cut is retail's.
+//! Nothing on top: a wall comes down only when it stands between the leader and the camera
+//! (the way-ahead cut along the leader's facing, 2026-12-17, was dropped on 2026-12-26: walls
+//! blinked as the leader turned, e.g. the lone gravestone on level 1 vanished in front of a
+//! leader who wanted to read it; D-V17).
 
 use crate::Camera;
 use ll_sim::World;
-use ll_sim::path::open_step;
 
 /// How far the block reaches across the walls (edges from the leader's cell).
 const DEPTH: i32 = 5;
@@ -40,13 +40,6 @@ const SPAN: i32 = 5;
 const RUN: i32 = 6;
 /// A family whose axis the camera direction meets below this is seen edge-on.
 const EDGE_ON: f32 = 0.05;
-/// How many cells of the walking leader's way ahead the cut uncovers (`Ahead`; D-V17): retail's
-/// block reaches about `DEPTH` cells around the leader.
-pub const CUT_AHEAD: usize = 9;
-/// How far the block cut from each cell of the way ahead reaches, across the walls and along
-/// them: the walls that hide its floor (a wall stands about three cells' depth tall).
-const AHEAD_DEPTH: i32 = 3;
-
 /// Bits of a cell in the mask (and in the shader's `wall_map`, shifted up by 2).
 pub const CUT_WEST: u8 = 1;
 pub const CUT_NORTH: u8 = 2;
@@ -88,66 +81,6 @@ pub fn between(from: (i32, i32), (bx, by): (f32, f32), (cx, cy): (i32, i32), wes
     }
 }
 
-/// The way ahead of the walking leader, nearest first: the cells its walk will pass, up to
-/// `CUT_AHEAD` (`way_ahead`; `Camera::cut_ahead`). Empty while it stands.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Ahead {
-    cells: [(i32, i32); CUT_AHEAD],
-    len: usize,
-}
-
-impl Ahead {
-    /// The way along `cells` (the first `CUT_AHEAD`).
-    pub fn of(cells: impl IntoIterator<Item = (i32, i32)>) -> Ahead {
-        let mut a = Ahead::default();
-        for c in cells.into_iter().take(CUT_AHEAD) {
-            a.cells[a.len] = c;
-            a.len += 1;
-        }
-        a
-    }
-
-    /// Its cells, nearest first.
-    pub fn cells(&self) -> &[(i32, i32)] {
-        &self.cells[..self.len]
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-}
-
-/// The way ahead of member `m` for the cut (D-V17): the cells straight along its facing,
-/// after its own, as far as a step between two of them is open (`ll_sim::path::open_step`),
-/// up to `CUT_AHEAD`. Only the facing counts, standing or walking (the user, 2026-12-17: a
-/// stopped leader plans its next walk, and a tap of a key that turns nobody mustn't flick the
-/// cut): it changes only when the member turns. Empty off this level or not alive.
-pub fn way_ahead(world: &World, m: usize) -> Ahead {
-    let Some(mb) = world
-        .party
-        .get(m)
-        .filter(|mb| mb.level == world.level.index && mb.alive())
-    else {
-        return Ahead::default();
-    };
-    let start = (
-        mb.body.x.div_euclid(ll_sim::CELL),
-        mb.body.y.div_euclid(ll_sim::CELL),
-    );
-    let (dx, dy) = ll_sim::party::STEP[mb.body.facing as usize % 8];
-    let (dx, dy) = (dx.signum(), dy.signum());
-    let mut from = start;
-    Ahead::of(
-        (1..=CUT_AHEAD as i32)
-            .map(|k| (start.0 + dx * k, start.1 + dy * k))
-            .take_while(|&c| {
-                let ok = open_step(&world.level, from, c.0 - from.0, c.1 - from.1);
-                from = c;
-                ok
-            }),
-    )
-}
-
 /// The cut walls of the current level, per cell: its west edge, its north edge, and for a
 /// stairs cell, the stairs.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -158,8 +91,8 @@ pub struct CutMask {
 }
 
 impl CutMask {
-    /// The cut for the camera (`Camera::cut_from`, else the focus cell, and the way ahead,
-    /// `Camera::cut_ahead`); none without the cutaway.
+    /// The cut for the camera (`Camera::cut_from`, else the focus cell); none without the
+    /// cutaway.
     pub fn of(world: &World, cam: &Camera) -> CutMask {
         let lvl = &world.level;
         let mut m = CutMask {
@@ -177,10 +110,6 @@ impl CutMask {
         let back = (back.x, back.z);
         m.block(from, back, DEPTH, SPAN);
         m.runs(world, from, back);
-        // the way ahead of a walking leader: the walls that hide its floor
-        for &c in cam.cut_ahead.cells() {
-            m.block(c, back, AHEAD_DEPTH, AHEAD_DEPTH);
-        }
         m.stairs_of(world);
         m
     }
@@ -474,58 +403,13 @@ mod tests {
         assert!(!m.west(x, y) && !m.west(x + 1, y), "west walls edge-on");
     }
 
-    /// The cut with the way ahead `way`.
-    fn walking(w: &World, from: (i32, i32), way: &[(i32, i32)]) -> CutMask {
-        let cam = Camera {
-            cut_from: Some(from),
-            cut_ahead: Ahead::of(way.iter().copied()),
-            ..Camera::default()
-        };
-        CutMask::of(w, &cam)
-    }
-
-    /// A walk uncovers the way ahead (D-V17): the standing cut, and more only beyond the
-    /// leader in the walking direction; the walls before each cell of the way are cut.
-    #[test]
-    fn walking_cuts_ahead_only() {
-        let Some(w) = world(open_room(40, 40)) else {
-            return;
-        };
-        let (x, y) = (20, 20);
-        let stand = cut_edges(&mask(&w, (x, y), crate::DEFAULT_YAW));
-        let way: Vec<(i32, i32)> = (1..=CUT_AHEAD as i32).map(|k| (x + k, y)).collect();
-        let m = walking(&w, (x, y), &way);
-        let walk = cut_edges(&m);
-        assert!(
-            stand.iter().all(|e| walk.contains(e)),
-            "the standing cut kept"
-        );
-        let extra: Vec<_> = walk.iter().filter(|e| !stand.contains(e)).collect();
-        assert!(!extra.is_empty());
-        for &&(cx, cy, west) in &extra {
-            assert!(cx > x, "ahead only: {cx},{cy} west {west}");
-        }
-        for &(cx, cy) in &way {
-            // the camera toward +y/−x: the north edge south of the cell, the west edge of it
-            assert!(m.north(cx, cy + 1) && m.west(cx, cy), "{cx},{cy}");
-        }
-        assert!(
-            !m.north(x + CUT_AHEAD as i32 + 1, y + 1),
-            "no further than the way"
-        );
-    }
-
-    /// Standing (no way ahead), the cut is retail's exactly, the side test agreeing with it.
+    /// The cut is retail's exactly, the side test agreeing with it.
     #[test]
     fn standing_is_retails_cut_and_agrees_with_the_side_test() {
         let Some(w) = world(open_room(40, 40)) else {
             return;
         };
         let (x, y) = (20, 20);
-        assert_eq!(
-            walking(&w, (x, y), &[]),
-            mask(&w, (x, y), crate::DEFAULT_YAW)
-        );
         for step in 0..72 {
             let yaw = step as f32 * std::f32::consts::TAU / 72.0;
             let b = Camera {
@@ -537,46 +421,5 @@ mod tests {
                 assert!(between((x, y), (b.x, b.z), (cx, cy), west), "yaw {yaw}");
             }
         }
-    }
-
-    /// The way ahead: along a held direction as far as the walls let it, along the target
-    /// otherwise; none standing.
-    #[test]
-    fn the_way_ahead() {
-        let mut lvl = open_room(40, 40);
-        // a wall across the way east, west of cell (25, 20)
-        lvl.tiles[(20 * 40 + 25) as usize].block_west = true;
-        let Some(mut w) = world(lvl) else { return };
-        let at = |c: i32| c * ll_sim::CELL + 0x80;
-        let mb = w.new_wizard(0, at(20), at(20));
-        w.party = vec![mb];
-        // only the facing counts, standing or walking: east stops at the wall
-        w.party[0].body.facing = 2;
-        assert_eq!(
-            way_ahead(&w, 0).cells(),
-            &[(21, 20), (22, 20), (23, 20), (24, 20)]
-        );
-        w.party[0].body.facing = 4;
-        let south: Vec<_> = (1..=CUT_AHEAD as i32).map(|k| (20, 20 + k)).collect();
-        assert_eq!(way_ahead(&w, 0).cells(), &south[..]);
-        // a walk somewhere else, or a held key, changes nothing while it still faces south
-        w.party[0].target = Some((at(17), at(17)));
-        w.party[0].heading = Some(2);
-        assert_eq!(way_ahead(&w, 0).cells(), &south[..]);
-        w.party[0].body.facing = 7;
-        assert_eq!(
-            way_ahead(&w, 0).cells(),
-            &[
-                (19, 19),
-                (18, 18),
-                (17, 17),
-                (16, 16),
-                (15, 15),
-                (14, 14),
-                (13, 13),
-                (12, 12),
-                (11, 11)
-            ]
-        );
     }
 }

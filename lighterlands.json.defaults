@@ -107,6 +107,7 @@
     "walk_to_drop": true
   },
   "interface": {
+    "cursor_cell": true,
     "plaque_scale": null,
     "player_panel_scale": null
   },

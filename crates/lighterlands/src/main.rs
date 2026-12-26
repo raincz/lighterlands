@@ -199,7 +199,8 @@
 //!             LIST is monsters, items or an item type (its variants); PAGE from 1
 //!   --hint X,Y: the shot puts the pointer at window pixel X,Y: its hint (a right click's
 //!             in the view, a hover's on a player panel), what the sheets light under it,
-//!             and on a wall the leader's walk would go through, the outline of its target
+//!             and the outline of the cell the leader's walk would go to (CELL UNDER
+//!             CURSOR; off: only on a wall the walk goes through)
 //!   --route X,Y: the shot shows the route preview of a walk by the leader to X,Y (cells)
 //!   --aim X,Y: the shot shows the aiming line of an arrow the leader would shoot toward
 //!             X,Y (cells; locked onto the eight ways as a click's), whatever it holds
@@ -355,7 +356,7 @@ struct Args {
     /// following.
     walk: Option<(f32, f32)>,
     /// A shot shows the hint a right click at this window pixel would open (and the outline
-    /// of a walk through a wall there, `App::through_wall`).
+    /// of the cell a walk click there goes to, `App::cursor_cell`).
     hint: Option<(f32, f32)>,
     /// A shot shows the WIZARD panel's SPAWN picker: `monsters`, `items` or an item type's
     /// variants (its type name), at a page (from 1).
@@ -961,7 +962,6 @@ fn run() -> Result<()> {
         cam.danger = session.danger_signs();
         cam.show_hidden = session.show_hidden();
         cam.cut_from = cut_cell(&world);
-        cam.cut_ahead = cut_way(&world);
         let reach = session.give_reach();
         world.rules.rules_mut().items.give_reach = [reach, reach];
         let size = args.size.unwrap_or(session.window_size());
@@ -992,7 +992,6 @@ fn run() -> Result<()> {
             }
             cam.tick_alpha = 1.0;
             cam.cut_from = cut_cell(&world);
-            cam.cut_ahead = cut_way(&world);
             let px = ll_render::capture(&gpu, size, |view| {
                 r.render(&gpu, &world, &cam, view, w, h, t)?;
                 let mut layer = cinema::Layer::new(&gpu, &args.data, fmt)?;
@@ -1102,28 +1101,18 @@ fn run() -> Result<()> {
                     draw_aim(&l, &gpu, view, size, &a);
                 }
             }
-            // the pointer on a wall a walk would go through: the outline of where it goes
-            // (as `App::through_wall`, for the leader's walk)
+            // the outline of the cell the leader's walk would go to (as `App::cursor_cell`):
+            // with CELL UNDER CURSOR anywhere, else only through a wall
             let through = args
                 .hint
                 .filter(|_| !world.party.is_empty())
                 .and_then(|c| ll_input::walk_target(&world, &cam, size, c, world.leader))
-                .filter(|t| t.through);
+                .filter(|t| t.through || session.cursor_cell());
             if let Some(t) = through {
                 let c = (t.point.0.div_euclid(CELL), t.point.1.div_euclid(CELL));
                 let l = ll_render::lines::Lines::new(&gpu, fmt);
                 let line = cell_outline(&cam, size, c);
-                l.draw(
-                    &gpu,
-                    view,
-                    w,
-                    h,
-                    &line,
-                    THROUGH_WIDTH,
-                    THROUGH_COLOUR,
-                    THROUGH_ALPHA,
-                    Some(THROUGH_DASH),
-                );
+                draw_through(&l, &gpu, view, (w, h), &line);
             }
             let mut panels = panels;
             if !world.party.is_empty() {
@@ -1493,11 +1482,6 @@ fn cut_member(world: &World) -> Option<usize> {
     let lead = world.party.get(world.leader).filter(|m| here(m));
     lead.map(|_| world.leader)
         .or_else(|| world.party.iter().position(here))
-}
-
-/// The way ahead of the member the cutaway cuts around: along its facing (`cut::way_ahead`).
-fn cut_way(world: &World) -> ll_render::cut::Ahead {
-    cut_member(world).map_or_else(Default::default, |m| ll_render::cut::way_ahead(world, m))
 }
 
 /// The softest an effect plays (far outside the view, or on another level).
@@ -2006,15 +1990,55 @@ const ROUTE_ALPHA: f32 = 0.6;
 const ROUTE_DWELL: f32 = 0.2;
 const ROUTE_FADE: f32 = 0.1;
 
-/// The outline of the cell a walk click through a wall goes to (`App::through_wall`;
-/// design.md, Walking through walls): a faint dashed line this wide (window pixels), in
-/// dashes and gaps this long, this colour and opacity, this far (cells) inside the cell's
-/// edges. Shown at once while the pointer is on such a wall.
+/// The outline of the cell a walk click goes to (`App::cursor_cell`; design.md, Walking
+/// through walls): a faint dashed line this wide (window pixels), in dashes and gaps this
+/// long, this colour and opacity, this far (cells) inside the cell's edges. Shown at once
+/// while the pointer is on the world (CELL UNDER CURSOR; else only on a wall a walk goes
+/// through).
 const THROUGH_WIDTH: f32 = 1.0;
 const THROUGH_DASH: (f32, f32) = (4.0, 3.0);
 const THROUGH_COLOUR: [u8; 3] = [0xE8, 0xE0, 0xC8];
 const THROUGH_ALPHA: f32 = 0.4;
 const THROUGH_INSET: f32 = 0.1;
+/// Under the light dashes the same dashes this wide, dark and faint: the outline shows on a
+/// pale floor too (once it followed the pointer everywhere, CELL UNDER CURSOR, the light
+/// dashes alone vanished on Shadowlands' pale dungeon floors).
+const THROUGH_EDGE_WIDTH: f32 = 2.2;
+const THROUGH_EDGE_COLOUR: [u8; 3] = [0x10, 0x0C, 0x08];
+const THROUGH_EDGE_ALPHA: f32 = 0.3;
+
+/// Draw the cell outline (`cell_outline`) of the cell a walk click goes to: a faint dark edge,
+/// the light dashes over it.
+fn draw_through(
+    l: &ll_render::lines::Lines,
+    gpu: &ll_render::Gpu,
+    view: &ll_render::wgpu::TextureView,
+    (w, h): (u32, u32),
+    line: &[(f32, f32)],
+) {
+    l.draw(
+        gpu,
+        view,
+        w,
+        h,
+        line,
+        THROUGH_EDGE_WIDTH,
+        THROUGH_EDGE_COLOUR,
+        THROUGH_EDGE_ALPHA,
+        Some(THROUGH_DASH),
+    );
+    l.draw(
+        gpu,
+        view,
+        w,
+        h,
+        line,
+        THROUGH_WIDTH,
+        THROUGH_COLOUR,
+        THROUGH_ALPHA,
+        Some(THROUGH_DASH),
+    );
+}
 
 /// The pointer is at rest while it stays within this many window pixels (`App::still`).
 const STILL: f32 = 3.0;
@@ -2571,7 +2595,6 @@ impl App {
         self.cam.residual = self.settings.residual_light(self.world.data.game);
         self.cam.danger = self.settings.danger_signs();
         self.cam.cut_from = cut_cell(&self.world);
-        self.cam.cut_ahead = cut_way(&self.world);
         self.cam.highlight = None;
         self.cam.highlight_member = None;
         self.sound_settings();
@@ -3015,7 +3038,6 @@ impl App {
         self.cam.danger = self.settings.danger_signs();
         self.cam.show_hidden = self.settings.show_hidden();
         self.cam.cut_from = cut_cell(&self.world);
-        self.cam.cut_ahead = cut_way(&self.world);
         // (1.0 stands for smoothing off: a smoothed frame stays short of it, or a glide over
         // several ticks would jump to its end)
         self.cam.tick_alpha = if self.settings.smooth_motion() {
@@ -3987,10 +4009,10 @@ impl App {
         }
     }
 
-    /// The cell a left click now would walk to through a wall (`ll_input::walk_target`;
-    /// design.md, Walking through walls), for its outline: only for a walk or the
-    /// formation's walk that goes through.
-    fn through_wall(&self) -> Option<(i32, i32)> {
+    /// The cell a left click now would walk to (`ll_input::walk_target`; design.md, Walking
+    /// through walls), for its outline: for a walk or the formation's walk; with CELL UNDER
+    /// CURSOR off only one that goes through a wall.
+    fn cursor_cell(&self) -> Option<(i32, i32)> {
         if self.menu.is_open() || self.paused() {
             return None;
         }
@@ -4001,7 +4023,7 @@ impl App {
         };
         let (size, c) = self.world_cursor()?;
         ll_input::walk_target(&self.world, &self.cam, size, c, walker)
-            .filter(|t| t.through && t.point == p)
+            .filter(|t| (t.through || self.settings.cursor_cell()) && t.point == p)
             .map(|t| (t.point.0.div_euclid(CELL), t.point.1.div_euclid(CELL)))
     }
 
@@ -5655,7 +5677,7 @@ impl ApplicationHandler for App {
                 let (route, route_alpha) = self.route_line(size);
                 let aim = self.aim_line(size);
                 let through = self
-                    .through_wall()
+                    .cursor_cell()
                     .map(|c| cell_outline(&self.cam, size, c))
                     .unwrap_or_default();
                 let hover = self.panel_hover();
@@ -5741,17 +5763,7 @@ impl ApplicationHandler for App {
                     route_alpha,
                     Some(ROUTE_DASH),
                 );
-                s.lines.draw(
-                    &s.win.gpu,
-                    &view,
-                    w,
-                    h,
-                    &through,
-                    THROUGH_WIDTH,
-                    THROUGH_COLOUR,
-                    THROUGH_ALPHA,
-                    Some(THROUGH_DASH),
-                );
+                draw_through(&s.lines, &s.win.gpu, &view, (w, h), &through);
                 if let Some(a) = &aim {
                     draw_aim(&s.lines, &s.win.gpu, &view, (w, h), a);
                 }
